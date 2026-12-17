@@ -14,7 +14,7 @@ Research for [ticket #3](https://github.com/forsington/mw3d/issues/3). Everythin
 
 **How many.** About **115 million** DR4 stars have a measured placement: 111.9 ± 0.1 million from `gaia_source` (a 2 percent random sample) plus 3.54 million binaries filled in from the binary tables. DR3 under its own version of the cut has 96.0 million (full count).
 
-**The second limit: brightness, G < 14.** It gives **15.8 million stars** (15,829,985; full counts). A brightness limit keeps the sky from the Sun whole: every patch of sky keeps its share of the stars down to the limit, and no sky cell of 3.4 square degrees has fewer than 214 stars. A distance limit (a ball around the Sun) would instead drop every star beyond the edge, however bright, including the distant giants and supergiants that make up much of the naked-eye sky. G < 14 also matches the scale of Gaia Sky's main DR4 set (14.7 million stars) and leaves 4 million of headroom under 20 million for the brightest stars from Hipparcos. The dial: G < 13 gives 7.1 million, G < 13.5 gives 10.7 million, G < 14.5 gives 22.9 million.
+**The second limit: brightness, G < 14.** It gives **15.8 million stars** (15,829,985; full counts). A brightness limit keeps the sky from the Sun whole: every patch of sky keeps its share of the stars down to the limit, and no sky cell of 3.4 square degrees has fewer than 214 stars. A distance limit (a ball around the Sun) would instead drop every star beyond the edge, however bright: half of the G < 14 stars lie beyond 1.1 kpc, and a 500 pc ball keeps only 2.8 million of them. G < 14 also matches the scale of Gaia Sky's main DR4 set (14.7 million stars) and leaves 4 million of headroom under 20 million for the brightest stars from Hipparcos. The dial: G < 13 gives 7.1 million, G < 13.5 gives 10.7 million, G < 14.5 gives 22.9 million.
 
 The cut, in ADQL against `gaiadr4.gaia_source`:
 
@@ -117,7 +117,7 @@ The prototype has three views: the sky from the Sun, free flight among the stars
 - **Free flight.** A distance limit gives an even ball; a brightness limit gives a cloud that is dense near the Sun and thins out with distance, because only luminous stars are bright enough far away. Near the Sun the brightness-limited set is the sparser one: 1.1 million stars within 300 pc against 5.4 million in the full measured set.
 - **Pulling out.** The G < 14 set reaches far: half its stars lie within 1.1 kpc, 90 percent within 3.5 kpc, 99 percent within 6.6 kpc *(measured, sample)*. That is the shape of what Gaia observed. A 500 pc ball would show a small sphere.
 
-G = 14 is not special. It is the round brightness at which the count lands in the middle of the allowed 2 to 20 million, with room for the brightest stars from the second catalogue (ticket #5). Stars brighter than G ≈ 3 are mostly absent from `gaia_source`; only 6,112 stars of the DR3 version of the set are brighter than G = 6 *(measured)*. That gap is ticket #5's.
+G = 14 is not special. It is the round brightness at which the count lands in the middle of the allowed 2 to 20 million, with room for the brightest stars from the second catalogue (ticket #5). The very brightest stars are mostly absent from `gaia_source` (DR4 puts 49 of the 51 brightest in a separate table, [ticket #2](https://github.com/forsington/mw3d/blob/research/gaia-release-and-access/docs/research/gaia-release-and-access.md)); only 6,112 stars of the DR3 version of the set are brighter than G = 6 *(measured)*. That gap is ticket #5's.
 
 ### 4. Gaia Sky
 
