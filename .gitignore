@@ -26,3 +26,29 @@ coverage.*
 bin/*
 mw3d
 
+
+# --- Data: catalogues and anything derived from them never enter git ---
+data/
+*.parquet
+*.csv
+*.csv.gz
+*.ecsv
+*.fits
+*.fits.gz
+*.vot
+*.vot.gz
+*.hdf5
+*.duckdb
+*.bin
+
+# --- Secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Tooling ---
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.pyc
