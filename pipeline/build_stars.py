@@ -11,9 +11,12 @@ What each step does and where it was decided:
               taken from the binary-star tables (tickets #2, #3).
   bias        the parallax bias is gaia_source's own column; where that is empty, the same
               star's value in all_source_astrometry (ticket #4).
-  cut         a star has a measured placement when its corrected parallax is at least 13 times
-              its stated error, 26 times if the single-star fit was poor, and Gaia has not
-              flagged the solution (ticket #3). Stars brighter than G = 14 are drawn.
+  cut         a star has a measured placement when it passes two tests. Ticket #3's: its
+              corrected parallax is at least 13 times its stated error, 26 times if the
+              single-star fit was poor, and Gaia has not flagged the solution. Ticket #14's: the
+              parallax it is placed with is at least 10 times its allowed error, which is the
+              stated error times 1.3 (or 2.6), with 7 microarcseconds added in quadrature for the
+              bias correction's own uncertainty. Stars brighter than G = 14 are drawn.
   duplicates  rows within 120 mas of each other are one object (ESA's known issues); the row
               with the smaller parallax error stays.
   merge       one record per star across Gaia and Hipparcos (ticket #5).
@@ -50,19 +53,27 @@ NAKED_EYE_V = 6.5              # ticket #5
 SUN_TEMPERATURE = 5772.0       # for a star with no colour at all (ticket #4)
 SUN_COLOUR = 0.82              # BP-RP of the Sun, used with it
 
+BIAS_FLOOR_MAS = R.BIAS_FLOOR_MAS   # ticket #14
+
+# The error a parallax is allowed for, in mas: ESA says DR4's stated errors are too small by up
+# to 1.3, and a poor single-star fit doubles the real scatter (ticket #3); the bias correction is
+# itself uncertain by about 7 microarcseconds, added in quadrature (ticket #14).
+ALLOWED_ERROR = f"""sqrt(pow((CASE WHEN astrometry_origin = 'all_source_astrometry' AND ruwe >= 1.4 THEN 2.6 ELSE 1.3 END)
+                             * CAST(parallax_error AS DOUBLE), 2) + pow({BIAS_FLOOR_MAS}, 2))"""
+
 # Ticket #3's test, on gaia_source's own columns. A row without a bias value there is tested
-# on the uncorrected parallax, which is the stricter test.
-MEASURED = """(
+# on the uncorrected parallax, which is the stricter test. Its counts are the ones ticket #3
+# took from the archive, so they also show the fetch is whole.
+STATED_ERROR_TEST = """(
     parallax IS NOT NULL AND parallax_error IS NOT NULL
     AND NOT COALESCE(unreliable_astrometry, false)
     AND (CASE WHEN tentative_parallax_bias IS NOT NULL THEN parallax - tentative_parallax_bias ELSE parallax END)
         >= (CASE WHEN astrometry_origin = 'all_source_astrometry' AND ruwe >= 1.4 THEN 26 ELSE 13 END) * parallax_error
 )"""
 
-# The error a parallax is allowed for: ESA says DR4's stated errors are too small by up to 1.3,
-# and a poor single-star fit doubles the real scatter (ticket #3).
-ALLOWED_ERROR = """(CASE WHEN astrometry_origin = 'all_source_astrometry' AND ruwe >= 1.4 THEN 2.6 ELSE 1.3 END
-                    * parallax_error)"""
+# Ticket #14's test, on the parallax the star is placed with (bias from gaia_source or from
+# all_source_astrometry): at least 10 times its allowed error. A star with no bias fails it.
+ALLOWED_ERROR_TEST = "(bias IS NOT NULL AND parallax - bias >= 10 * allowed_error)"
 
 # Angle between two nearby directions, in arcseconds.
 SEPARATION = """(3600 * sqrt(pow((((a.ra - b.ra + 540) % 360) - 180) * cos(radians(a.dec)), 2)
@@ -223,25 +234,31 @@ def build():
                CASE WHEN g.tentative_parallax_bias IS NOT NULL THEN 'gaia_source'
                     WHEN t.twin_bias IS NOT NULL THEN 'all_source_astrometry' END AS bias_from,
                t.twin_parallax,
-               {MEASURED} AS measured,
+               {STATED_ERROR_TEST} AS passes_stated_error_test,
                {ALLOWED_ERROR} AS allowed_error,
                CAST(floor(g.dec * 7200) AS BIGINT) AS zone_half,     -- 0.5 arcsecond rings, for duplicates
                CAST(floor(g.dec * 1800) AS BIGINT) AS zone_two       -- 2 arcsecond rings, for Hipparcos
         FROM gaia AS g LEFT JOIN twin AS t USING (source_id)""")
     summary["gaia_rows_fetched"] = one(con, "SELECT COUNT(*) FROM star")
-    summary["gaia_measured_any_brightness"] = one(con, "SELECT COUNT(*) FROM star WHERE measured")
-    summary["gaia_measured_g14"] = one(con, f"SELECT COUNT(*) FROM star WHERE measured AND phot_g_mean_mag < {G_LIMIT}")
-    summary["gaia_measured_g14_from_gaia_source"] = one(
-        con, f"SELECT COUNT(*) FROM star WHERE measured AND phot_g_mean_mag < {G_LIMIT} AND parallax_from = 'gaia_source'")
-    summary["gaia_measured_g14_repaired_binaries"] = one(
-        con, f"SELECT COUNT(*) FROM star WHERE measured AND phot_g_mean_mag < {G_LIMIT} AND parallax_from <> 'gaia_source'")
-    summary["bias_from"] = dict(con.execute(
-        f"SELECT COALESCE(bias_from, 'nowhere'), COUNT(*) FROM star WHERE measured AND phot_g_mean_mag < {G_LIMIT} GROUP BY 1").fetchall())
-    summary["gaia_measured_g14_without_any_bias"] = one(
-        con, f"SELECT COUNT(*) FROM star WHERE measured AND phot_g_mean_mag < {G_LIMIT} AND bias IS NULL")
-    # Usable = a measured placement can be worked out: passes the test and has a bias value.
+    summary["bias_floor_mas"] = BIAS_FLOOR_MAS
+    bright = f"phot_g_mean_mag < {G_LIMIT}"
+    summary["gaia_stated_error_test_g14_from_gaia_source"] = one(
+        con, f"SELECT COUNT(*) FROM star WHERE passes_stated_error_test AND {bright} AND parallax_from = 'gaia_source'")
+    summary["gaia_stated_error_test_g14_repaired_binaries"] = one(
+        con, f"SELECT COUNT(*) FROM star WHERE passes_stated_error_test AND {bright} AND parallax_from <> 'gaia_source'")
+    summary["gaia_stated_error_test_g14_without_any_bias"] = one(
+        con, f"SELECT COUNT(*) FROM star WHERE passes_stated_error_test AND {bright} AND bias IS NULL")
+    # Usable = a measured placement: passes both tests.
     con.execute("ALTER TABLE star ADD COLUMN usable BOOLEAN")
-    con.execute("UPDATE star SET usable = measured AND bias IS NOT NULL AND parallax - bias > 0")
+    con.execute(f"UPDATE star SET usable = COALESCE(passes_stated_error_test AND {ALLOWED_ERROR_TEST}, false)")
+    summary["gaia_measured_any_brightness"] = one(con, "SELECT COUNT(*) FROM star WHERE usable")
+    summary["gaia_measured_g14"] = one(con, f"SELECT COUNT(*) FROM star WHERE usable AND {bright}")
+    summary["gaia_measured_g14_from_gaia_source"] = one(
+        con, f"SELECT COUNT(*) FROM star WHERE usable AND {bright} AND parallax_from = 'gaia_source'")
+    summary["gaia_measured_g14_repaired_binaries"] = one(
+        con, f"SELECT COUNT(*) FROM star WHERE usable AND {bright} AND parallax_from <> 'gaia_source'")
+    summary["bias_from"] = dict(con.execute(
+        f"SELECT bias_from, COUNT(*) FROM star WHERE usable AND {bright} GROUP BY 1").fetchall())
 
     step("duplicates: rows within 120 mas are one object; the smaller parallax error stays")
     con.execute(f"""
@@ -344,7 +361,7 @@ def build():
                    phot_g_mean_flux_over_error, phot_bp_mean_flux_over_error, phot_rp_mean_flux_over_error,
                    unreliable_g_photometry, g_photometry_origin, colour_origin, phot_variable_flag,
                    radial_velocity, radial_velocity_error, teff, ag, ebpminrp,
-                   parallax_from, bias, bias_from"""
+                   parallax_from, bias, bias_from, allowed_error AS parallax_allowed_error"""
     drawn = f"""usable AND duplicate_of IS NULL AND COALESCE(hip_drawn_from, 'gaia') = 'gaia'
                 AND (phot_g_mean_mag < {G_LIMIT} OR hip IS NOT NULL)"""
     summary["stars_from_gaia"] = derive(
@@ -360,6 +377,7 @@ def build():
     working = "work_plx, work_e_plx, ra_2017, dec_2017, v_i, v_i_1997, vmag, hp_mag"
     summary["stars_from_hipparcos"] = derive(
         con, f"""SELECT 'Hipparcos, new reduction' AS catalogue, 'hipparcos_newreduction' AS parallax_from, {hip_published},
+                        2 * e_plx AS parallax_allowed_error,
                         plx AS work_plx, e_plx AS work_e_plx, ra_2017, dec_2017, v_i, v_i_1997, vmag, hp_mag
                  FROM hip_object WHERE drawn_from = 'hipparcos'""", hipparcos_columns, BUILD / "hip_derived")
 

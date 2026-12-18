@@ -19,13 +19,38 @@ XYZ_TO_SRGB = np.array([[12831/3959, -329/214, -1974/3959],
                         [705/12673, -2585/12673, 705/667]])
 
 
-def is_measured(parallax, parallax_error, bias, origin, ruwe, unreliable):
-    """Ticket #3's cut (apply G < 14 separately). bias is NaN where the row has none."""
-    plx, err, z = (np.asarray(v, float) for v in (parallax, parallax_error, bias))
+BIAS_FLOOR_MAS = 0.007   # ticket #14: what the bias correction itself is uncertain by, in mas
+
+
+def allowed_error(parallax_error, origin, ruwe):
+    """The error a Gaia parallax is allowed for, in mas: the stated error times 1.3, or 2.6 when the
+    single-star fit was poor (ticket #3), with the bias correction's own uncertainty added in
+    quadrature (ticket #14)."""
+    err = np.asarray(parallax_error, float)
+    poor = (np.asarray(origin) == "all_source_astrometry") & (np.asarray(ruwe, float) >= 1.4)
+    return np.sqrt((np.where(poor, 2.6, 1.3) * err) ** 2 + BIAS_FLOOR_MAS ** 2)
+
+
+def passes_stated_error_test(parallax, parallax_error, gaia_source_bias, origin, ruwe, unreliable):
+    """Ticket #3's test, on gaia_source's own columns: the parallax is at least 13 times its stated
+    error, 26 times when the single-star fit was poor, and the row is not flagged. gaia_source_bias
+    is NaN where gaia_source has no bias value; that row is tested on the uncorrected parallax."""
+    plx, err, z = (np.asarray(v, float) for v in (parallax, parallax_error, gaia_source_bias))
     has_z = np.isfinite(z)
-    corrected = np.where(has_z, plx - np.nan_to_num(z), plx)   # no bias value: uncorrected, the stricter test
+    corrected = np.where(has_z, plx - np.nan_to_num(z), plx)
     bar = np.where((np.asarray(origin) == "all_source_astrometry") & (np.asarray(ruwe, float) >= 1.4), 26.0, 13.0)
     return (corrected >= bar * err) & ~np.asarray(unreliable, bool)
+
+
+def is_measured(parallax, parallax_error, gaia_source_bias, bias, origin, ruwe, unreliable):
+    """The cut (apply G < 14 separately). A star has a measured placement when it passes ticket #3's
+    test and the parallax it is placed with, parallax - bias, is at least 10 times its allowed error
+    (ticket #14). bias is the value the build uses, from gaia_source or from all_source_astrometry;
+    a star with none (NaN) is not measured."""
+    with np.errstate(invalid="ignore"):
+        placed = (np.asarray(parallax, float) - np.asarray(bias, float)
+                  >= 10 * allowed_error(parallax_error, origin, ruwe))
+    return passes_stated_error_test(parallax, parallax_error, gaia_source_bias, origin, ruwe, unreliable) & placed
 
 
 def propagate(ra, dec, pmra, pmdec, years=HIP_TO_DR4_YEARS):

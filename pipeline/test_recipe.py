@@ -30,7 +30,7 @@ assert abs(np.degrees(np.arctan2(gc[1], gc[0])) % 360 - 266.40499) < 1e-5
 assert abs(np.degrees(np.arcsin(gc[2])) + 28.93617) < 1e-5
 
 for name, (ra, dec, l, b, plx, err, g, bp_rp, z) in ROWS.items():
-    assert R.is_measured(plx, err, z, "all_source_astrometry", 1.0, False)
+    assert R.is_measured(plx, err, z, z, "all_source_astrometry", 1.0, False)
     d = R.distance_pc(plx, z)
     assert abs(d - EXPECTED_PC[name.split()[0].rstrip("'s")]) < 1e-4, (name, d)
     x, y, zz = R.placement(ra, dec, d)
@@ -49,11 +49,25 @@ for name, (ra, dec, l, b, plx, err, g, bp_rp, z) in ROWS.items():
     assert abs(R.apparent_mag(m_abs, d) - g) < 1e-12 and R.apparent_mag(m_abs, 10.0) == m_abs
     assert abs(R.flux(R.apparent_mag(m_abs, 2 * d)) / R.flux(g) - 0.25) < 1e-12
 
-# the cut: the RUWE rule doubles the bar, rows without a bias are tested uncorrected, flagged rows are out
-assert R.is_measured(1.3, 0.1, np.nan, "gaia_source_environment", np.nan, False)
-assert not R.is_measured(1.29, 0.1, np.nan, "gaia_source_environment", np.nan, False)
-assert not R.is_measured(2.0, 0.1, -0.05, "all_source_astrometry", 1.5, False)
-assert not R.is_measured(2.0, 0.1, -0.05, "all_source_astrometry", 1.0, True)
+# the cut: 10 times the allowed error (stated error times 1.3, with 7 microarcseconds in quadrature);
+# the RUWE rule doubles the factor, rows without a bias are tested uncorrected, flagged rows are out
+assert abs(R.allowed_error(0.1, "gaia_source_environment", np.nan) - np.hypot(0.13, 0.007)) < 1e-15
+assert abs(R.allowed_error(0.1, "all_source_astrometry", 1.5) - np.hypot(0.26, 0.007)) < 1e-15
+# ticket #3's test alone: rows without a bias in gaia_source are tested uncorrected
+assert R.passes_stated_error_test(1.3, 0.1, np.nan, "gaia_source_environment", np.nan, False)
+assert not R.passes_stated_error_test(1.29, 0.1, np.nan, "gaia_source_environment", np.nan, False)
+# the whole cut. A star with no bias in gaia_source is placed with the bias of its all-source twin
+assert R.is_measured(1.3, 0.1, np.nan, -0.05, "gaia_source_environment", np.nan, False)       # 1.35 against a bar of 1.3019
+assert not R.is_measured(1.3, 0.1, np.nan, np.nan, "gaia_source_environment", np.nan, False)  # no bias anywhere
+assert not R.is_measured(1.3, 0.1, np.nan, 0.0, "gaia_source_environment", np.nan, False)     # 1.3 is below 1.3019
+assert not R.is_measured(1.29, 0.1, np.nan, -0.05, "gaia_source_environment", np.nan, False)  # fails ticket #3's test
+# two far stars of DR4: the one at 15.8 kpc passed ticket #3's test on the bias alone and now fails;
+# the one at 10.8 kpc is the farthest that still passes (ticket #14)
+assert R.passes_stated_error_test(0.0064, 0.0047, -0.0568, "all_source_astrometry", 1.0, False)
+assert not R.is_measured(0.0064, 0.0047, -0.0568, -0.0568, "all_source_astrometry", 1.0, False)
+assert R.is_measured(0.0333, 0.0046, -0.0595, -0.0595, "all_source_astrometry", 1.0, False)
+assert not R.is_measured(2.0, 0.1, -0.05, -0.05, "all_source_astrometry", 1.5, False)
+assert not R.is_measured(2.0, 0.1, -0.05, -0.05, "all_source_astrometry", 1.0, True)
 
 assert np.allclose(R.galactocentric([0, 0, 0]), [-8121.973366, 0.0, 20.8], atol=1e-5)   # the Sun
 assert abs(R.flux(0.0) / R.flux(5.0) - 100.0) < 1e-9

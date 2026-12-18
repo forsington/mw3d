@@ -39,7 +39,7 @@ Columns of `stars.parquet`:
 
 - **Which record.** `catalogue` names the catalogue the star is drawn from. `source_id` is its Gaia DR4 record and `hip` its Hipparcos number. A star in both has both; the one that is not `catalogue` is the record that was set aside.
 - **What is drawn.** `x`, `y`, `z`: the placement, in parsecs from the Sun, x towards the galactic centre, y along the galaxy's rotation, z towards the north galactic pole. `temperature_k` and `colour_index` (BP−RP) give the colour. `v_mag` is the brightness seen from the Sun and `abs_mag_v` the brightness from 10 parsecs.
-- **How it was worked out.** `distance_pc` with `distance_near_pc` and `distance_far_pc` (one stated error either way), `parallax_used` (after the bias is removed), `bias` and `bias_from`, `parallax_from` (the table the parallax came from), `colour_from`, `v_from`, `ra_used` and `dec_used` (the direction at J2017.5).
+- **How it was worked out.** `distance_pc` with `distance_near_pc` and `distance_far_pc` (one stated error either way), `parallax_used` (after the bias is removed), `parallax_allowed_error` (the error the cut allows it: every star's `parallax_used` is at least 10 times this), `bias` and `bias_from`, `parallax_from` (the table the parallax came from), `colour_from`, `v_from`, `ra_used` and `dec_used` (the direction at J2017.5).
 - **What the catalogue published.** Gaia's columns under their own names; Hipparcos's with the prefix `hip_`.
 
 ## The steps and where each was decided
@@ -49,7 +49,7 @@ Columns of `stars.parquet`:
 | Fetch | ESA's bulk Parquet files, read column by column with DuckDB. A superset of the cut is kept so the cut can move without a second fetch. | [#2](https://github.com/forsington/mw3d/issues/2), [#8](https://github.com/forsington/mw3d/issues/8) |
 | Repair | Binaries that DR4 left without a parallax take theirs from the binary-star tables. | [#3](https://github.com/forsington/mw3d/issues/3) |
 | Bias | `tentative_parallax_bias` from `gaia_source`; where that is empty, the same star's value in `all_source_astrometry`. | [#4](https://github.com/forsington/mw3d/issues/4), [#8](https://github.com/forsington/mw3d/issues/8) |
-| Cut | Corrected parallax at least 13 times its stated error, 26 times if the single-star fit was poor, not flagged unreliable, G < 14. | [#3](https://github.com/forsington/mw3d/issues/3) |
+| Cut | Two tests. Corrected parallax at least 13 times its stated error, 26 times if the single-star fit was poor, not flagged unreliable, G < 14. And the parallax the star is placed with at least 10 times its allowed error: the stated error times 1.3 (or 2.6), with 7 microarcseconds added in quadrature because the bias correction is itself uncertain. | [#3](https://github.com/forsington/mw3d/issues/3), [#14](https://github.com/forsington/mw3d/issues/14) |
 | Duplicates | Rows within 120 mas of each other are one object; the smaller parallax error stays. | [#8](https://github.com/forsington/mw3d/issues/8) |
 | Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. | [#5](https://github.com/forsington/mw3d/issues/5) |
 | Recipe | `recipe.py`: distance, placement, colour, brightness. | [#4](https://github.com/forsington/mw3d/issues/4) |

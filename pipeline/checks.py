@@ -68,22 +68,27 @@ def main():
     new, old = (q(f"SELECT COUNT(*) FROM '{DATA}/hipparcos/{name}.parquet'")[0][0] for name in ("new_reduction", "catalogue_1997"))
     check("Hipparcos rows, new reduction and 1997 catalogue", f"{new:,} and {old:,}", "117,955 and 118,218", (new, old) == (117_955, 118_218))
 
-    # ---- the cut and the counts (ticket #3)
-    got = summary["gaia_measured_g14_from_gaia_source"]
-    check("measured, G < 14, parallax in gaia_source", f"{got:,}", "14,865,877 (archive count)", abs(got - 14_865_877) <= 0.001 * 14_865_877)
-    got = summary["gaia_measured_g14_repaired_binaries"]
-    check("measured, G < 14, binaries repaired from the binary tables", f"{got:,}", "964,108 (archive count)", abs(got - 964_108) <= 0.001 * 964_108)
-    sample = work.execute("""SELECT parallax, parallax_error, tentative_parallax_bias, astrometry_origin, ruwe,
-                                    unreliable_astrometry, measured FROM star USING SAMPLE 2000000 ROWS""").fetchnumpy()
-    numbers = {k: np.ma.filled(np.ma.asarray(sample[k], float), np.nan) for k in ("parallax", "parallax_error", "tentative_parallax_bias", "ruwe")}
+    # ---- the cut and the counts (tickets #3 and #14)
+    got = summary["gaia_stated_error_test_g14_from_gaia_source"]
+    check("ticket #3's test alone, G < 14, parallax in gaia_source", f"{got:,}", "14,865,877 (archive count)", abs(got - 14_865_877) <= 0.001 * 14_865_877)
+    got = summary["gaia_stated_error_test_g14_repaired_binaries"]
+    check("ticket #3's test alone, G < 14, binaries repaired from the binary tables", f"{got:,}", "964,108 (archive count)", abs(got - 964_108) <= 0.001 * 964_108)
+    drawn_from_gaia = q(f"SELECT COUNT(*) FROM '{STARS}' WHERE catalogue = 'Gaia DR4'")[0][0]
+    check(f"Gaia stars drawn, with the floor of {1000 * summary['bias_floor_mas']:.0f} microarcseconds on the allowed error", f"{drawn_from_gaia:,}",
+          "15,716,600 (ticket #14: 113,276 fewer than without the floor)", abs(drawn_from_gaia - 15_716_600) <= 0.001 * 15_716_600)
+    below = q(f"SELECT COUNT(*) FILTER (WHERE NOT parallax_used >= 10 * parallax_allowed_error), COUNT(*) FILTER (WHERE parallax_allowed_error IS NULL) FROM '{STARS}'")[0]
+    check("stars drawn whose parallax is below 10 times its allowed error, or that have no allowed error", f"{below[0]:,}, {below[1]:,}", "0, 0", below == (0, 0))
+    sample = work.execute("""SELECT parallax, parallax_error, tentative_parallax_bias, bias, astrometry_origin, ruwe,
+                                    unreliable_astrometry, usable FROM star USING SAMPLE 2000000 ROWS""").fetchnumpy()
+    numbers = {k: np.ma.filled(np.ma.asarray(sample[k], float), np.nan) for k in ("parallax", "parallax_error", "tentative_parallax_bias", "bias", "ruwe")}
     unreliable = np.ma.filled(np.ma.asarray(sample["unreliable_astrometry"]), False).astype(bool)
-    by_recipe = R.is_measured(numbers["parallax"], numbers["parallax_error"], numbers["tentative_parallax_bias"],
+    by_recipe = R.is_measured(numbers["parallax"], numbers["parallax_error"], numbers["tentative_parallax_bias"], numbers["bias"],
                               np.asarray(sample["astrometry_origin"], dtype=object), numbers["ruwe"], unreliable)
-    by_sql = np.ma.filled(np.ma.asarray(sample["measured"]), False).astype(bool)
+    by_sql = np.ma.filled(np.ma.asarray(sample["usable"]), False).astype(bool)
     check("the cut in SQL against recipe.is_measured, 2,000,000 fetched rows", f"{int((by_recipe != by_sql).sum())} disagree", "0", bool((by_recipe == by_sql).all()))
     no_bias = q(f"SELECT COUNT(*) FROM '{STARS}' WHERE catalogue = 'Gaia DR4' AND (bias IS NULL OR bias_from IS NULL)")[0][0]
     check("Gaia stars drawn without a bias value", f"{no_bias:,}", "0", no_bias == 0)
-    note("stars that pass the cut but are left out because no table gives their bias", f"{summary['gaia_measured_g14_without_any_bias']:,}", "0 expected from ticket #4's sample")
+    note("stars that pass ticket #3's test but are left out because no table gives their bias", f"{summary['gaia_stated_error_test_g14_without_any_bias']:,}", "0 expected from ticket #4's sample")
     note("bias value from", summary["bias_from"], "gaia_source's column, else all_source_astrometry")
     note("duplicate rows dropped (within 120 mas), G < 14", f"{summary['duplicate_rows_dropped_g14']:,}", "at most 118,920 pairs in all of gaia_source")
 
@@ -149,13 +154,13 @@ def main():
 
     # ---- the set as a whole
     count = q(f"SELECT COUNT(*) FROM '{STARS}'")[0][0]
-    check("stars drawn", f"{count:,} ({summary['stars_by_catalogue']})", "a few million up to about 20 million (the requirement); 15.8 million in ticket #3", 2e6 < count < 20e6)
+    check("stars drawn", f"{count:,} ({summary['stars_by_catalogue']})", "a few million up to about 20 million (the requirement); 15.7 million in ticket #14", 2e6 < count < 20e6)
     cells = q(f"""WITH c AS (SELECT CAST(floor((sin(radians(dec_used)) + 1) * 48) AS INT) AS band, CAST(floor(ra_used / 360 * 128) AS INT) AS slice, COUNT(*) AS n
                              FROM '{STARS}' GROUP BY 1, 2)
                   SELECT COUNT(*), MIN(n), MAX(n) FROM c""")[0]
     check("sky from the Sun: 12,288 equal cells of 3.4 square degrees, none empty", f"{cells[0]:,} cells hold stars; fewest {cells[1]:,}, most {cells[2]:,}", "12,288; fewest 214 in ticket #3", cells[0] == 12288)
     far = q(f"SELECT quantile_cont(distance_pc, [0.5, 0.9, 0.99]), MAX(distance_pc) FROM '{STARS}'")[0]
-    note("distance of the median, 90th and 99th percentile star; farthest", f"{far[0][0]:.0f}, {far[0][1]:.0f}, {far[0][2]:.0f} pc; {far[1]:.0f} pc", "1,100, 3,500 and 6,600 pc in ticket #3")
+    note("distance of the median, 90th and 99th percentile star; farthest", f"{far[0][0]:.0f}, {far[0][1]:.0f}, {far[0][2]:.0f} pc; {far[1]:.0f} pc", "1,010, 3,280 and 6,020 pc; 10,780 pc in ticket #14")
     unmeasured = q(f"SELECT COUNT(*) FROM '{UNMEASURED}'")[0][0]
     in_both = q(f"SELECT COUNT(*) FROM '{UNMEASURED}' AS u JOIN '{STARS}' AS s USING (hip)")[0][0]
     check("naked-eye stars that pass neither bar: all kept aside for ticket #13, none drawn", f"{unmeasured:,} of {naked.get('neither', 0):,} kept aside; {in_both} drawn",
