@@ -40,6 +40,8 @@ data/
 *.hdf5
 *.duckdb
 *.bin
+# not catalogue data: the CIE 1931 colour matching functions, needed by the recipe's colour test
+!pipeline/CIE_xyz_1931_2deg.csv
 
 # --- Secrets ---
 .env
