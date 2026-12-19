@@ -8,6 +8,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 NAME=mw3d
+# docker's own settings folder, so a root-owned file in ~/.docker cannot stop a build
+export DOCKER_CONFIG="$PWD/.docker"
+mkdir -p "$DOCKER_CONFIG"
 : "${MW3D_BIND:?MW3D_BIND not set}"
 
 health() {  # wait for /healthz on the bind address, up to 90 s
@@ -27,13 +30,14 @@ run() {  # run <release>
   local id=$1
   [ -d "releases/$id/www" ] || { echo "no release $id" >&2; return 1; }
   if ! docker image inspect "$NAME:$id" >/dev/null 2>&1; then
-    docker build -q -t "$NAME:$id" "releases/$id/src" >/dev/null
+    # the classic builder: it works with old docker daemons and starts no BuildKit container
+    DOCKER_BUILDKIT=0 docker build -q -t "$NAME:$id" "releases/$id/src" >/dev/null || { echo "image build failed" >&2; return 1; }
   fi
-  mkdir -p logs
+  mkdir -p logs || return 1
   if [ ! -s stats-password ]; then  # made once, here; never leaves the server
-    (umask 077 && openssl rand -base64 33 | tr -d '/+=\n' > stats-password)
+    (umask 077 && openssl rand -base64 33 | tr -d '/+=\n' > stats-password) || return 1
   fi
-  chmod 600 stats-password
+  chmod 600 stats-password || return 1
   docker rm -f "$NAME" >/dev/null 2>&1 || true
   docker run -d --name "$NAME" --restart unless-stopped \
     --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
@@ -46,7 +50,7 @@ run() {  # run <release>
     -v "$PWD/logs:/logs" \
     -v "$PWD/stats-password:/run/stats-password:ro" \
     -e MW3D_STATS_PASSWORD_FILE=/run/stats-password \
-    "$NAME:$id" >/dev/null
+    "$NAME:$id" >/dev/null || { echo "container did not start" >&2; return 1; }
   health
 }
 
