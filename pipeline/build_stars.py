@@ -1,7 +1,8 @@
 """Turn the fetched catalogue rows into the atlas's stars.
 
     uv run build_stars.py prepare    # repair binaries; list the stars that still lack a bias value
-    uv run fetch_bulk.py all_source_astrometry
+    uv run fetch_bulk.py all_source_astrometry             # or, to top up an earlier fetch:
+    uv run fetch_bulk.py all_source_astrometry_uncertain
     uv run build_stars.py build      # cut, duplicates, Hipparcos merge, recipe -> data/stars/
     uv run build_stars.py clean      # after checks.py: delete data/build (9 GB); prepare + build recreate it
 
@@ -16,22 +17,29 @@ What each step does and where it was decided:
               single-star fit was poor, and Gaia has not flagged the solution. Ticket #14's: the
               parallax it is placed with is at least 10 times its allowed error, which is the
               stated error times 1.3 (or 2.6), with 7 microarcseconds added in quadrature for the
-              bias correction's own uncertainty. Stars brighter than G = 14 are drawn.
-  duplicates  rows within 120 mas of each other are one object (ESA's known issues); the row
-              with the smaller parallax error stays.
-  merge       one record per star across Gaia and Hipparcos (ticket #5).
+              bias correction's own uncertainty.
+  certainty   every star with a positive corrected parallax is drawn, with its certainty: allowed
+              error over corrected parallax, the factor 2.6 also for flagged rows. The stars with a
+              measured placement are the certainty slider's default (tickets #13, #15). Stars
+              brighter than G = 14 are drawn; stars placed more than 25 kpc from the galactic centre
+              are left out and counted.
+  duplicates  rows within 120 mas of each other are one object (ESA's known issues); a row with a
+              measured placement stays over one without, then the smaller parallax error.
+  merge       one record per star across Gaia and Hipparcos (ticket #5): a measured record over an
+              uncertain one, then the smaller allowed error.
   recipe      recipe.py: distance, placement, colour, brightness (ticket #4).
 
 Output, in data/stars/:
 
   stars.parquet                 one row per star drawn, brightest first
   hipparcos_objects.parquet     every Hipparcos star: its Gaia record if any, and which one is drawn
-  naked_eye_unmeasured.parquet  naked-eye stars that pass neither catalogue's bar; not in
-                                stars.parquet, kept for ticket #13, each placed by the better of
-                                its two parallaxes where it has one
+  naked_eye_unmeasured.parquet  naked-eye stars that pass neither catalogue's bar: their row in
+                                stars.parquet, or, for the few with no positive parallax in any
+                                record, their Hipparcos values and no placement
   summary.json                  the counts
 """
 import json
+import os
 import shutil
 import sys
 import time
@@ -54,11 +62,15 @@ SUN_TEMPERATURE = 5772.0       # for a star with no colour at all (ticket #4)
 SUN_COLOUR = 0.82              # BP-RP of the Sun, used with it
 
 BIAS_FLOOR_MAS = R.BIAS_FLOOR_MAS   # ticket #14
+GALACTOCENTRIC_LIMIT_PC = R.GALACTOCENTRIC_LIMIT_PC   # ticket #13
+CERTAINTY_STEPS = (0.01, 0.02, 0.05, 0.10, 0.20, 0.50, 1.00)   # for the counts in summary.json
 
 # The error a parallax is allowed for, in mas: ESA says DR4's stated errors are too small by up
-# to 1.3, and a poor single-star fit doubles the real scatter (ticket #3); the bias correction is
-# itself uncertain by about 7 microarcseconds, added in quadrature (ticket #14).
-ALLOWED_ERROR = f"""sqrt(pow((CASE WHEN astrometry_origin = 'all_source_astrometry' AND ruwe >= 1.4 THEN 2.6 ELSE 1.3 END)
+# to 1.3, and a poor single-star fit doubles the real scatter (ticket #3), as does a solution Gaia
+# flags unreliable (ticket #13); the bias correction is itself uncertain by about 7
+# microarcseconds, added in quadrature (ticket #14).
+ALLOWED_ERROR = f"""sqrt(pow((CASE WHEN (astrometry_origin = 'all_source_astrometry' AND ruwe >= 1.4)
+                                       OR COALESCE(unreliable_astrometry, false) THEN 2.6 ELSE 1.3 END)
                              * CAST(parallax_error AS DOUBLE), 2) + pow({BIAS_FLOOR_MAS}, 2))"""
 
 # Ticket #3's test, on gaia_source's own columns. A row without a bias value there is tested
@@ -75,6 +87,9 @@ STATED_ERROR_TEST = """(
 # all_source_astrometry): at least 10 times its allowed error. A star with no bias fails it.
 ALLOWED_ERROR_TEST = "(bias IS NOT NULL AND parallax - bias >= 10 * allowed_error)"
 
+# Ticket #15: a star can be placed when its corrected parallax is positive.
+PLACEABLE = "(bias IS NOT NULL AND parallax IS NOT NULL AND parallax - bias > 0)"
+
 # Angle between two nearby directions, in arcseconds.
 SEPARATION = """(3600 * sqrt(pow((((a.ra - b.ra + 540) % 360) - 180) * cos(radians(a.dec)), 2)
                             + pow(a.dec - b.dec, 2)))"""
@@ -88,6 +103,11 @@ def database():
     con.execute(f"SET temp_directory = '{BUILD / 'tmp'}'")
     con.execute("SET preserve_insertion_order = false")
     return con
+
+
+def fetched(table):
+    """The globs of a fetched table and of its top-up (`<table>_uncertain`), where those exist."""
+    return [f"{DATA / name}/*.parquet" for name in (table, f"{table}_uncertain") if any((DATA / name).glob("*.parquet"))]
 
 
 def one(con, sql):
@@ -122,7 +142,7 @@ def prepare():
                CASE WHEN g.parallax IS NOT NULL THEN 'gaia_source'
                     WHEN a.source_id IS NOT NULL THEN 'nss_acceleration_astro'
                     WHEN o.source_id IS NOT NULL THEN 'nss_two_body_orbit' END AS parallax_from
-        FROM read_parquet('{DATA}/gaia_source/*.parquet') AS g
+        FROM read_parquet({fetched('gaia_source')}) AS g
         LEFT JOIN nss_acceleration_astro AS a
                ON a.source_id = g.source_id AND g.parallax IS NULL AND g.astrometry_origin = 'nss_acceleration_astro'
         LEFT JOIN nss_two_body_orbit AS o
@@ -136,8 +156,16 @@ def prepare():
     step("list the stars with no bias value in gaia_source")
     con.execute(f"""COPY (SELECT source_id FROM gaia WHERE tentative_parallax_bias IS NULL AND parallax IS NOT NULL)
                     TO '{BUILD / 'needs_bias.parquet'}' (FORMAT parquet)""")
-    print(f"  {one(con, f"SELECT COUNT(*) FROM '{BUILD / 'needs_bias.parquet'}'"):,} stars; "
-          f"next: uv run fetch_bulk.py all_source_astrometry")
+    print(f"  {one(con, f"SELECT COUNT(*) FROM '{BUILD / 'needs_bias.parquet'}'"):,} stars")
+    if any((DATA / "all_source_astrometry").glob("*.parquet")):
+        # An earlier fetch of all_source_astrometry covered the rows of its day; list the rest.
+        con.execute(f"""COPY (SELECT source_id FROM '{BUILD / 'needs_bias.parquet'}'
+                              WHERE source_id NOT IN (SELECT source_id FROM read_parquet('{DATA}/all_source_astrometry/*.parquet')))
+                        TO '{BUILD / 'needs_bias_uncertain.parquet'}' (FORMAT parquet)""")
+        print(f"  {one(con, f"SELECT COUNT(*) FROM '{BUILD / 'needs_bias_uncertain.parquet'}'"):,} of them not in "
+              f"data/all_source_astrometry; next: uv run fetch_bulk.py all_source_astrometry_uncertain")
+    else:
+        print("  next: uv run fetch_bulk.py all_source_astrometry")
 
 
 # ----------------------------------------------------------------------------------------- build
@@ -147,6 +175,8 @@ def gaia_columns(batch):
     plx, err, bias = batch["parallax"], batch["parallax_error"], batch["bias"]
     distance = R.distance_pc(plx, bias)
     xyz = R.placement(batch["ra"], batch["dec"], distance)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        far = np.where(plx - bias - err > 0, 1000.0 / (plx - bias - err), np.inf)
     colour = batch["bp_rp"].astype(float)
     colour_from = np.full(len(colour), "bp_rp", dtype=object)
     no_bp_rp = ~np.isfinite(colour)
@@ -161,7 +191,8 @@ def gaia_columns(batch):
     return dict(
         x=xyz[:, 0].astype(np.float32), y=xyz[:, 1].astype(np.float32), z=xyz[:, 2].astype(np.float32),
         distance_pc=distance,
-        distance_near_pc=1000.0 / (plx - bias + err), distance_far_pc=1000.0 / (plx - bias - err),
+        distance_near_pc=1000.0 / (plx - bias + err), distance_far_pc=far,
+        galactocentric_pc=np.linalg.norm(R.galactocentric(xyz), axis=1),
         colour_index=colour.astype(np.float32), colour_from=colour_from,
         temperature_k=temperature.astype(np.float32),
         v_mag=v.astype(np.float32), v_from=np.full(len(v), "g_and_colour", dtype=object),
@@ -190,6 +221,7 @@ def hipparcos_columns(batch):
     return dict(
         x=xyz[:, 0].astype(np.float32), y=xyz[:, 1].astype(np.float32), z=xyz[:, 2].astype(np.float32),
         distance_pc=distance, distance_near_pc=1000.0 / (plx + err), distance_far_pc=far,
+        galactocentric_pc=np.linalg.norm(R.galactocentric(xyz), axis=1),
         colour_index=colour.astype(np.float32), colour_from=colour_from,
         temperature_k=temperature.astype(np.float32),
         v_mag=v.astype(np.float32), v_from=v_from,
@@ -224,7 +256,7 @@ def build():
     con.execute(f"""
         CREATE OR REPLACE TABLE twin AS
         SELECT source_id, tentative_parallax_bias AS twin_bias, parallax AS twin_parallax
-        FROM read_parquet('{DATA}/all_source_astrometry/*.parquet')
+        FROM read_parquet({fetched('all_source_astrometry')})
         WHERE tentative_parallax_bias IS NOT NULL
         QUALIFY ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY parallax_error) = 1""")
     con.execute(f"""
@@ -248,30 +280,40 @@ def build():
         con, f"SELECT COUNT(*) FROM star WHERE passes_stated_error_test AND {bright} AND parallax_from <> 'gaia_source'")
     summary["gaia_stated_error_test_g14_without_any_bias"] = one(
         con, f"SELECT COUNT(*) FROM star WHERE passes_stated_error_test AND {bright} AND bias IS NULL")
-    # Usable = a measured placement: passes both tests.
-    con.execute("ALTER TABLE star ADD COLUMN usable BOOLEAN")
-    con.execute(f"UPDATE star SET usable = COALESCE(passes_stated_error_test AND {ALLOWED_ERROR_TEST}, false)")
-    summary["gaia_measured_any_brightness"] = one(con, "SELECT COUNT(*) FROM star WHERE usable")
-    summary["gaia_measured_g14"] = one(con, f"SELECT COUNT(*) FROM star WHERE usable AND {bright}")
+    # Measured = a measured placement: passes both tests. Placeable = a positive corrected parallax.
+    con.execute("ALTER TABLE star ADD COLUMN measured BOOLEAN")
+    con.execute("ALTER TABLE star ADD COLUMN placeable BOOLEAN")
+    con.execute(f"""UPDATE star SET measured = COALESCE(passes_stated_error_test AND {ALLOWED_ERROR_TEST}, false),
+                                    placeable = COALESCE({PLACEABLE}, false)""")
+    summary["gaia_measured_any_brightness"] = one(con, "SELECT COUNT(*) FROM star WHERE measured")
+    summary["gaia_measured_g14"] = one(con, f"SELECT COUNT(*) FROM star WHERE measured AND {bright}")
     summary["gaia_measured_g14_from_gaia_source"] = one(
-        con, f"SELECT COUNT(*) FROM star WHERE usable AND {bright} AND parallax_from = 'gaia_source'")
+        con, f"SELECT COUNT(*) FROM star WHERE measured AND {bright} AND parallax_from = 'gaia_source'")
     summary["gaia_measured_g14_repaired_binaries"] = one(
-        con, f"SELECT COUNT(*) FROM star WHERE usable AND {bright} AND parallax_from <> 'gaia_source'")
+        con, f"SELECT COUNT(*) FROM star WHERE measured AND {bright} AND parallax_from <> 'gaia_source'")
     summary["bias_from"] = dict(con.execute(
-        f"SELECT bias_from, COUNT(*) FROM star WHERE usable AND {bright} GROUP BY 1").fetchall())
+        f"SELECT bias_from, COUNT(*) FROM star WHERE measured AND {bright} GROUP BY 1").fetchall())
+    summary["gaia_g14"] = dict(zip(
+        ("rows", "with_positive_corrected_parallax", "no_parallax_in_any_table", "no_bias_in_any_table",
+         "corrected_parallax_not_positive"),
+        con.execute(f"""SELECT COUNT(*), COUNT(*) FILTER (WHERE placeable), COUNT(*) FILTER (WHERE parallax IS NULL),
+                               COUNT(*) FILTER (WHERE parallax IS NOT NULL AND bias IS NULL),
+                               COUNT(*) FILTER (WHERE parallax - bias <= 0)
+                        FROM star WHERE {bright}""").fetchall()[0]))
 
-    step("duplicates: rows within 120 mas are one object; the smaller parallax error stays")
+    step("duplicates: rows within 120 mas are one object; a measured row stays, then the smaller parallax error")
     con.execute(f"""
         CREATE OR REPLACE TABLE duplicate AS
-        WITH c AS (SELECT source_id, ra, dec, parallax_error, zone_half FROM star WHERE usable),
+        WITH c AS (SELECT source_id, ra, dec, parallax_error, measured, zone_half FROM star WHERE placeable),
         pair AS (
-            SELECT a.source_id AS first, b.source_id AS second, a.parallax_error AS first_error,
-                   b.parallax_error AS second_error, {SEPARATION} AS separation_arcsec
+            SELECT a.source_id AS first, b.source_id AS second,
+                   (a.measured AND NOT b.measured) OR (a.measured = b.measured AND a.parallax_error <= b.parallax_error) AS first_stays,
+                   {SEPARATION} AS separation_arcsec
             FROM c AS a CROSS JOIN (VALUES (-1), (0), (1)) AS k(d)
             JOIN c AS b ON b.zone_half = a.zone_half + k.d
             WHERE a.source_id < b.source_id AND {SEPARATION} < 0.120)
-        SELECT CASE WHEN first_error <= second_error THEN second ELSE first END AS source_id,
-               CASE WHEN first_error <= second_error THEN first ELSE second END AS kept_source_id,
+        SELECT CASE WHEN first_stays THEN second ELSE first END AS source_id,
+               CASE WHEN first_stays THEN first ELSE second END AS kept_source_id,
                separation_arcsec
         FROM pair""")
     con.execute("ALTER TABLE star ADD COLUMN duplicate_of BIGINT")
@@ -281,6 +323,7 @@ def build():
     summary["duplicate_rows_dropped_any_brightness"] = one(con, "SELECT COUNT(*) FROM star WHERE duplicate_of IS NOT NULL")
     summary["duplicate_rows_dropped_g14"] = one(
         con, f"SELECT COUNT(*) FROM star WHERE duplicate_of IS NOT NULL AND phot_g_mean_mag < {G_LIMIT}")
+    summary["duplicate_rows_dropped_measured"] = one(con, "SELECT COUNT(*) FROM star WHERE duplicate_of IS NOT NULL AND measured")
     summary["duplicate_pairs_at_zero_separation"] = one(con, "SELECT COUNT(*) FROM duplicate WHERE separation_arcsec = 0")
 
     step("Hipparcos: move to J2017.5, match by position and brightness, pick one record per star")
@@ -295,15 +338,18 @@ def build():
         FROM read_parquet('{DATA}/hipparcos/new_reduction.parquet') AS n
         FULL JOIN read_parquet('{DATA}/hipparcos/catalogue_1997.parquet') AS c ON c.hip = n.hip""")
     # 263 stars are in the 1997 catalogue and not in the new reduction (mostly components of multiple
-    # stars). They have no new-reduction parallax, so Hipparcos cannot place them; they are kept so
-    # that their Gaia record, if any, carries the Hipparcos number, and so that none goes missing.
+    # stars). Their parallax, where they have one, is the 1997 catalogue's; it never gives a measured
+    # placement. They are kept so that their Gaia record, if any, carries the Hipparcos number, and so
+    # that none goes missing.
     moved = con.execute("""SELECT hip, COALESCE(ra, ra_1997) AS ra, COALESCE(dec, dec_1997) AS dec,
                                   COALESCE(pm_ra, pm_ra_1997, 0) AS pm_ra, COALESCE(pm_de, pm_de_1997, 0) AS pm_de
                            FROM hip_raw WHERE COALESCE(ra, ra_1997) IS NOT NULL AND COALESCE(dec, dec_1997) IS NOT NULL""").fetchnumpy()
     ra_2017, dec_2017 = R.propagate(moved["ra"], moved["dec"], moved["pm_ra"], moved["pm_de"])
     con.register("moved", pa.table({"hip": moved["hip"], "ra_2017": ra_2017, "dec_2017": dec_2017}))
     con.execute("""CREATE OR REPLACE TABLE hip AS
-                   SELECT h.*, m.ra_2017, m.dec_2017, CAST(floor(m.dec_2017 * 1800) AS BIGINT) AS zone_two
+                   SELECT h.*, m.ra_2017, m.dec_2017, CAST(floor(m.dec_2017 * 1800) AS BIGINT) AS zone_two,
+                          CASE WHEN h.in_new_reduction THEN h.plx ELSE h.plx_1997 END AS hip_work_plx,
+                          CASE WHEN h.in_new_reduction THEN h.e_plx ELSE h.e_plx_1997 END AS hip_work_e_plx
                    FROM hip_raw AS h LEFT JOIN moved AS m USING (hip)""")
     con.unregister("moved")
     # Step 1 of ticket #5: the nearest fetched Gaia record within 2 arcseconds whose G lies between
@@ -324,29 +370,46 @@ def build():
     summary["hipparcos_stars_only_in_1997_catalogue"] = one(con, "SELECT COUNT(*) FROM hip WHERE NOT in_new_reduction")
     summary["hipparcos_gaia_records_claimed_twice"] = one(con, "SELECT COUNT(*) FROM hip_match WHERE claim > 1")
     con.execute("DELETE FROM hip_match WHERE claim > 1")
-    # Steps 2 and 3: which records are usable, and which one wins.
+    # Steps 2 and 3: which records are usable, and which one wins. A record with a measured placement
+    # wins over one without, as before ticket #15; then the smaller allowed error wins, among records
+    # with a positive parallax.
     con.execute(f"""
         CREATE OR REPLACE TABLE hip_object AS
-        SELECT h.* EXCLUDE (zone_two),
-               COALESCE(h.vmag < {NAKED_EYE_V}, false) AS naked_eye,
-               COALESCE(h.plx >= 20 * h.e_plx, false) AS hipparcos_usable,
-               2 * h.e_plx AS hipparcos_allowed_error,
-               m.source_id AS gaia_source_id, m.separation_arcsec AS gaia_separation_arcsec,
-               s.phot_g_mean_mag AS gaia_g, s.parallax AS gaia_parallax, s.parallax_error AS gaia_parallax_error,
-               s.bias AS gaia_bias, s.parallax_from AS gaia_parallax_from, s.astrometry_origin AS gaia_astrometry_origin,
-               s.ruwe AS gaia_ruwe, COALESCE(s.usable, false) AS gaia_usable, s.allowed_error AS gaia_allowed_error,
-               CASE WHEN COALESCE(s.usable, false) AND COALESCE(h.plx >= 20 * h.e_plx, false)
-                         THEN CASE WHEN s.allowed_error <= 2 * h.e_plx THEN 'gaia' ELSE 'hipparcos' END
-                    WHEN COALESCE(s.usable, false) THEN 'gaia'
-                    WHEN COALESCE(h.plx >= 20 * h.e_plx, false) THEN 'hipparcos'
-                    ELSE 'neither' END AS drawn_from
-        FROM hip AS h LEFT JOIN hip_match AS m USING (hip) LEFT JOIN star AS s ON s.source_id = m.source_id""")
+        WITH o AS (
+            SELECT h.* EXCLUDE (zone_two),
+                   COALESCE(h.vmag < {NAKED_EYE_V}, false) AS naked_eye,
+                   COALESCE(h.plx >= 20 * h.e_plx, false) AS hipparcos_usable,
+                   COALESCE(h.hip_work_plx > 0 AND h.hip_work_e_plx > 0 AND h.ra_2017 IS NOT NULL, false) AS hipparcos_placeable,
+                   2 * h.hip_work_e_plx AS hipparcos_allowed_error,
+                   m.source_id AS gaia_source_id, m.separation_arcsec AS gaia_separation_arcsec,
+                   s.phot_g_mean_mag AS gaia_g, s.parallax AS gaia_parallax, s.parallax_error AS gaia_parallax_error,
+                   s.bias AS gaia_bias, s.parallax_from AS gaia_parallax_from, s.astrometry_origin AS gaia_astrometry_origin,
+                   s.ruwe AS gaia_ruwe, COALESCE(s.measured, false) AS gaia_usable, COALESCE(s.placeable, false) AS gaia_placeable,
+                   s.allowed_error AS gaia_allowed_error
+            FROM hip AS h LEFT JOIN hip_match AS m USING (hip) LEFT JOIN star AS s ON s.source_id = m.source_id)
+        SELECT *,
+               CASE WHEN gaia_usable AND hipparcos_usable
+                         THEN CASE WHEN gaia_allowed_error <= hipparcos_allowed_error THEN 'gaia' ELSE 'hipparcos' END
+                    WHEN gaia_usable THEN 'gaia'
+                    WHEN hipparcos_usable THEN 'hipparcos'
+                    WHEN gaia_placeable AND hipparcos_placeable
+                         THEN CASE WHEN gaia_allowed_error <= hipparcos_allowed_error THEN 'gaia' ELSE 'hipparcos' END
+                    WHEN gaia_placeable THEN 'gaia'
+                    WHEN hipparcos_placeable THEN 'hipparcos'
+                    ELSE 'neither' END AS drawn_from,
+               gaia_usable OR hipparcos_usable AS measured_placement
+        FROM o""")
     con.execute("ALTER TABLE star ADD COLUMN hip INTEGER")
     con.execute("ALTER TABLE star ADD COLUMN hip_drawn_from VARCHAR")
     con.execute("""UPDATE star SET hip = o.hip, hip_drawn_from = o.drawn_from
                    FROM hip_object AS o WHERE star.source_id = o.gaia_source_id""")
-    summary["hipparcos_all"] = dict(con.execute("SELECT drawn_from, COUNT(*) FROM hip_object GROUP BY 1").fetchall())
+    # Which catalogue gives a measured placement ('neither' = no measured placement), and which is drawn.
+    measured_from = "CASE WHEN measured_placement THEN drawn_from ELSE 'neither' END"
+    summary["hipparcos_all"] = dict(con.execute(f"SELECT {measured_from}, COUNT(*) FROM hip_object GROUP BY 1").fetchall())
     summary["hipparcos_naked_eye"] = dict(con.execute(
+        f"SELECT {measured_from}, COUNT(*) FROM hip_object WHERE naked_eye GROUP BY 1").fetchall())
+    summary["hipparcos_all_drawn_from"] = dict(con.execute("SELECT drawn_from, COUNT(*) FROM hip_object GROUP BY 1").fetchall())
+    summary["hipparcos_naked_eye_drawn_from"] = dict(con.execute(
         "SELECT drawn_from, COUNT(*) FROM hip_object WHERE naked_eye GROUP BY 1").fetchall())
     summary["hipparcos_naked_eye_stars"] = one(con, "SELECT COUNT(*) FROM hip_object WHERE naked_eye")
     summary["hipparcos_naked_eye_with_gaia_record"] = one(
@@ -361,82 +424,91 @@ def build():
                    phot_g_mean_flux_over_error, phot_bp_mean_flux_over_error, phot_rp_mean_flux_over_error,
                    unreliable_g_photometry, g_photometry_origin, colour_origin, phot_variable_flag,
                    radial_velocity, radial_velocity_error, teff, ag, ebpminrp,
-                   parallax_from, bias, bias_from, allowed_error AS parallax_allowed_error"""
-    drawn = f"""usable AND duplicate_of IS NULL AND COALESCE(hip_drawn_from, 'gaia') = 'gaia'
+                   parallax_from, bias, bias_from, allowed_error AS parallax_allowed_error,
+                   allowed_error / (parallax - bias) AS allowed_relative_error, measured AS measured_placement"""
+    drawn = f"""placeable AND duplicate_of IS NULL AND COALESCE(hip_drawn_from, 'gaia') = 'gaia'
                 AND (phot_g_mean_mag < {G_LIMIT} OR hip IS NOT NULL)"""
-    summary["stars_from_gaia"] = derive(
-        con, f"SELECT 'Gaia DR4' AS catalogue, {published} FROM star WHERE {drawn}", gaia_columns, BUILD / "gaia_derived")
+    derive(con, f"SELECT 'Gaia DR4' AS catalogue, {published} FROM star WHERE {drawn}", gaia_columns, BUILD / "gaia_derived")
 
     step("recipe over the Hipparcos stars drawn")
     hip_published = """hip, gaia_source_id AS source_id, ra AS hip_ra, dec AS hip_dec, e_ra_rad AS hip_e_ra, e_de_rad AS hip_e_dec,
                        plx AS hip_plx, e_plx AS hip_e_plx, pm_ra AS hip_pm_ra, pm_de AS hip_pm_de, e_pm_ra AS hip_e_pm_ra,
                        e_pm_de AS hip_e_pm_de, sn AS hip_sn, hp_mag AS hip_hp_mag, e_hp_mag AS hip_e_hp_mag, b_v AS hip_b_v,
                        v_i AS hip_v_i, vmag AS hip_vmag, sptype AS hip_sptype, hd AS hip_hd, ccdm AS hip_ccdm,
-                       multflag AS hip_multflag"""
+                       multflag AS hip_multflag, plx_1997 AS hip_plx_1997, e_plx_1997 AS hip_e_plx_1997"""
+    hip_catalogue = "CASE WHEN in_new_reduction THEN 'Hipparcos, new reduction' ELSE 'Hipparcos, 1997 catalogue' END"
     # Columns the recipe works on; dropped again before writing.
     working = "work_plx, work_e_plx, ra_2017, dec_2017, v_i, v_i_1997, vmag, hp_mag"
-    summary["stars_from_hipparcos"] = derive(
-        con, f"""SELECT 'Hipparcos, new reduction' AS catalogue, 'hipparcos_newreduction' AS parallax_from, {hip_published},
-                        2 * e_plx AS parallax_allowed_error,
-                        plx AS work_plx, e_plx AS work_e_plx, ra_2017, dec_2017, v_i, v_i_1997, vmag, hp_mag
-                 FROM hip_object WHERE drawn_from = 'hipparcos'""", hipparcos_columns, BUILD / "hip_derived")
+    derive(con, f"""SELECT {hip_catalogue} AS catalogue,
+                           CASE WHEN in_new_reduction THEN 'hipparcos_newreduction' ELSE 'hipparcos_1997' END AS parallax_from,
+                           {hip_published},
+                           hipparcos_allowed_error AS parallax_allowed_error,
+                           hipparcos_allowed_error / hip_work_plx AS allowed_relative_error, measured_placement,
+                           hip_work_plx AS work_plx, hip_work_e_plx AS work_e_plx, ra_2017, dec_2017, v_i, v_i_1997, vmag,
+                           COALESCE(hp_mag, hp_mag_1997) AS hp_mag
+                    FROM hip_object WHERE drawn_from = 'hipparcos'""", hipparcos_columns, BUILD / "hip_derived")
 
-    step("naked-eye stars that pass neither bar: kept aside for ticket #13")
-    # Not drawn. Each gets the better of its two parallaxes (the larger parallax over allowed error), so
-    # that whichever way ticket #13 goes there is a placement to mark as uncertain.
-    summary["naked_eye_unmeasured"] = derive(
-        con, f"""WITH o AS (
-                     SELECT *, COALESCE(plx, plx_1997) AS h_plx, COALESCE(e_plx, e_plx_1997) AS h_err,
-                            gaia_parallax - gaia_bias AS g_plx
-                     FROM hip_object WHERE drawn_from = 'neither' AND naked_eye),
-                 p AS (
-                     SELECT *, COALESCE(g_plx > 0 AND gaia_allowed_error > 0
-                                        AND (NOT COALESCE(h_plx > 0, false) OR g_plx / gaia_allowed_error > h_plx / (2 * h_err)),
-                                        false) AS use_gaia
-                     FROM o)
-                 SELECT CASE WHEN in_new_reduction THEN 'Hipparcos, new reduction' ELSE 'Hipparcos, 1997 catalogue' END AS catalogue,
-                        CASE WHEN use_gaia THEN gaia_parallax_from WHEN in_new_reduction THEN 'hipparcos_newreduction'
-                             ELSE 'hipparcos_1997' END AS parallax_from,
-                        {hip_published},
-                        plx_1997 AS hip_plx_1997, e_plx_1997 AS hip_e_plx_1997,
-                        gaia_g, gaia_parallax, gaia_parallax_error, gaia_bias, gaia_allowed_error, hipparcos_allowed_error,
-                        CASE WHEN use_gaia THEN gaia_allowed_error / g_plx ELSE 2 * h_err / h_plx END AS allowed_relative_error,
-                        CASE WHEN use_gaia THEN g_plx ELSE h_plx END AS work_plx,
-                        CASE WHEN use_gaia THEN gaia_parallax_error ELSE h_err END AS work_e_plx,
-                        ra_2017, dec_2017, v_i, v_i_1997, vmag, COALESCE(hp_mag, hp_mag_1997) AS hp_mag
-                 FROM p WHERE (CASE WHEN use_gaia THEN g_plx ELSE h_plx END) > 0 AND ra_2017 IS NOT NULL""",
-        hipparcos_columns, BUILD / "unmeasured_derived")
-    summary["naked_eye_neither"] = one(con, "SELECT COUNT(*) FROM hip_object WHERE drawn_from = 'neither' AND naked_eye")
+    step(f"leave out stars placed more than {GALACTOCENTRIC_LIMIT_PC / 1000:.0f} kpc from the galactic centre; write data/stars")
+    derived = f"read_parquet(['{BUILD}/gaia_derived/*.parquet', '{BUILD}/hip_derived/*.parquet'], union_by_name = true)"
+    beyond = f"galactocentric_pc > {GALACTOCENTRIC_LIMIT_PC}"
+    summary["left_out_beyond_25_kpc_from_galactic_centre"] = one(con, f"SELECT COUNT(*) FROM {derived} WHERE {beyond}")
+    summary["left_out_beyond_25_kpc_from_galactic_centre_measured"] = one(
+        con, f"SELECT COUNT(*) FROM {derived} WHERE {beyond} AND measured_placement")
+    # Stars brighter than G 14 with no positive corrected parallax: Gaia records that no Hipparcos
+    # record stands in for, and Hipparcos stars with neither record placeable and no such Gaia record.
+    left = f"{bright} AND NOT placeable AND duplicate_of IS NULL AND COALESCE(hip_drawn_from, 'neither') = 'neither'"
+    no_parallax = dict(zip(
+        ("gaia_no_parallax_in_any_table", "gaia_no_bias_in_any_table", "gaia_corrected_parallax_not_positive"),
+        con.execute(f"""SELECT COUNT(*) FILTER (WHERE parallax IS NULL),
+                               COUNT(*) FILTER (WHERE parallax IS NOT NULL AND bias IS NULL),
+                               COUNT(*) FILTER (WHERE parallax - bias <= 0) FROM star WHERE {left}""").fetchall()[0]))
+    no_parallax["hipparcos_without_such_gaia_record"] = one(
+        con, f"SELECT COUNT(*) FROM hip_object WHERE drawn_from = 'neither' AND (gaia_source_id IS NULL OR NOT COALESCE(gaia_g < {G_LIMIT}, false))")
+    no_parallax["total"] = sum(no_parallax.values())
+    summary["left_out_no_positive_parallax"] = no_parallax
 
-    step("write data/stars")
     STARS.mkdir(parents=True, exist_ok=True)
+    # Written beside the file and moved over it, so a reader never sees half a file.
     con.execute(f"""
-        COPY (SELECT * EXCLUDE ({working})
-              FROM read_parquet(['{BUILD}/gaia_derived/*.parquet', '{BUILD}/hip_derived/*.parquet'], union_by_name = true)
-              ORDER BY v_mag)
-        TO '{STARS / 'stars.parquet'}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 500000)""")
+        COPY (SELECT * EXCLUDE ({working}, galactocentric_pc) FROM {derived} WHERE NOT {beyond} ORDER BY v_mag)
+        TO '{STARS / 'stars.parquet.tmp'}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 500000)""")
+    os.replace(STARS / "stars.parquet.tmp", STARS / "stars.parquet")
     con.execute(f"COPY (SELECT * FROM hip_object ORDER BY hip) TO '{STARS / 'hipparcos_objects.parquet'}' (FORMAT parquet, COMPRESSION zstd)")
-    # The kept-aside list holds every naked-eye star that passes neither bar. A few have no positive
-    # parallax in any record and so no placement at all; they are listed with empty placement columns.
-    con.execute(f"""COPY (SELECT * EXCLUDE ({working}) FROM read_parquet('{BUILD}/unmeasured_derived/*.parquet')
+    # Naked-eye stars that pass neither catalogue's bar (ticket #13): kept aside until ticket #15, now
+    # drawn at their certainty. The file lists them with their row in stars.parquet, and the few with
+    # no positive parallax in any record with their Hipparcos values and no placement.
+    extra = "gaia_g, gaia_parallax, gaia_parallax_error, gaia_bias, gaia_allowed_error, hipparcos_allowed_error"
+    con.execute(f"""COPY (WITH k AS (SELECT * FROM hip_object WHERE naked_eye AND NOT measured_placement),
+                               s AS (SELECT * FROM '{STARS / 'stars.parquet'}' WHERE hip IN (SELECT hip FROM k))
+                          SELECT s.*, true AS drawn, {', '.join('k.' + c.strip() for c in extra.split(','))}
+                          FROM s JOIN k USING (hip)
                           UNION ALL BY NAME
-                          SELECT CASE WHEN in_new_reduction THEN 'Hipparcos, new reduction' ELSE 'Hipparcos, 1997 catalogue' END AS catalogue,
-                                 {hip_published}, plx_1997 AS hip_plx_1997, e_plx_1997 AS hip_e_plx_1997,
-                                 gaia_g, gaia_parallax, gaia_parallax_error, gaia_bias, gaia_allowed_error, hipparcos_allowed_error
-                          FROM hip_object
-                          WHERE drawn_from = 'neither' AND naked_eye
-                            AND hip NOT IN (SELECT hip FROM read_parquet('{BUILD}/unmeasured_derived/*.parquet'))
+                          SELECT {hip_catalogue} AS catalogue, {hip_published}, false AS drawn, {extra}
+                          FROM k WHERE hip NOT IN (SELECT hip FROM s)
                           ORDER BY v_mag NULLS LAST, hip_vmag)
                     TO '{STARS / 'naked_eye_unmeasured.parquet'}' (FORMAT parquet, COMPRESSION zstd)""")
-    summary["naked_eye_neither_without_any_placement"] = one(
-        con, f"SELECT COUNT(*) FROM '{STARS / 'naked_eye_unmeasured.parquet'}' WHERE x IS NULL")
-    summary["stars"] = one(con, f"SELECT COUNT(*) FROM '{STARS / 'stars.parquet'}'")
-    summary["stars_by_catalogue"] = dict(con.execute(
-        f"SELECT catalogue, COUNT(*) FROM '{STARS / 'stars.parquet'}' GROUP BY 1").fetchall())
+    summary["naked_eye_unmeasured"] = dict(zip(("stars", "drawn", "not_drawn"), con.execute(
+        f"SELECT COUNT(*), COUNT(*) FILTER (WHERE drawn), COUNT(*) FILTER (WHERE NOT drawn) FROM '{STARS / 'naked_eye_unmeasured.parquet'}'").fetchall()[0]))
+
+    file = f"'{STARS / 'stars.parquet'}'"
+    summary["stars"] = one(con, f"SELECT COUNT(*) FROM {file}")
+    summary["stars_by_catalogue"] = dict(con.execute(f"SELECT catalogue, COUNT(*) FROM {file} GROUP BY 1 ORDER BY 2 DESC").fetchall())
+    summary["stars_with_measured_placement"] = one(con, f"SELECT COUNT(*) FROM {file} WHERE measured_placement")
+    summary["stars_with_measured_placement_by_catalogue"] = dict(con.execute(
+        f"SELECT catalogue, COUNT(*) FROM {file} WHERE measured_placement GROUP BY 1 ORDER BY 2 DESC").fetchall())
+    steps = ", ".join(f"COUNT(*) FILTER (WHERE allowed_relative_error <= {s})" for s in CERTAINTY_STEPS)
+    counts = con.execute(f"SELECT {steps}, COUNT(*) FROM {file}").fetchall()[0]
+    summary["stars_by_certainty"] = {f"<= {round(100 * s)}%": n for s, n in zip(CERTAINTY_STEPS, counts)} | {"all": counts[-1]}
+    # Stars within 10 percent that ticket #3's test keeps out of the measured set, so out of the default view.
+    summary["within_10_percent_without_measured_placement"] = dict(zip(
+        ("flagged_unreliable_astrometry", "fail_stated_error_test_otherwise"),
+        con.execute(f"""SELECT COUNT(*) FILTER (WHERE COALESCE(unreliable_astrometry, false)),
+                               COUNT(*) FILTER (WHERE NOT COALESCE(unreliable_astrometry, false))
+                        FROM {file} WHERE allowed_relative_error <= 0.1 AND NOT measured_placement""").fetchall()[0]))
     summary["built"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     (STARS / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
-    for leftover in ("tmp", "gaia_derived", "hip_derived", "unmeasured_derived"):
+    for leftover in ("tmp", "gaia_derived", "hip_derived"):
         shutil.rmtree(BUILD / leftover, ignore_errors=True)
 
 
