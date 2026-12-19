@@ -4,6 +4,7 @@
 //   B  the picture dims and one line in the middle counts the stars arriving
 //   C  the atlas shows at once and fills in, brightest stars first, with a thin line along the bottom (default)
 // A failed download shows a message and a retry button; the retry picks up where it stopped (HTTP Range).
+import { openStars } from "./starcache";
 
 type Take = "A" | "B" | "C";
 const asked = new URLSearchParams(location.search).get("bar")?.toUpperCase();
@@ -106,7 +107,8 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
   bar!.progress(0, total);
   for (;;) {
     try {
-      const res = await fetch(url, off ? { headers: { Range: `bytes=${off}-` } } : undefined);
+      // #29: the first try goes through Cache Storage (a returning visitor revalidates, downloads nothing); a retry resumes
+      const res = off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : await openStars();
       if (!res.ok || !res.body) throw new Error(`${url}: HTTP ${res.status}`);
       let skip = res.status === 206 ? 0 : off; // the server sent the whole file again: read past what is in
       const reader = res.body.getReader();
