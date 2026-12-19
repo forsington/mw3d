@@ -42,6 +42,10 @@ _Avoid_: Location, coordinates
 A placement whose distance comes from a measurement good enough to trust by itself.
 _Avoid_: Good star, clean star, high quality
 
+**Uncertain placement**:
+A placement whose distance comes from a measurement alone, like a measured placement, but whose error is too large to trust by itself. Always shown with how uncertain it is.
+_Avoid_: Estimated, approximate, guessed
+
 **Estimated placement**:
 A placement whose distance leans on a model of the galaxy because the measurement alone is too uncertain. The object is real; its distance is partly inferred. Always labelled as estimated.
 _Avoid_: Simulated, guessed, low quality
