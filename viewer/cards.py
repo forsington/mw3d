@@ -1,0 +1,417 @@
+"""PROTOTYPE (ticket #10, throwaway). Card and search server for the look prototype.
+
+Run from pipeline/:  uv run ../viewer/cards.py      (port 5178; Vite proxies /api to it)
+                     uv run ../viewer/cards.py --build   (build the files, then exit)
+MW3D_LOOK sets the folder (default data/look), MW3D_CARDS_PORT the port.
+
+  /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
+  /api/search?q=...   up to 10 suggestions: names, Bayer and Flamsteed, HIP, HD, Gaia DR4 ids
+
+First run builds data/look/cards/ (the stars with a row column, small row groups, so one row
+reads fast) and data/look/names.json from the lists in data/look/sources (fetched if missing):
+the IAU Catalog of Star Names (exopla.net page) and Hipparcos Tables 2, 4 and 6 (VizieR, CfA mirror).
+Row order must match export.py: stars.parquet in file order, nothing else (the naked-eye stars are
+in that file since ticket #15).
+"""
+import gzip
+import html.parser
+import json
+import math
+import os
+import pathlib
+import re
+import sys
+import threading
+import unicodedata
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import duckdb
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+LOOK = pathlib.Path(os.environ.get("MW3D_LOOK") or ROOT / "data" / "look").resolve()
+SRC = LOOK / "sources"
+STARS = ROOT / "data" / "stars" / "stars.parquet"
+EXTRA = ROOT / "data" / "stars" / "naked_eye_unmeasured.parquet"  # only for why a naked-eye star is not drawn
+CARDS = LOOK / "cards"  # a folder of parquet files
+NAMES = LOOK / "names.json"
+PORT = int(os.environ.get("MW3D_CARDS_PORT") or 5178)
+
+URLS = {
+    "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
+    "ident2.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident2.doc.gz",
+    "ident4.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident4.doc.gz",
+    "ident6.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident6.doc.gz",
+}
+
+GREEK = {
+    "alf": ("α", "alpha"), "bet": ("β", "beta"), "gam": ("γ", "gamma"), "del": ("δ", "delta"),
+    "eps": ("ε", "epsilon"), "zet": ("ζ", "zeta"), "eta": ("η", "eta"), "tet": ("θ", "theta"),
+    "iot": ("ι", "iota"), "kap": ("κ", "kappa"), "lam": ("λ", "lambda"), "mu": ("μ", "mu"),
+    "nu": ("ν", "nu"), "ksi": ("ξ", "xi"), "omi": ("ο", "omicron"), "pi": ("π", "pi"),
+    "rho": ("ρ", "rho"), "sig": ("σ", "sigma"), "tau": ("τ", "tau"), "ups": ("υ", "upsilon"),
+    "phi": ("φ", "phi"), "chi": ("χ", "chi"), "psi": ("ψ", "psi"), "ome": ("ω", "omega"),
+}
+GREEK_CHAR = {v[0]: v[1] for v in GREEK.values()} | {"ϵ": "epsilon", "ϕ": "phi", "µ": "mu", "ϑ": "theta", "ς": "sigma"}
+SUP = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
+TO_SUP = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+
+# the 88 constellations: abbreviation, name, genitive
+CONST = """And Andromeda Andromedae|Ant Antlia Antliae|Aps Apus Apodis|Aqr Aquarius Aquarii|Aql Aquila Aquilae|
+Ara Ara Arae|Ari Aries Arietis|Aur Auriga Aurigae|Boo Boötes Boötis|Cae Caelum Caeli|Cam Camelopardalis Camelopardalis|
+Cnc Cancer Cancri|CVn Canes_Venatici Canum_Venaticorum|CMa Canis_Major Canis_Majoris|CMi Canis_Minor Canis_Minoris|
+Cap Capricornus Capricorni|Car Carina Carinae|Cas Cassiopeia Cassiopeiae|Cen Centaurus Centauri|Cep Cepheus Cephei|
+Cet Cetus Ceti|Cha Chamaeleon Chamaeleontis|Cir Circinus Circini|Col Columba Columbae|Com Coma_Berenices Comae_Berenices|
+CrA Corona_Australis Coronae_Australis|CrB Corona_Borealis Coronae_Borealis|Crv Corvus Corvi|Crt Crater Crateris|
+Cru Crux Crucis|Cyg Cygnus Cygni|Del Delphinus Delphini|Dor Dorado Doradus|Dra Draco Draconis|Equ Equuleus Equulei|
+Eri Eridanus Eridani|For Fornax Fornacis|Gem Gemini Geminorum|Gru Grus Gruis|Her Hercules Herculis|Hor Horologium Horologii|
+Hya Hydra Hydrae|Hyi Hydrus Hydri|Ind Indus Indi|Lac Lacerta Lacertae|Leo Leo Leonis|LMi Leo_Minor Leonis_Minoris|
+Lep Lepus Leporis|Lib Libra Librae|Lup Lupus Lupi|Lyn Lynx Lyncis|Lyr Lyra Lyrae|Men Mensa Mensae|Mic Microscopium Microscopii|
+Mon Monoceros Monocerotis|Mus Musca Muscae|Nor Norma Normae|Oct Octans Octantis|Oph Ophiuchus Ophiuchi|Ori Orion Orionis|
+Pav Pavo Pavonis|Peg Pegasus Pegasi|Per Perseus Persei|Phe Phoenix Phoenicis|Pic Pictor Pictoris|Psc Pisces Piscium|
+PsA Piscis_Austrinus Piscis_Austrini|Pup Puppis Puppis|Pyx Pyxis Pyxidis|Ret Reticulum Reticuli|Sge Sagitta Sagittae|
+Sgr Sagittarius Sagittarii|Sco Scorpius Scorpii|Scl Sculptor Sculptoris|Sct Scutum Scuti|Ser Serpens Serpentis|
+Sex Sextans Sextantis|Tau Taurus Tauri|Tel Telescopium Telescopii|Tri Triangulum Trianguli|TrA Triangulum_Australe Trianguli_Australis|
+Tuc Tucana Tucanae|UMa Ursa_Major Ursae_Majoris|UMi Ursa_Minor Ursae_Minoris|Vel Vela Velorum|Vir Virgo Virginis|
+Vol Volans Volantis|Vul Vulpecula Vulpeculae"""
+CONSTELLATIONS = {}
+for part in CONST.replace("\n", "").split("|"):
+    a, n, g = part.split()
+    CONSTELLATIONS[a.lower()] = (a, n.replace("_", " "), g.replace("_", " "))
+
+
+def plain(s: str) -> str:
+    s = "".join(GREEK_CHAR.get(c, c) + (" " if c in GREEK_CHAR else "") for c in s)
+    s = unicodedata.normalize("NFKD", s.translate(SUP))
+    return "".join(c for c in s if not unicodedata.combining(c)).lower()
+
+
+_PHRASES = sorted(((plain(v), k) for k, (a, n, g) in CONSTELLATIONS.items() for v in (n, g)), key=lambda t: -len(t[0]))
+
+
+def norm(s: str) -> str:
+    """'Alpha Centauri', 'α Cen', 'alpha-cen' all become 'alphacen'."""
+    words = re.sub(r"[^a-z0-9]+", " ", plain(s)).split()
+    if len(words) > 1:  # 'gam And', 'alp Cen': Greek abbreviations before a constellation
+        words = [GREEK[w][1] if w in GREEK else "alpha" if w == "alp" else w for w in words[:-1]] + words[-1:]
+    s = " " + " ".join(words) + " "
+    for phrase, abbr in _PHRASES:
+        s = s.replace(" " + re.sub(r"[^a-z0-9]+", " ", phrase).strip() + " ", " " + abbr + " ")
+    return re.sub(r"[^a-z0-9]", "", s)
+
+
+# ---------- sources ----------
+def fetch_sources():
+    SRC.mkdir(parents=True, exist_ok=True)
+    for f, url in URLS.items():
+        if not (SRC / f).exists():
+            print("fetching", url)
+            req = urllib.request.Request(url, headers={"User-Agent": "mw3d-prototype"})
+            (SRC / f).write_bytes(urllib.request.urlopen(req, timeout=60).read())
+
+
+class _Table(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.rows, self.row, self.cell, self.in_row, self.in_cell = [], None, "", False, False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "tr" and (a.get("id") or "").startswith("table_2_row_"):
+            self.in_row, self.row = True, []
+        elif tag == "td" and self.in_row:
+            self.in_cell, self.cell = True, ""
+
+    def handle_endtag(self, tag):
+        if tag == "td" and self.in_cell:
+            self.row.append(self.cell.strip())
+            self.in_cell = False
+        elif tag == "tr" and self.in_row:
+            self.rows.append(self.row)
+            self.in_row = False
+
+    def handle_data(self, d):
+        if self.in_cell:
+            self.cell += d
+
+
+def read_ident(name):
+    out = []
+    for line in gzip.open(SRC / name, "rt", encoding="latin-1"):
+        if "|" in line:
+            a, b = line.split("|")[:2]
+            out.append((a.strip(), b.strip()))
+    return out
+
+
+def bayer(desig: str):
+    """'gam01_And' -> ('γ¹ And', keys); '61_Cyg_A' -> ('61 Cyg A', keys)."""
+    d = desig.replace(".", "").replace(" ", "")
+    m = re.fullmatch(r"(?:([a-zA-Z]{1,3})(\d{2})?|(\d+))_([A-Za-z]{3})(?:_([A-Z]))?", d)
+    if not m:
+        return None
+    letter, num, flam, con, comp = m.groups()
+    con = CONSTELLATIONS[con.lower()]
+    comp = comp or ""
+    if flam:
+        label = f"{flam} {con[0]}" + (f" {comp}" if comp else "")
+        keys = {f"{flam}{con[0]}{comp}".lower(), f"{flam}{con[0]}".lower()}
+        long = f"{flam} {con[2]}" + (f" {comp}" if comp else "")
+    else:
+        n = str(int(num)) if num else ""
+        g = GREEK.get(letter.lower())
+        sym, word = (g if g else (letter, letter))
+        label = f"{sym}{n.translate(TO_SUP)} {con[0]}" + (f" {comp}" if comp else "")
+        keys = {f"{word}{n}{con[0]}{comp}".lower(), f"{word}{con[0]}{comp}".lower(), f"{word}{n}{con[0]}".lower(), f"{word}{con[0]}".lower()}
+        long = f"{word.capitalize() if g else letter}{n.translate(TO_SUP)} {con[2]}" + (f" {comp}" if comp else "")
+    return label, long, keys
+
+
+def build_names():
+    fetch_sources()
+    p = _Table()
+    p.feed((SRC / "iau-csn.html").read_text(encoding="utf-8"))
+    entries = []  # {label, sub, keys, hip, source}
+    for r in p.rows:
+        if len(r) < 7:
+            continue
+        name, desig, hip, bay = r[0], r[2], r[3], r[4]
+        hip = int(hip) if hip.isdigit() else None
+        entries.append({"label": name, "hip": hip, "source": "IAU Catalog of Star Names", "id": desig or None,
+                        "keys": sorted({norm(name)}), "bayer": bay or None})
+    iau_hips = {e["hip"] for e in entries if e["hip"]}
+    for name, hip in read_ident("ident6.doc.gz"):
+        if hip.isdigit():
+            entries.append({"label": name, "hip": int(hip), "source": "Hipparcos Catalogue, Table 6 (common names)",
+                            "keys": [norm(name)], "informal": int(hip) in iau_hips})
+    bad = 0
+    for desig, hip in read_ident("ident4.doc.gz"):
+        b = bayer(desig)
+        if not b or not hip.isdigit():
+            bad += 1
+            continue
+        label, long, keys = b
+        entries.append({"label": label, "long": long, "hip": int(hip), "source": "Hipparcos Catalogue, Table 4 (Bayer and Flamsteed)",
+                        "id": desig, "keys": sorted(keys)})
+    NAMES.write_text(json.dumps(entries, ensure_ascii=False))
+    print(f"{len(entries):,} names, {bad} designations not read")
+
+
+# ---------- the stars, one row fast ----------
+CARD_PART = 4_000_000  # rows a file: written in parts, no global sort
+
+
+def build_cards(con):
+    n_stars = con.sql(f"select count(*) from '{STARS}'").fetchall()[0][0]
+    print("building", CARDS, "(once, a few minutes)")
+    tmp = CARDS.with_suffix(".tmp")
+    tmp.mkdir(exist_ok=True)
+    # row = file row of stars.parquet = row of stars.bin; each part keeps file order
+    for i, lo in enumerate(range(0, n_stars, CARD_PART)):
+        con.execute(f"""
+            copy (select file_row_number as row, * exclude (file_row_number)
+                  from read_parquet('{STARS}', file_row_number = true)
+                  where file_row_number >= {lo} and file_row_number < {lo + CARD_PART})
+            to '{tmp / f"{i}.parquet"}' (format parquet, row_group_size 8192, compression zstd)
+        """)
+        print(f"  part {i}: rows {lo:,} to {min(lo + CARD_PART, n_stars) - 1:,}")
+    tmp.rename(CARDS)
+
+
+def main():
+    if not NAMES.exists():
+        build_names()
+    con = duckdb.connect()
+    con.execute("SET memory_limit='6GB'")
+    con.execute("SET parquet_metadata_cache = true")  # the footer of 1,900 row groups is the slow part of one card
+    if not CARDS.exists():
+        build_cards(con)
+    con.execute(f"create view cards as select * from read_parquet('{CARDS}/*.parquet', union_by_name = true)")
+    names = json.loads(NAMES.read_text())
+
+    # which row each Hipparcos number lands on, and why the others are not drawn
+    hip_row = dict(con.sql("select hip, row from cards where hip is not null").fetchall())
+    hip_why = {}
+    for hip, x, plx in con.sql(f"select hip, x, parallax_used from '{EXTRA}'").fetchall():
+        if hip not in hip_row:
+            hip_why[hip] = "no positive parallax" if not plx or plx <= 0 else "would land too far from the galaxy's centre" if x is None else "not matched to a star in the atlas"
+    hd_hip = {int(a): int(b) for a, b in read_ident("ident2.doc.gz") if a.isdigit() and b.isdigit()}
+    vmag = dict(con.sql("select row, v_mag from cards where hip is not null").fetchall())
+    # names by Hipparcos number, for the card
+    by_hip = {}
+    for e in names:
+        if e["hip"]:
+            by_hip.setdefault(e["hip"], []).append(e)
+    key_index = []  # (key, entry)
+    for e in names:
+        for k in e["keys"]:
+            if k:
+                key_index.append((k, e))
+    key_index.sort(key=lambda t: t[0])
+    summary = json.loads((ROOT / "data" / "stars" / "summary.json").read_text())
+    lock = threading.Lock()
+
+    def q(sql, *args):
+        with lock:
+            cur = con.cursor()
+        return cur.execute(sql, list(args)).fetchall(), [d[0] for d in cur.description]
+
+    def card(row):
+        rows, cols = q("select * from cards where row = ?", row)
+        if not rows:
+            return None
+        rec = {c: v for c, v in zip(cols, rows[0]) if v is not None}
+        if "source_id" in rec:
+            rec["source_id"] = str(rec["source_id"])  # beyond 2^53: a JSON number would round it
+        hip = rec.get("hip")
+        rec["names"] = [{k: e[k] for k in ("label", "long", "source", "id", "informal") if e.get(k)} for e in by_hip.get(hip, [])] if hip else []
+        return rec
+
+    def hit(e, why_key=None):
+        hip = e.get("hip")
+        row = hip_row.get(hip) if hip else None
+        iau = next((x for x in by_hip.get(hip, []) if x["source"].startswith("IAU")), None) if hip else None
+        label = iau["label"] if iau else e["label"]  # the proper name leads; what was typed follows
+        out = {"label": label, "source": e["source"], "hip": hip, "row": row}
+        first = [e.get("long") or e["label"]] if label != e["label"] else ([e["long"]] if e.get("long") else [])
+        others = first + list(dict.fromkeys(x["label"] for x in by_hip.get(hip, []) if x["label"] not in (label, e["label"])))[:3] if hip else first
+        out["also"] = others
+        if row is None:
+            out["why"] = ("not drawn: " + hip_why[hip]) if hip in hip_why else (
+                "not in the atlas: no Hipparcos number, and this prototype links names through it" if not hip else
+                "not in the atlas: no record brighter than G 14 with a positive parallax")
+        out["mag"] = vmag.get(row) if row is not None else None
+        return out
+
+    def search(text):
+        t = text.strip()
+        if not t:
+            return []
+        out = []
+        if norm(t) in ("sun", "sol", "thesun"):
+            out.append({"label": "Sun", "sun": True, "why": "the atlas's origin, not a catalogued star"})
+        m = re.fullmatch(r"(?i)\s*hip\s*(\d+)\s*", t)
+        if m:
+            h = int(m.group(1))
+            out.append(hit({"label": f"HIP {h}", "hip": h, "source": "Hipparcos number"}))
+            return out
+        m = re.fullmatch(r"(?i)\s*hd\s*(\d+)\s*", t)
+        if m:
+            d = int(m.group(1))
+            h = hd_hip.get(d)
+            if h:
+                out.append(hit({"label": f"HD {d}", "hip": h, "source": "Henry Draper number, through Hipparcos Table 2"}))
+            else:
+                out.append({"label": f"HD {d}", "why": "no Hipparcos star carries this HD number"})
+            return out
+        m = re.fullmatch(r"(?i)\s*(gaia\s*(dr\d)\s*)?(\d{6,})\s*", t)
+        if m:
+            rel, sid = (m.group(2) or "dr4").lower(), int(m.group(3))
+            if rel != "dr4":
+                return [{"label": t, "why": f"a Gaia {rel.upper()} id: ids change between releases, and this prototype keeps only DR4 ids"}]
+            rows, _ = q("select row, v_mag from cards where source_id = ?", sid)
+            if rows:
+                return [{"label": f"Gaia DR4 {sid}", "source": "Gaia DR4 source id", "row": rows[0][0], "mag": rows[0][1], "also": []}]
+            return [{"label": f"Gaia DR4 {sid}", "why": "no star in the atlas has this Gaia DR4 id"}]
+        k = norm(t)
+        if not k:
+            return out
+        variants = [k]
+        # a half-typed constellation at the end: "alpha cent" -> "alphacen"
+        words = re.sub(r"[^a-z0-9]+", " ", plain(t)).split()
+        if len(words) > 1 and len(words[-1]) >= 3:
+            for phrase, abbr in _PHRASES:
+                if phrase.startswith(words[-1]):
+                    variants.append(norm(" ".join(words[:-1])) + abbr)
+                    break
+        import bisect
+        seen, cand = set(), []
+        for v in variants:
+            i = bisect.bisect_left(key_index, (v,))
+            while i < len(key_index) and key_index[i][0].startswith(v) and len(cand) < 400:
+                key, e = key_index[i]
+                ident = (e.get("hip"), e["label"])
+                if ident not in seen:
+                    seen.add(ident)
+                    cand.append((key != v, e))
+                i += 1
+        # exact first, then IAU names, then brighter
+        def rank(c):
+            exact_miss, e = c
+            row = hip_row.get(e.get("hip"))
+            mag = vmag.get(row) if row is not None else 99
+            return (exact_miss, e["source"] != "IAU Catalog of Star Names", bool(e.get("informal")), mag if mag is not None else 99)
+        cand.sort(key=rank)
+        hips = set()
+        for _, e in cand:
+            h = e.get("hip")
+            if h and h in hips:
+                continue
+            if h:
+                hips.add(h)
+            out.append(hit(e))
+            if len(out) >= 10:
+                break
+        return out
+
+    left_out = {
+        "no_positive_parallax": summary.get("left_out_no_positive_parallax"),
+        "beyond_25_kpc": summary.get("left_out_beyond_25_kpc"),
+        "naked_eye_neither": summary.get("naked_eye_neither"),
+    }
+
+    def finite(v):
+        # JSON has no Infinity or NaN: an open far end (distance_far_pc) goes out as null
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
+        if isinstance(v, dict):
+            return {k: finite(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [finite(x) for x in v]
+        return v
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def send(self, obj, code=200):
+            b = json.dumps(finite(obj), ensure_ascii=False, default=float, allow_nan=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            u = urllib.parse.urlparse(self.path)
+            p = urllib.parse.parse_qs(u.query)
+            try:
+                if u.path == "/api/card":
+                    c = card(int(p["row"][0]))
+                    return self.send(c if c else {"error": "no such row"}, 200 if c else 404)
+                if u.path == "/api/search":
+                    return self.send(search(p.get("q", [""])[0]))
+                if u.path == "/api/summary":
+                    return self.send({"left_out": left_out, "stars": summary.get("stars")})
+                self.send({"error": "not found"}, 404)
+            except Exception as ex:  # prototype: show the error
+                self.send({"error": repr(ex)}, 500)
+
+    print(f"cards on http://127.0.0.1:{PORT}  ({len(names):,} names, {len(hip_row):,} Hipparcos stars placed)")
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+
+
+if __name__ == "__main__":
+    if "--names" in sys.argv:
+        build_names()
+    elif "--build" in sys.argv:
+        LOOK.mkdir(parents=True, exist_ok=True)
+        if not NAMES.exists():
+            build_names()
+        c = duckdb.connect()
+        c.execute("SET memory_limit='6GB'")
+        if not CARDS.exists():
+            build_cards(c)
+    else:
+        main()
