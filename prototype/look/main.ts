@@ -136,6 +136,11 @@ struct Star { pos: vec3f, packed: u32 };
 @group(0) @binding(2) var<storage, read_write> light: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read> colours: array<vec4f, 256>;   // by temperature, luminance 1
 @group(0) @binding(4) var<storage, read> hues: array<vec4f, 256>;      // by certainty, luminance 1
+// close stars (look follow-up): the brightest few are drawn by the sprite pass instead
+struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32 };
+struct Sprites { count: atomic<u32>, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
+@group(0) @binding(5) var<storage, read_write> sprites: Sprites;
+const SPRITE_FLUX = 10.0;  // brighter than magnitude -2.5: brighter than any star in the Sun's sky
 
 fn pcg(v: u32) -> u32 {
   let s = v * 747796405u + 2891336453u;
@@ -237,6 +242,26 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
   }
   var p = st.pos;
+  if (frame.pad0 != 0u) {
+    // a star the camera is close to: the sprite pass draws it, or it is skipped when we are inside it
+    let rc0 = st.pos - frame.camHigh;
+    let r2 = max(dot(rc0, rc0), 1e-30);
+    let flux0 = pow(10.0, -0.4 * M) * 100.0 / r2;
+    if (flux0 > SPRITE_FLUX) {
+      let bprp = f32(ci) / 255.0 * 5.6 - 0.6;
+      let T = 5040.0 / (0.4929 + 0.5092 * bprp - 0.0353 * bprp * bprp);
+      let L = pow(10.0, -0.4 * (M - 4.83));
+      let Rpc = sqrt(L) * (5772.0 / T) * (5772.0 / T) * 2.2546e-8;   // solar radii to parsecs
+      if (r2 < 2.25 * Rpc * Rpc) { return; }
+      let s = project(st.pos);
+      if (s.z <= 0.0 || s.x < -900.0 || s.y < -900.0 || s.x > frame.screen.x + 900.0 || s.y > frame.screen.y + 900.0) { return; }
+      let k = atomicAdd(&sprites.count, 1u);
+      if (k < 64u) {
+        sprites.items[k] = Sprite(s.xy, flux0, Rpc / sqrt(r2) * frame.viewProj[1][1] * frame.screen.y * 0.5, rgb, sqrt(r2));
+        return;
+      }
+    }
+  }
   if (frame.certainty == 1u && rel > 0.002) {
     // the star drifts slowly through its distance range and back
     let t = sin(frame.time * 0.7 + rnd(i * 31u) * 6.2831853);
@@ -245,7 +270,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let rc = p - frame.camHigh;
   let dp = length(p);
-  let flux = fsun * dp * dp / max(dot(rc, rc), 1e-12);
+  if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
+  let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
   splat(p, flux * frame.exposure, rgb, true, salt);
 }
 `;
@@ -289,6 +315,84 @@ fn which(@builtin(global_invocation_id) id: vec3u) {
   if (i >= frame.count) { return; }
   let s = score(i);
   if (s > 0.0 && bitcast<u32>(s) == atomicLoad(&result[0])) { atomicMin(&result[1], i); }
+}
+`;
+
+// ---------- close stars (look follow-up to ticket #9): bloom, spikes, a resolved disc ----------
+const SPRITE = COMMON + /* wgsl */`
+struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32 };
+struct Sprites { count: u32, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
+@group(0) @binding(1) var<storage, read> sprites: Sprites;
+struct VO { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(1) @interpolate(flat) i: u32 };
+
+fn halfSize(sp: Sprite) -> f32 {
+  let k = log2(1.0 + sp.flux / 10.0);
+  return clamp(24.0 + 30.0 * k, 24.0, 900.0) + sp.rpx * 2.5;
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> VO {
+  var o: VO;
+  if (i >= min(sprites.count, 64u)) { o.pos = vec4f(2.0, 2.0, 2.0, 1.0); return o; }
+  let sp = sprites.items[i];
+  let c = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1))[v];
+  let off = c * halfSize(sp);
+  let px = sp.px + 0.5 + off;
+  o.pos = vec4f(px.x / frame.screen.x * 2.0 - 1.0, 1.0 - px.y / frame.screen.y * 2.0, 0.0, 1.0);
+  o.off = off; o.i = i;
+  return o;
+}
+fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
+fn noise(p: vec2f) -> f32 {
+  let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
+}
+fn fbm(p: vec2f) -> f32 { return 0.5 * noise(p) + 0.25 * noise(p * 2.03) + 0.125 * noise(p * 4.01) + 0.0625 * noise(p * 8.1); }
+
+@fragment fn fs(inp: VO) -> @location(0) vec4f {
+  let sp = sprites.items[inp.i];
+  let dpr = frame.screen.y / 1000.0;
+  let r = length(inp.off);
+  let hs = halfSize(sp);
+  let fade = 1.0 - smoothstep(0.55, 1.0, r / hs);          // nothing reaches the quad's edge
+  let resolved = clamp((sp.rpx - 1.0) / 6.0, 0.0, 1.0);    // once the disc shows, the glare steps back
+  let k0 = log2(1.0 + sp.flux / 10.0);
+  let k = mix(k0, min(k0, 4.0), resolved);
+  let core = max(1.5, min((1.0 + 0.6 * k) * dpr, 14.0 * dpr));
+  let hot = mix(sp.rgb, vec3f(1.0), 0.55);
+  var I = exp(-r * r / (core * core)) * (1.0 + 0.4 * k)
+        + 0.16 * k * exp(-r / (core * 2.5))
+        + 0.035 * k * exp(-r / (core * 9.0));
+  var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
+  if (frame.pad0 == 1u) {
+    // lens: four diffraction spikes and a faint halo ring, like a reflector's photograph
+    let a = abs(inp.off);
+    let w = 0.7 * dpr;
+    let len = core * (3.0 + 1.2 * k);
+    let spk = exp(-a.y * a.y / (w * w)) * exp(-a.x / len) + exp(-a.x * a.x / (w * w)) * exp(-a.y / len);
+    col += sp.rgb * 0.3 * k * spk;
+    let q = (r - core * 6.0) / (core * 0.7);
+    col += vec3f(sp.rgb.r * 0.8, sp.rgb.g, sp.rgb.b * 1.2) * exp(-q * q) * 0.03 * k;
+  }
+  col *= fade;
+  if (sp.rpx > 1.0) {
+    // the star is resolved: a limb-darkened disc with moving granulation and a corona
+    let R = sp.rpx;
+    let t = frame.time;
+    let ang = atan2(inp.off.y, inp.off.x);
+    if (r < R + 1.0) {
+      let x = min(r / R, 1.0);
+      let mu = sqrt(max(0.0, 1.0 - x * x));
+      let limb = 0.3 + 0.7 * pow(mu, 0.55);
+      let uv = inp.off / R * 9.0;
+      let gran = fbm(uv + vec2f(t * 0.05, -t * 0.03)) * 0.6 + fbm(uv * 2.7 - vec2f(t * 0.08, 0.0)) * 0.4;
+      let disc = mix(sp.rgb, vec3f(1.0), 0.2 + 0.4 * mu) * limb * (0.78 + 0.4 * gran);
+      let edge = clamp(R + 0.5 - r, 0.0, 1.0);
+      return vec4f(disc * edge + (1.0 - exp(-col)) * (1.0 - edge), edge);
+    }
+    let rays = 0.55 + 0.45 * fbm(vec2f(ang * 5.0, (r / R) * 1.2 - t * 0.04));
+    let corona = exp(-(r - R) / (R * 0.45)) * rays * (0.5 + 0.5 * resolved);
+    col += mix(sp.rgb, vec3f(1.0), 0.4) * corona * fade;
+  }
+  return vec4f(1.0 - exp(-col), 0.0);
 }
 `;
 
@@ -391,7 +495,11 @@ async function main() {
 
   meta = await (await fetch("/meta.json")).json();
   const N = meta.count;
-  const starBuf = device.createBuffer({ size: N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
+  const SUN_ROW = N;
+  { const b = new ArrayBuffer(16); new Float32Array(b, 0, 3).set([0, 0, 0]); new Uint32Array(b, 12, 1)[0] = 19830 | (65 << 16); device.queue.writeBuffer(starBuf, N * 16, b); }
+  const spriteBuf = device.createBuffer({ size: 16 + 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const frameBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -414,6 +522,18 @@ async function main() {
     primitive: { topology: "triangle-list" },
   });
 
+  const spriteMod = device.createShaderModule({ code: SPRITE });
+  const spritePipe = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: spriteMod, entryPoint: "vs" },
+    fragment: { module: spriteMod, entryPoint: "fs", targets: [{ format, blend: {
+      color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+      alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const spriteBG = device.createBindGroup({ layout: spritePipe.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: spriteBuf } }] });
+  let closeMode = Number(params.get("close") ?? 1); // 0 off, 1 lens, 2 soft
   let lightBuf: GPUBuffer | null = null;
   let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup;
   let W = 0, H = 0;
@@ -427,7 +547,7 @@ async function main() {
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
-      { binding: 4, resource: { buffer: hueBuf } }] });
+      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }] });
     meterBG = device.createBindGroup({ layout: meterPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } },
       { binding: 2, resource: { buffer: histBuf } }] });
@@ -529,6 +649,7 @@ async function main() {
     if (e.key === "ArrowRight") { switchCard(1); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
     if (e.key === "Escape") { closeCard(); return; }
+    if (e.key === "l") { closeMode = (closeMode + 1) % 3; toast(`Close stars: ${["off", "lens", "soft"][closeMode]} (L)`); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
     if (e.key === "3") go("out");
@@ -553,7 +674,7 @@ async function main() {
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     if (e.altKey) cam.fov = Math.max(2 * Math.PI / 180, Math.min(110 * Math.PI / 180, cam.fov * Math.exp(e.deltaY * 0.001)));
-    else cam.speed = Math.max(0.01, Math.min(1000, cam.speed * Math.exp(-e.deltaY * 0.002)));
+    else cam.speed = Math.max(0.001, Math.min(1000, cam.speed * Math.exp(-e.deltaY * 0.002)));
   }, { passive: false });
   document.querySelectorAll<HTMLButtonElement>("#views button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
@@ -610,7 +731,7 @@ async function main() {
       const lab = document.createElement("span"); lab.className = "lab";
       const inp = document.createElement("input"); inp.type = "range"; inp.min = "0"; inp.max = "100"; inp.step = "0.5";
       inp.value = String(sliderPos);
-      inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); };
+      inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); if (widened) { widened = null; showWidened(); renderCard(); } };
       const c = document.createElement("span"); c.className = "count";
       if (look.slider === "vertical") box.append(lab, inp, c); else box.append(inp, lab, c);
       if (look.key === "D") {
@@ -824,7 +945,7 @@ async function main() {
         out += `<circle cx="${q[0]}" cy="${q[1]}" r="13" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
         if (!tagEl.classList.contains("hidden")) { tagEl.style.left = `${q[0] + 22}px`; tagEl.style.top = `${q[1] - 18}px`; }
       }
-    } else if (selected?.rec?.sun && !tagEl.classList.contains("hidden")) { tagEl.style.left = "50%"; tagEl.style.top = "60px"; }
+    }
     svg.innerHTML = out;
   }
 
@@ -844,7 +965,9 @@ async function main() {
     stepFlight(now);
     // flight: speed grows with distance from the Sun so the cloud is crossable
     const { f, r, u } = basis();
-    let v = (keys.has("shift") ? 6 : 1) * cam.speed * Math.max(2, len3(cam.pos)) * 0.25 * dt;
+    let near = Math.max(2, len3(cam.pos));
+    if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.max(ds, 1e-8); }
+    let v = (keys.has("shift") ? 6 : 1) * cam.speed * near * 0.25 * dt;
     const mv: V3 = [0, 0, 0];
     const addv = (d: V3, s: number) => { mv[0] += d[0] * s; mv[1] += d[1] * s; mv[2] += d[2] * s; };
     if (keys.has("w")) addv(f, v); if (keys.has("s")) addv(f, -v);
@@ -861,20 +984,22 @@ async function main() {
     if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
-    fu[22] = loaded;
-    const groups = Math.ceil(Math.max(loaded, 1) / 256);
+    const drawN = loaded >= N ? N + 1 : loaded;
+    fu[22] = drawN;
+    const groups = Math.ceil(Math.max(drawN, 1) / 256);
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
     fu[24] = qFromRel(relFromSlider(sliderPos));
     fu[25] = look.key === "D" ? (certaintyColour ? 2 : 3) : look.certainty;
     ff[26] = look.glowStart; ff[27] = look.glowSize;
-    ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = 0;
+    ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1;
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     const enc = device.createCommandEncoder();
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
+    enc.clearBuffer(spriteBuf);
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
     cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); cp.dispatchWorkgroups(gx, gy);
     cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
@@ -883,7 +1008,9 @@ async function main() {
       colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       ...(tsQuery ? { timestampWrites: { querySet: tsQuery, endOfPassWriteIndex: 1 } } : {}),
     });
-    rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3); rp.end();
+    rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3);
+    if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
+    rp.end();
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
@@ -945,8 +1072,9 @@ async function main() {
     { key: "A", name: "Sheet, fly to it", jump: "fly" },
     { key: "B", name: "Tag, turn to it", jump: "turn" },
     { key: "C", name: "Story, cut to it", jump: "cut" },
+    { key: "D", name: "Chosen", jump: "fly" },
   ];
-  let cardLook = CARDS.find((c) => c.key === (params.get("card") ?? "A")) ?? CARDS[0];
+  let cardLook = CARDS.find((c) => c.key === (params.get("card") ?? "D")) ?? CARDS[3];
   let selected: null | { row: number; pos: V3; rec: Rec | null } = null;
   let more = false; // B: tag expanded into the full card
   const cardEl = document.getElementById("card")!, tagEl = document.getElementById("tag")!, toastEl = document.getElementById("toast")!;
@@ -1122,23 +1250,211 @@ async function main() {
       <div class="links">${linksHtml(f)}</div>`;
   }
 
+  // ---------- card D, the owner's picks: B's tag with more, A's sheet as pictures, explanations on hover ----------
+  const tip = (text: string) => ` data-tip="${esc(text)}"`;
+  const T_of = (bprp: number) => { const c = Math.min(5, Math.max(-0.6, bprp)); return 5040 / (0.4929 + 0.5092 * c - 0.0353 * c * c); };
+  const lumOf = (absV: number) => Math.pow(10, -0.4 * (absV - 4.83));
+  const lumStr = (L: number) => L >= 100 ? `${sig(L, 2)} × Sun` : L >= 1 ? `${L.toFixed(1)} × Sun` : `${sig(L, 2)} × Sun`;
+  function hows(r: Rec, f: ReturnType<typeof facts>) { const m: Record<string, string> = {}; for (const [l, , h] of derived(r, f)) m[l] = h.replace(/<[^>]+>/g, ""); return m; }
+  let widened: null | { row: number; from: number; to: number; name: string } = null;
+
+  function tagD(r: Rec) {
+    const f = facts(r), h = hows(r, f);
+    const L = lumOf(r.abs_mag_v);
+    const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
+    const w = widened && selected && widened.row === selected.row
+      ? `<div class="t3"${tip("The certainty slider was widened to show this star.")}>Hidden at ${pctStr(relFromSlider(widened.from))}: sure only within ${pctStr(f.rel)}</div>` : "";
+    return `<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
+      ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
+      <div class="t2"${tip(h["Distance range the atlas vouches for"] ?? "")}>${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
+      <div class="t2"${tip(h["How sure"] ?? "")}>${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
+      <div class="t2"${tip(h["Brightness seen from the Sun"] ?? "")}>V ${num(r.v_mag, 1)}, ${eye}</div>
+      <div class="t2"${tip(h["Temperature"] ?? "")}>${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(r.hip_sptype)}` : ""}</div>
+      <div class="t2"${tip("Light in the V band compared with the Sun's, from the brightness at 10 pc.")}>${lumStr(L)}</div>
+      <div class="t2 dimmer">${esc(r.catalogue)}</div>${w}
+      <button class="more">More</button>`;
+  }
+
+  // small pictures, all SVG, 160 wide unless said
+  function rangeViz(f: ReturnType<typeof facts>, r: Rec, h: Record<string, string>) {
+    const W = 340, far = Number.isFinite(f.far) ? f.far : f.d * 4;
+    const lo = f.near * 0.85, hi = far * 1.08;
+    const X = (pc: number) => 10 + (Math.min(pc, hi) - lo) / (hi - lo) * (W - 20);
+    const sn = r.distance_near_pc, sf = r.distance_far_pc;
+    return `<svg class="viz" width="${W}" height="46" viewBox="0 0 ${W} 46">
+      <line x1="10" y1="20" x2="${W - 10}" y2="20" stroke="#3a4150"/>
+      <g${tip(h["Distance range the atlas vouches for"] ?? "")}><rect x="${X(f.near)}" y="13" width="${X(far) - X(f.near)}" height="14" rx="3" fill="rgba(140,190,255,0.22)"/>
+      ${Number.isFinite(f.far) ? "" : `<text x="${W - 12}" y="24" fill="#8b94a3" font-size="10" text-anchor="end">no far limit</text>`}</g>
+      ${sn ? `<g${tip(h["Range from the stated error alone"] ?? "")}><rect x="${X(sn)}" y="16" width="${Math.max(1, X(sf) - X(sn))}" height="8" rx="2" fill="rgba(140,190,255,0.55)"/></g>` : ""}
+      <g${tip(h["Distance"] ?? "")}><line x1="${X(f.d)}" y1="8" x2="${X(f.d)}" y2="32" stroke="#fff" stroke-width="2"/></g>
+      <text x="${X(f.near)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(f.near)}</text>
+      <text x="${X(f.d)}" y="44" fill="#d8dce4" font-size="10" text-anchor="middle">${lyOf(f.d)}</text>
+      ${Number.isFinite(f.far) ? `<text x="${X(far)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(far)} ly</text>` : ""}
+    </svg>`;
+  }
+  function skyViz(r: Rec) {
+    const l = Math.atan2(r.y, r.x), b = Math.atan2(r.z, Math.hypot(r.x, r.y));
+    const lam = ((l + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    const ham = (lm: number, bb: number) => { const d = Math.sqrt(1 + Math.cos(bb) * Math.cos(lm / 2)); return [-2 * Math.SQRT2 * Math.cos(bb) * Math.sin(lm / 2) / d, Math.SQRT2 * Math.sin(bb) / d]; };
+    const [hx, hy] = ham(lam, b);
+    const sx = (v: number) => 80 + v * 26, sy = (v: number) => 42 - v * 26;
+    return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(`In the sky, in galactic coordinates: longitude ${num((l * 180 / Math.PI + 360) % 360, 1)}°, latitude ${num(b * 180 / Math.PI, 1)}°. The line is the Milky Way's plane; the galaxy's centre is in the middle.`)}>
+      <ellipse cx="80" cy="42" rx="${2 * Math.SQRT2 * 26}" ry="${Math.SQRT2 * 26}" fill="rgba(255,255,255,0.03)" stroke="#3a4150"/>
+      <line x1="${80 - 2 * Math.SQRT2 * 26}" y1="42" x2="${80 + 2 * Math.SQRT2 * 26}" y2="42" stroke="#5a6478" stroke-dasharray="2 3"/>
+      <circle cx="80" cy="42" r="1.5" fill="#ffc890"/>
+      <circle cx="${sx(hx)}" cy="${sy(hy)}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
+    </svg>`;
+  }
+  function galaxyViz(r: Rec) {
+    // seen from the galaxy's north pole; the Sun at the middle when the star is near, else the whole disc
+    const d = Math.hypot(r.x, r.y);
+    const local = d < 1500;
+    const ext = local ? Math.max(50, d * 1.6) : 16000;
+    const cx = local ? 0 : R0, cy = 0;
+    const S = (x: number, y: number) => [80 + (y - cy) / ext * 70 * -1 * -1, 42 - (x - cx) / ext * 38 * 1];
+    // x toward the centre points up
+    const P = (x: number, y: number) => [80 - (y - cy) / ext * 70, 42 - (x - cx) / ext * 38];
+    void S;
+    const [ux, uy] = P(0, 0), [gx, gy] = P(R0, 0), [stx, sty] = P(r.x, r.y);
+    const scaleLy = local ? ext * PC_IN_LY : 50000;
+    return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(local
+      ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up. The box is ${lyOf(ext * 2)} light-years wide.`
+      : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(Math.hypot(r.x - R0, r.y))} light-years from the centre.`)}>
+      ${local ? `<line x1="80" y1="42" x2="80" y2="6" stroke="#5a6478" stroke-dasharray="2 3"/><text x="84" y="12" fill="#8b94a3" font-size="9">to the centre</text>`
+              : `<circle cx="${gx}" cy="${gy}" r="34" fill="rgba(255,220,180,0.04)" stroke="#3a4150"/><circle cx="${gx}" cy="${gy}" r="2" fill="#ffc890"/>`}
+      <circle cx="${ux}" cy="${uy}" r="2.5" fill="none" stroke="#ffdc8c"/>
+      <circle cx="${stx}" cy="${sty}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
+      <text x="4" y="80" fill="#6c7484" font-size="9">${local ? "" : `${scaleLy.toLocaleString("en")} ly across`}</text>
+    </svg>`;
+  }
+  function tempViz(r: Rec, h: Record<string, string>) {
+    const W = 160, stops = [];
+    for (let k = 0; k <= 16; k++) { const ci = -0.6 + (k / 16) * 5.6; stops.push(`<stop offset="${(k / 16) * 100}%" stop-color="${swatch({ colour_index: ci })}"/>`); }
+    const pos = (ci: number) => 6 + (1 - (Math.min(5, Math.max(-0.6, ci)) + 0.6) / 5.6) * (W - 12);
+    return `<svg class="viz" width="${W}" height="40" viewBox="0 0 ${W} 40"${tip(h["Temperature"] ?? "")}>
+      <defs><linearGradient id="tg">${stops.join("")}</linearGradient></defs>
+      <rect x="6" y="8" width="${W - 12}" height="8" rx="4" fill="url(#tg)"/>
+      <line x1="${pos(0.82)}" y1="5" x2="${pos(0.82)}" y2="19" stroke="#ffdc8c" stroke-width="1"/><text x="${pos(0.82) + 3}" y="4" fill="#8b94a3" font-size="9">Sun</text>
+      <path d="M${pos(r.colour_index ?? 0.8)} 20l-4 7h8z" fill="#fff"/>
+      <text x="6" y="38" fill="#6c7484" font-size="9">${Math.round(T_of(-0.6) / 1000)}k K</text><text x="${W - 6}" y="38" fill="#6c7484" font-size="9" text-anchor="end">${Math.round(T_of(5) / 100) * 100} K</text>
+    </svg>`;
+  }
+  function brightViz(r: Rec, h: Record<string, string>) {
+    const W = 160;
+    const mx = (m: number) => 6 + (Math.min(14, Math.max(-2, m)) + 2) / 16 * (W - 12);
+    const L = lumOf(r.abs_mag_v);
+    const lx = (v: number) => 6 + (Math.min(6, Math.max(-3, Math.log10(v))) + 3) / 9 * (W - 12);
+    return `<svg class="viz" width="${W}" height="64" viewBox="0 0 ${W} 64">
+      <g${tip(h["Brightness seen from the Sun"] ?? "")}><line x1="6" y1="12" x2="${W - 6}" y2="12" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
+      <line x1="6" y1="12" x2="${mx(6.5)}" y2="12" stroke="#5a6478" stroke-width="4" stroke-linecap="round"/>
+      <text x="${mx(6.5) + 3}" y="5" fill="#6c7484" font-size="9">eye limit</text>
+      <circle cx="${mx(r.v_mag)}" cy="12" r="4" fill="#fff"/><text x="6" y="25" fill="#6c7484" font-size="9">seen from the Sun</text></g>
+      <g${tip(`${h["Brightness at 10 pc"] ?? ""} Compared with the Sun's ${num(4.83, 2)}: ${lumStr(L)}.`)}><line x1="6" y1="42" x2="${W - 6}" y2="42" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
+      <line x1="${lx(1)}" y1="36" x2="${lx(1)}" y2="48" stroke="#ffdc8c"/><text x="${lx(1) + 3}" y="35" fill="#8b94a3" font-size="9">Sun</text>
+      <circle cx="${lx(L)}" cy="42" r="4" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
+      <text x="6" y="58" fill="#6c7484" font-size="9">light given off</text><text x="${W - 6}" y="58" fill="#8b94a3" font-size="9" text-anchor="end">${lumStr(L)}</text></g>
+    </svg>`;
+  }
+  function plxViz(r: Rec, f: ReturnType<typeof facts>, h: Record<string, string>) {
+    const W = 340;
+    const pub = r.parallax ?? r.hip_plx ?? f.plx, perr = r.parallax_error ?? r.hip_e_plx ?? 0;
+    const lo = Math.min(pub - perr, f.plx - f.allowed), hi = Math.max(pub + perr, f.plx + f.allowed);
+    const pad = (hi - lo) * 0.12 || 0.1;
+    const X = (v: number) => 10 + (v - (lo - pad)) / (hi - lo + 2 * pad) * (W - 20);
+    return `<svg class="viz" width="${W}" height="62" viewBox="0 0 ${W} 62">
+      <g${tip(`Published parallax ${num(pub, 4)} ± ${num(perr, 4)} mas (one standard deviation).`)}><line x1="${X(pub - perr)}" y1="14" x2="${X(pub + perr)}" y2="14" stroke="#9aa3b3" stroke-width="2"/>
+      <circle cx="${X(pub)}" cy="14" r="3" fill="#9aa3b3"/><text x="10" y="9" fill="#6c7484" font-size="9">published</text></g>
+      <g${tip(`${h["Corrected parallax"] ?? h["Parallax used"] ?? ""} ${h["Allowed parallax error"] ?? ""}`)}><rect x="${X(f.plx - f.allowed)}" y="30" width="${X(f.plx + f.allowed) - X(f.plx - f.allowed)}" height="8" rx="3" fill="rgba(140,190,255,0.3)"/>
+      <circle cx="${X(f.plx)}" cy="34" r="3.5" fill="#fff"/><text x="10" y="27" fill="#6c7484" font-size="9">${f.gaia ? "corrected, with the error the atlas allows" : "used, with the error the atlas allows"}</text></g>
+      <text x="${X(lo - pad * 0.8)}" y="56" fill="#6c7484" font-size="9">${num(lo, 3)}</text><text x="${X(hi + pad * 0.8)}" y="56" fill="#6c7484" font-size="9" text-anchor="end">${num(hi, 3)} mas</text>
+    </svg>`;
+  }
+
+  function sheetD(r: Rec) {
+    const f = facts(r), h = hows(r, f);
+    const pub = published(r);
+    return `<button class="x" title="Close (Esc)">×</button>
+      <div class="head"><span class="dot" style="background:${swatch(r)}"></span><div><h2>${esc(f.title)}</h2>
+      <div class="sub">${f.others.map(esc).join(", ")}</div></div></div>
+      <div class="big"${tip(h["Distance"] ?? "")}>${lyOf(f.d)} light-years <span class="pcs">${sig(f.d, 4)} pc</span></div>
+      ${rangeViz(f, r, h)}
+      <div class="range"${tip(h["How sure"] ?? "")}>sure within ${pctStr(f.rel)}${certBar(f.rel)}</div>
+      <div class="vgrid">
+        <div><h3>In the sky</h3>${skyViz(r)}</div>
+        <div><h3>In the galaxy</h3>${galaxyViz(r)}</div>
+        <div><h3>Temperature</h3><div class="vn">${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K</div>${tempViz(r, h)}</div>
+        <div><h3>Brightness</h3><div class="vn">V ${num(r.v_mag, 2)}</div>${brightViz(r, h)}</div>
+      </div>
+      <h3>Parallax</h3>${plxViz(r, f, h)}
+      <h3>Published values</h3><table class="pub">${pub.map(([l, v, e, u]) => `<tr${tip(u ? `Unit: ${u}` : l)}><td>${l}</td><td class="n">${v}</td><td class="n">${e ? "± " + e : ""}</td></tr>`).join("")}</table>
+      <h3>Provenance</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <div class="links">${linksHtml(f)}</div>`;
+  }
+  const SUN_REC = { sun: true };
+  function sunTag() {
+    return `<div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
+      <div class="t2">The atlas's origin: every distance is measured from here.</div>
+      <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
+      <div class="t2">5,772 K, absolute V 4.83</div>
+      <div class="t2 dimmer">Not a catalogued star; drawn so it can be found.</div>`;
+  }
+
+  // one tooltip for everything that carries data-tip, SVG parts included
+  const tipEl = document.getElementById("tip")!;
+  addEventListener("pointermove", (e) => {
+    const t = (e.target as Element | null)?.closest?.("[data-tip]");
+    const text = t?.getAttribute("data-tip");
+    if (!text) { tipEl.classList.add("hidden"); return; }
+    tipEl.textContent = text; tipEl.classList.remove("hidden");
+    const w = tipEl.offsetWidth, hh = tipEl.offsetHeight;
+    tipEl.style.left = `${Math.min(innerWidth - w - 8, e.clientX + 12)}px`;
+    tipEl.style.top = `${e.clientY + 16 + hh > innerHeight ? e.clientY - hh - 8 : e.clientY + 16}px`;
+  });
+  // the widened slider: animated, and a note by the slider until dismissed
+  const noteEl = document.getElementById("widened")!;
+  function animateSlider(to: number, done?: () => void) {
+    const from = sliderPos, t0 = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - t0) / 900), e = 1 - Math.pow(1 - t, 3);
+      sliderPos = from + (to - from) * e;
+      const inp = document.querySelector<HTMLInputElement>("#certainty input"); if (inp) inp.value = String(sliderPos);
+      updateCertaintyCount();
+      if (t < 1) requestAnimationFrame(step); else done?.();
+    };
+    requestAnimationFrame(step);
+  }
+  function showWidened() {
+    document.body.classList.toggle("widened", !!widened);
+    if (!widened) { noteEl.classList.add("hidden"); return; }
+    noteEl.classList.remove("hidden");
+    noteEl.innerHTML = `<span>Widened from ${pctStr(relFromSlider(widened.from))} to ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
+      <button class="back">Put back</button><button class="ok" title="Keep it">×</button>`;
+    noteEl.querySelector<HTMLButtonElement>(".back")!.onclick = () => { const f = widened!.from; widened = null; showWidened(); animateSlider(f); renderCard(); };
+    noteEl.querySelector<HTMLButtonElement>(".ok")!.onclick = () => { widened = null; showWidened(); renderCard(); };
+  }
+
   function renderCard() {
     cardEl.className = "ui hidden"; tagEl.className = "ui hidden";
+    document.getElementById("tip")?.classList.add("hidden");
     document.body.classList.toggle("sheet-open", false);
     if (!selected) return;
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
-    if (r.sun) {
-      tagEl.className = "ui"; tagEl.innerHTML = `<div class="t1"><b>Sun</b></div><div class="t2">The atlas's origin. Not a catalogued star: every distance here is measured from it.</div>`;
-      return;
-    }
-    if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
+    if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); return; }
+    if (cardLook.key === "D") {
+      if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
+      else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
+    } else if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
     else if (cardLook.key === "B") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, true); }
       else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
     } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
     cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
     document.body.classList.toggle("sheet-open", cardEl.classList.contains("sheet"));
+  }
+  function selectSun(jump: boolean) {
+    selected = { row: SUN_ROW, pos: [0, 0, 0], rec: SUN_REC }; more = false; renderCard();
+    if (jump) jumpTo([0, 0, 0]);
   }
   function closeCard() { selected = null; more = false; renderCard(); }
 
@@ -1154,20 +1470,21 @@ async function main() {
     if (then === "jump" && res.ok) jumpTo(selected.pos);
   }
 
-  function widenFor(row: number) {
+  function widenTarget(row: number): number | null {
     const q = qArr[row];
-    if (q <= qFromRel(relFromSlider(sliderPos))) return false;
-    let s = sliderPos;
-    while (s < 100 && qFromRel(relFromSlider(s)) < q) s += 0.5;
-    sliderPos = s; buildCertainty();
-    return true;
+    if (q <= qFromRel(relFromSlider(sliderPos))) return null;
+    let v = sliderPos;
+    while (v < 100 && qFromRel(relFromSlider(v)) < q) v += 0.5;
+    return v;
   }
+
 
   // ---------- the jump ----------
   let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean } = null;
   function stopPoint(target: V3): V3 {
     // stop on the Sun's side, close enough that the star dominates, never past the Sun
     const d = len3(target);
+    if (d < 1e-9) return len3(cam.pos) > 0.01 ? mul3(norm3(cam.pos), 1.0) : mul3(forward(), -1.0); // the Sun: 1 pc off
     const s = Math.min(Math.max(d * 0.02, 0.5), 3, d * 0.5);
     const back = len3(sub3(cam.pos, target)) > 1e-6 ? norm3(sub3(cam.pos, target)) : norm3(mul3(target, -1));
     // lean toward the Sun's side so the way home stays behind you
@@ -1199,7 +1516,7 @@ async function main() {
     if (F.move) {
       // distance to the star falls in log, so long jumps rush then settle
       const a = sub3(F.fromPos, F.target), b = sub3(F.toPos, F.target);
-      const ra = len3(a), rb = len3(b);
+      const ra = Math.max(len3(a), 1e-9), rb = Math.max(len3(b), 1e-9);
       const r = Math.exp(Math.log(ra) + (Math.log(rb) - Math.log(ra)) * e);
       const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
       cam.pos = add3(F.target, mul3(dir, r));
@@ -1247,7 +1564,7 @@ async function main() {
       const r = new Uint32Array(pickRead.getMappedRange().slice(0));
       pickRead.unmap(); pickBusy = false;
       if (r[0] === 0 || r[1] === 0xffffffff) { closeCard(); return; }
-      openRow(r[1]);
+      if (r[1] === SUN_ROW) selectSun(false); else openRow(r[1]);
     });
   }
   let downAt: null | { x: number; y: number; t: number } = null;
@@ -1290,15 +1607,16 @@ async function main() {
   sInput.addEventListener("blur", () => setTimeout(() => { hits = []; renderHits(); }, 100));
   function choose(h: Rec) {
     if (h.sun) {
-      selected = { row: -1, pos: [0, 0, 0], rec: { sun: true } }; renderCard();
-      sInput.value = ""; hits = []; renderHits(); sInput.blur(); go("sun"); return;
+      sInput.value = ""; hits = []; renderHits(); sInput.blur(); selectSun(true); return;
     }
     if (h.row === null || h.row === undefined) { toast(`${h.label}: ${h.why}`); return; }
     sInput.value = ""; hits = []; renderHits(); sInput.blur();
-    if (widenFor(h.row)) toast(`The certainty slider widened to show ${h.label}`);
+    const to = widenTarget(h.row);
+    if (to !== null) { widened = { row: h.row, from: sliderPos, to, name: h.label }; animateSlider(to); showWidened(); }
     openRow(h.row, "jump");
   }
 
+  (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; } }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   go("sun"); anim!.dur = 1; // start at the Sun looking at Orion

@@ -117,6 +117,30 @@
   #tag .t1 { display: flex; gap: 8px; align-items: center; font-size: 14px; }
   #tag .t2 { color: #aab2c0; font-size: 12px; margin-top: 2px; }
   #tag .more { margin-top: 6px; font-size: 12px; padding: 2px 8px; }
+  /* card D */
+  [data-tip] { cursor: help; }
+  #tip { position: fixed; z-index: 30; max-width: 300px; background: #1b1f29; color: #c9d0db; border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 6px; padding: 6px 8px; font-size: 11px; line-height: 1.4; pointer-events: none; }
+  #card .vgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+  #card .vgrid h3 { margin-top: 14px; }
+  #card .vn { font-variant-numeric: tabular-nums; margin-bottom: 2px; }
+  #card .pcs { font-size: 13px; color: #8b94a3; }
+  #card svg.viz { display: block; overflow: visible; }
+  #card .range .cert { display: inline-block; vertical-align: middle; margin-left: 10px; }
+  #card .range .cert .track { width: 120px; margin: 0; }
+  #tag .dimmer, #card .dimmer { color: #7c8594; }
+  #tag .cert.mini { display: inline-block; vertical-align: middle; margin-right: 6px; }
+  #tag .cert.mini .track { position: relative; height: 4px; border-radius: 2px; width: 70px; margin: 0;
+    background: linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020); }
+  #tag .cert .mark { position: absolute; top: -3px; width: 2px; height: 10px; background: #fff; }
+  #tag .cert .ten { display: none; }
+  #tag .t3 { color: #ffc070; font-size: 12px; margin-top: 4px; }
+  #widened { left: 14px; bottom: 46px; display: flex; gap: 8px; align-items: center; background: rgba(40,28,8,0.92);
+    border: 1px solid #ffb040; border-radius: 8px; padding: 5px 6px 5px 10px; color: #ffd9a0; }
+  #widened button { padding: 2px 8px; border-color: rgba(255,176,64,0.5); }
+  body.widened #certainty input { accent-color: #ffb040; }
+  body.widened.D #exposure { bottom: 86px; }
+  body.widened.D #legend { bottom: 118px; }
   body.sheet-open #views { right: 400px !important; }
   body.sheet-open #perf { right: 400px; }
 </style>
@@ -139,8 +163,10 @@
 <div id="perf" class="ui"></div>
 <div id="search" class="ui"><input placeholder="Search a star  /" spellcheck="false" autocomplete="off"><div class="list hidden"></div></div>
 <div id="toast" class="ui hidden"></div>
+<div id="widened" class="ui hidden"></div>
 <div id="tag" class="ui hidden"></div>
 <div id="card" class="ui hidden"></div>
+<div id="tip" class="hidden"></div>
 <div id="switcher" class="ui">
   <button id="prev" title="Previous card (←)">‹</button>
   <span id="vlabel"></span>
