@@ -384,7 +384,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   let hs = halfSize(sp);
   let fade = 1.0 - smoothstep(0.55, 1.0, r / hs);          // nothing reaches the quad's edge
   let resolved = smoothstep(0.7, 6.0, sp.rpx);             // the disc and the glare cross over gradually
-  let k0 = log2(1.0 + sp.flux / 10.0);
+  let k0 = 4.0 * log2(1.0 + log2(1.0 + sp.flux / 10.0) / 4.0);   // glare grows ever slower, so a near star never floods the view
   let k = mix(k0, min(k0, 4.0), resolved);
   let core = max(max(1.5, min((1.0 + 0.6 * k) * dpr, 14.0 * dpr)), sp.p0 * 0.45);   // never smaller than the dot it takes over from
   let hot = mix(sp.rgb, vec3f(1.0), 0.55);
@@ -441,7 +441,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       b *= 1.0 - 0.45 * spot - 0.35 * umbra;
       b += fac * detail;
       let tint = mix(sp.rgb, vec3f(1.0), 0.25 + 0.45 * mu);   // the centre runs hotter and whiter
-      let disc = 1.0 - exp(-tint * max(b, 0.0) * 2.2);       // the surface is blinding: pushed near white, texture kept
+      let disc = 1.0 - exp(-tint * max(b, 0.0) * 3.5);       // the surface is blinding: pushed near white, texture kept
       let edge = clamp(R + 0.5 - r, 0.0, 1.0) * resolved;
       out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
     }
