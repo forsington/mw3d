@@ -1,6 +1,6 @@
 # Pipeline: catalogue rows to the atlas's stars
 
-The data side of mw3d. It fetches rows from the catalogues, decides which stars have a measured placement, and works out each star's placement, colour and brightness. The viewer reads what this writes.
+The data side of mw3d. It fetches rows from the catalogues, decides which stars have a measured placement and how certain every other star's distance is, and works out each star's placement, colour and brightness. The viewer reads what this writes.
 
 Words follow [`GLOSSARY.md`](../GLOSSARY.md). Catalogue data never enters git: everything here writes under `data/`, which is ignored.
 
@@ -11,17 +11,20 @@ Needs [uv](https://docs.astral.sh/uv/). No account anywhere.
 ```sh
 cd pipeline
 uv run fetch_bulk.py gaia_source              # 2,813 files, 194 GB read, 2.9 GB kept; 36 min at 88 MB/s
+uv run fetch_bulk.py gaia_source_uncertain    # the rest of G < 14, same files again: 194 GB read, 69 MB kept; 58 min at 56 MB/s
 uv run fetch_bulk.py nss_acceleration_astro   # binaries, small
 uv run fetch_bulk.py nss_two_body_orbit       # binaries, small
 uv run fetch_hipparcos.py                     # two queries to the ESA archive; minutes when it is busy
 uv run build_stars.py prepare                 # repair binaries, list stars that lack a bias value
 uv run fetch_bulk.py all_source_astrometry    # the bias value for those stars; 43 GB read, 8 min
-uv run build_stars.py build                   # cut, duplicates, merge, recipe; 80 s
+uv run build_stars.py build                   # cut, certainty, duplicates, merge, recipe; 100 s
 uv run checks.py                              # the check table
 uv run build_stars.py clean                   # optional: delete data/build, 9 GB of working files
 ```
 
-Every fetch can be stopped and run again; it skips the files it already has. The sizes and times are from the run of 2026-12-18. After it, `data/` holds 6.3 GB: 3.4 GB of fetched rows and 2.8 GB of stars.
+Every fetch can be stopped and run again; it skips the files it already has. The sizes and times are from the runs of 2026-12-18 and, for the uncertain stars, 2026-12-19. After them, `data/` holds 6.3 GB: 3.1 GB of fetched rows and 3.2 GB of stars.
+
+`data/all_source_astrometry` was fetched on 2026-12-18, before `gaia_source_uncertain` existed. To top it up instead of fetching it again, run `uv run fetch_bulk.py all_source_astrometry_uncertain` after `prepare`: it reads the same files for the stars `prepare` lists as still missing (42 GB read, 4 min). A fresh run needs only `all_source_astrometry`.
 
 ## What comes out
 
@@ -29,29 +32,31 @@ In `data/stars/`:
 
 | File | Holds |
 | --- | --- |
-| `stars.parquet` | One row per star drawn, brightest first. |
+| `stars.parquet` | One row per star drawn, brightest first: every star brighter than G 14 with a positive corrected parallax, measured or uncertain. |
 | `hipparcos_objects.parquet` | Every Hipparcos star: its Gaia record if it has one, and which of the two is drawn. |
-| `naked_eye_unmeasured.parquet` | Naked-eye stars that pass neither catalogue's bar. Not drawn. Kept for the open question on famous stars ([#13](https://github.com/forsington/mw3d/issues/13)), each placed by the better of its two parallaxes where it has one. |
+| `naked_eye_unmeasured.parquet` | Naked-eye stars that pass neither catalogue's bar ([#13](https://github.com/forsington/mw3d/issues/13)). Drawn at their certainty since [#15](https://github.com/forsington/mw3d/issues/15): each has its row from `stars.parquet` and `drawn` true. The few with no positive parallax in any record have only their Hipparcos values and `drawn` false. |
 | `summary.json` | The counts. |
 | `checks.md` | The check table from the last run of `checks.py`. |
 
 Columns of `stars.parquet`:
 
-- **Which record.** `catalogue` names the catalogue the star is drawn from. `source_id` is its Gaia DR4 record and `hip` its Hipparcos number. A star in both has both; the one that is not `catalogue` is the record that was set aside.
+- **Which record.** `catalogue` names the catalogue the star is drawn from: Gaia DR4, the Hipparcos new reduction, or, for a few stars missing from it, the 1997 Hipparcos catalogue. `source_id` is its Gaia DR4 record and `hip` its Hipparcos number. A star in both has both; the one that is not `catalogue` is the record that was set aside.
+- **How certain.** `allowed_relative_error` is the star's certainty, the number the certainty slider sets: its allowed error over the parallax it is placed with, 0.1 being 10 percent. `measured_placement` is true for the stars with a measured placement, the slider's default. Every one of them is at 10 percent or less; a few stars at 10 percent or less are not measured placements (see the steps below), so the default view is `measured_placement`, not `allowed_relative_error <= 0.1`.
 - **What is drawn.** `x`, `y`, `z`: the placement, in parsecs from the Sun, x towards the galactic centre, y along the galaxy's rotation, z towards the north galactic pole. `temperature_k` and `colour_index` (BP−RP) give the colour. `v_mag` is the brightness seen from the Sun and `abs_mag_v` the brightness from 10 parsecs.
-- **How it was worked out.** `distance_pc` with `distance_near_pc` and `distance_far_pc` (one stated error either way), `parallax_used` (after the bias is removed), `parallax_allowed_error` (the error the cut allows it: every star's `parallax_used` is at least 10 times this), `bias` and `bias_from`, `parallax_from` (the table the parallax came from), `colour_from`, `v_from`, `ra_used` and `dec_used` (the direction at J2017.5).
+- **How it was worked out.** `distance_pc` with `distance_near_pc` and `distance_far_pc` (one stated error either way; the far end is infinite where the parallax minus its error is not positive), `parallax_used` (after the bias is removed), `parallax_allowed_error` (the allowed error: a measured placement's `parallax_used` is at least 10 times this), `bias` and `bias_from`, `parallax_from` (the table the parallax came from), `colour_from`, `v_from`, `ra_used` and `dec_used` (the direction at J2017.5).
 - **What the catalogue published.** Gaia's columns under their own names; Hipparcos's with the prefix `hip_`.
 
 ## The steps and where each was decided
 
 | Step | What | Decided in |
 | --- | --- | --- |
-| Fetch | ESA's bulk Parquet files, read column by column with DuckDB. A superset of the cut is kept so the cut can move without a second fetch. | [#2](https://github.com/forsington/mw3d/issues/2), [#8](https://github.com/forsington/mw3d/issues/8) |
+| Fetch | ESA's bulk Parquet files, read column by column with DuckDB. A superset of the cut is kept so the cut can move without a second fetch. A second pass keeps every other row brighter than G 14. | [#2](https://github.com/forsington/mw3d/issues/2), [#8](https://github.com/forsington/mw3d/issues/8), [#15](https://github.com/forsington/mw3d/issues/15) |
 | Repair | Binaries that DR4 left without a parallax take theirs from the binary-star tables. | [#3](https://github.com/forsington/mw3d/issues/3) |
 | Bias | `tentative_parallax_bias` from `gaia_source`; where that is empty, the same star's value in `all_source_astrometry`. | [#4](https://github.com/forsington/mw3d/issues/4), [#8](https://github.com/forsington/mw3d/issues/8) |
 | Cut | Two tests. Corrected parallax at least 13 times its stated error, 26 times if the single-star fit was poor, not flagged unreliable, G < 14. And the parallax the star is placed with at least 10 times its allowed error: the stated error times 1.3 (or 2.6), with 7 microarcseconds added in quadrature because the bias correction is itself uncertain. | [#3](https://github.com/forsington/mw3d/issues/3), [#14](https://github.com/forsington/mw3d/issues/14) |
-| Duplicates | Rows within 120 mas of each other are one object; the smaller parallax error stays. | [#8](https://github.com/forsington/mw3d/issues/8) |
-| Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. | [#5](https://github.com/forsington/mw3d/issues/5) |
+| Certainty | Every star with a positive corrected parallax is drawn, with its allowed error over that parallax. The allowed error is the one above, with the factor 2.6 also for rows Gaia flags `unreliable_astrometry` (Hipparcos: twice the stated error). Stars with a measured placement are the slider's default. Stars at 10 percent or less that fail the first test (flagged rows, and rows whose bias comes from `all_source_astrometry` and which fail it on the uncorrected parallax) are not measured placements, so the default set stays the one of [#14](https://github.com/forsington/mw3d/issues/14). Stars placed more than 25 kpc from the galactic centre are left out. | [#13](https://github.com/forsington/mw3d/issues/13), [#15](https://github.com/forsington/mw3d/issues/15) |
+| Duplicates | Rows within 120 mas of each other are one object; a row with a measured placement stays over one without, then the smaller parallax error. | [#8](https://github.com/forsington/mw3d/issues/8) |
+| Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. A measured record wins over an uncertain one; then the smaller allowed error wins. | [#5](https://github.com/forsington/mw3d/issues/5), [#15](https://github.com/forsington/mw3d/issues/15) |
 | Recipe | `recipe.py`: distance, placement, colour, brightness. | [#4](https://github.com/forsington/mw3d/issues/4) |
 
 ## Two things to know before changing the fetch
