@@ -845,7 +845,7 @@ async function main() {
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
   }, { passive: false });
-  document.querySelectorAll<HTMLButtonElement>("#views button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
+  document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
   // ---------- chrome ----------
   function switchLook(dir: number) {
