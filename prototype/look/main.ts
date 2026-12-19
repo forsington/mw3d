@@ -128,8 +128,10 @@ struct Frame {
   maxQ: u32, certainty: u32, glowStart: f32, glowSize: f32,
   time: f32, tone: u32, seed: u32, pad0: u32,
   background: vec4f,
-  camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns
+  camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
 };
+// a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
+fn fromCam(p: vec3f) -> vec3f { return (p - frame.camHigh) - vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w); }
 @group(0) @binding(0) var<uniform> frame: Frame;
 `;
 
@@ -227,7 +229,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (frame.pad0 != 0u) {
     // a star the camera is close to: the sprite pass draws it, or it is skipped when we are inside it.
     // Checked before the distance smear: close up, a smear of tens of AU would scatter the star round the camera.
-    let rc0 = st.pos - frame.camHigh;
+    let rc0 = fromCam(st.pos);
     let r2 = max(dot(rc0, rc0), 1e-30);
     let flux0 = pow(10.0, -0.4 * M) * 100.0 / r2;
     if (flux0 > SPRITE_FADE) {
@@ -267,7 +269,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let t = -1.0 + 2.0 * (f32(s) + j) / f32(k);
         let dd = min(d / max(1.0 + t * rel, 1e-4), 30000.0);
         let p = st.pos * (dd / d);
-        let rc = p - frame.camHigh;
+        let rc = fromCam(p);
         let flux = fsun * dd * dd / max(dot(rc, rc), 1e-12);
         splat(p, keep * flux * frame.exposure / f32(k), rgb, false, salt + s * 101u);
       }
@@ -281,7 +283,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let dd = min(d / max(1.0 + t * rel, 1e-4), 30000.0);
     p = st.pos * (dd / d);
   }
-  let rc = p - frame.camHigh;
+  let rc = fromCam(p);
   let dp = length(p);
   if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
   let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
@@ -308,7 +310,7 @@ fn score(i: u32) -> f32 {
   if (dpx > pick.radius) { return 0.0; }
   let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
   let d = max(length(st.pos), 1e-6);
-  let rc = st.pos - frame.camHigh;
+  let rc = fromCam(st.pos);
   let flux = pow(10.0, -0.4 * M) * 100.0 / max(dot(rc, rc), 1e-12);
   // a star right under the pointer wins over a slightly brighter one a few pixels off
   return flux / (1.0 + dpx * dpx / (pick.radius * pick.radius * 0.15));
@@ -1174,7 +1176,9 @@ async function main() {
     ff[26] = look.glowStart; ff[27] = look.glowSize;
     ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1 / Math.tan(cam.fov / 2);
-    { const B = basis(); ff.set([...B.r, 0, ...B.u, 0, ...B.f, 0], 36); }
+    // the .w slots carry the camera position's low part (cam.pos - camHigh): far from the Sun a float32 step is
+    // several AU, which near a star is most of the distance to it
+    { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     const enc = device.createCommandEncoder();

@@ -14,10 +14,14 @@
   svg#overlay text { paint-order: stroke; stroke-width: 2.5px; stroke-linejoin: round; }
   .ui { position: fixed; z-index: 2; }
   .hidden { display: none !important; }
-  button { font: inherit; color: inherit; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
-  button:hover { background: rgba(255,255,255,0.12); }
-  button.on { background: rgba(255,255,255,0.22); border-color: rgba(255,255,255,0.4); }
+  /* everything on screen sits on a dark glass, so it reads over a bright sky */
+  button { font: inherit; color: inherit; background: rgba(12,14,20,0.6); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 6px; padding: 4px 10px; cursor: pointer; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  button:hover { background: rgba(40,44,54,0.75); }
+  button.on { background: rgba(70,76,90,0.8); border-color: rgba(255,255,255,0.4); }
+  .ui { text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); }
+  #where, #speed, body.D #exposure, body.D #certainty { background: rgba(12,14,20,0.5); border-radius: 6px;
+    padding: 2px 8px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
   label { cursor: pointer; user-select: none; }
   input[type=range] { accent-color: #c9d2e3; }
 
@@ -37,7 +41,7 @@
   #legend .bar { width: 180px; height: 8px; border-radius: 4px; margin: 4px 0 2px; }
 
   /* Variant D, Chosen: minimal HUD */
-  body.D #views { position: fixed; right: 14px; top: 12px; opacity: 0.75; }
+  body.D #views { position: fixed; right: 14px; top: 12px; }
   body.D #certainty { position: fixed; left: 14px; bottom: 14px; }
   body.D #certainty input { width: 180px; }
   body.D #exposure { position: fixed; left: 14px; bottom: 44px; display: flex; gap: 8px; align-items: center; }
@@ -95,8 +99,9 @@
 
   /* ticket #10: card, tag, search */
   #search { left: 50%; top: 10px; transform: translateX(-50%); width: 320px; }
-  #search input { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: rgba(255,255,255,0.05);
-    border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 6px 10px; outline: none; opacity: 0.7; }
+  #search input { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: rgba(12,14,20,0.6);
+    border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 6px 10px; outline: none; opacity: 0.9;
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
   #search input:focus { opacity: 1; background: rgba(12,14,20,0.92); border-color: rgba(255,255,255,0.3); }
   #search .list { margin-top: 4px; background: rgba(12,14,20,0.95); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; overflow: hidden; }
   #search .hit { padding: 6px 10px; cursor: pointer; }

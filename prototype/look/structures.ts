@@ -49,6 +49,7 @@ type Item = {
   lines?: number[][];              // constellations: Hipparcos numbers
   pts?: V3[];                      // wave and arms: a curve; arms also have edges
   edges?: [V3[], V3[]];
+  ext?: V3[][];   // an arm carried past its measured stretch, drawn dashed
   extra?: Record<string, any>;
 };
 
@@ -128,20 +129,46 @@ export function createStructures(ctx: Ctx) {
     const w = d.radcliffe_wave;
     items.push({ id: id++, kind: "wave", name: "Radcliffe Wave", also: "", c: w[w.length >> 1], pts: w, famous: true });
     items.push({ id: id++, kind: "bubble", name: "Local Bubble", also: "", c: [0, 0, 220], famous: true });
-    // spiral arms, Reid et al. 2019 table 2: ln(R / R_kink) = -(beta - beta_kink) tan(psi); beta = 0 towards the Sun
+    // spiral arms, Reid et al. 2019 table 2: ln(R / R_kink) = -(beta - beta_kink) tan(psi); beta = 0 towards the Sun.
+    // The measured stretch is drawn solid. Past it, nothing is measured (the far side is hidden behind the centre):
+    // the major arms are carried on dashed at a typical 12 degree pitch, inward to the bar's reach (3.5 kpc) and out to
+    // 15 kpc, and Norma is joined to the Outer arm round the far side, as Reid et al. suggest. The Local arm is a spur
+    // and the 3-kpc arm hugs the bar: neither is carried on.
+    const D = Math.PI / 180;
+    const R_at = (a: Data["spiral_arms"][number], b: number) =>
+      a.r_kink_kpc * 1000 * Math.exp(-(b - a.beta_kink) * D * Math.tan((b < a.beta_kink ? a.psi_lt : a.psi_gt) * D));
+    const at = (b: number, r: number): V3 => [R0 - r * Math.cos(b * D), r * Math.sin(b * D), -ZSUN];
+    // a log spiral from (b0, r0), stepping beta by db (sign gives the direction), until R leaves [rMin, rMax] or 300 degrees
+    const carry = (b0: number, r0: number, db: number, tanPsi: number, rMin: number, rMax: number) => {
+      const out: V3[] = [at(b0, r0)];
+      for (let k = 1; k <= 300; k++) {
+        const b = b0 + db * k, r = r0 * Math.exp(-(b - b0) * D * tanPsi);
+        if (r < rMin || r > rMax) break;
+        out.push(at(b, r));
+      }
+      return out;
+    };
+    const T12 = Math.tan(12 * D), MAJOR = new Set(["Norma", "Scutum-Centaurus", "Sagittarius-Carina", "Perseus", "Outer"]);
+    const outer = d.spiral_arms.find((a) => a.name === "Outer");
     for (const a of d.spiral_arms) {
       const mid: V3[] = [], e1: V3[] = [], e2: V3[] = [];
-      // the whole arm: Reid's fit carried past its fitted range while it stays 2.5 to 18 kpc from the centre
-      const ext = a.name === "3-kpc" ? 0 : 200;
-      for (let b = a.beta_min - ext; b <= a.beta_max + ext + 1e-9; b += 1) {
-        const psi = (b < a.beta_kink ? a.psi_lt : a.psi_gt) * Math.PI / 180;
-        const R = a.r_kink_kpc * 1000 * Math.exp(-(b - a.beta_kink) * Math.PI / 180 * Math.tan(psi));
-        if (ext && (R < 2500 || R > 18000)) continue;
-        const br = b * Math.PI / 180;
-        const at = (r: number): V3 => [R0 - r * Math.cos(br), r * Math.sin(br), -ZSUN];
-        mid.push(at(R)); e1.push(at(R - a.width_kpc * 500)); e2.push(at(R + a.width_kpc * 500));
+      for (let b = a.beta_min; b <= a.beta_max + 1e-9; b += 1) {
+        const R = R_at(a, b);
+        mid.push(at(b, R)); e1.push(at(b, R - a.width_kpc * 500)); e2.push(at(b, R + a.width_kpc * 500));
       }
-      items.push({ id: id++, kind: "arms", name: `${a.name} arm`, also: "", c: mid[mid.length >> 1], pts: mid, edges: [e1, e2], famous: true, extra: { width: a.width_kpc } });
+      const ext: V3[][] = [];
+      if (MAJOR.has(a.name)) {
+        const rIn = R_at(a, a.beta_max), rOut = R_at(a, a.beta_min);
+        // inward: beta grows (R shrinks); the Outer arm's inner end is where Norma arrives, so it is not carried
+        if (a.name !== "Outer" && rIn > 3600) ext.push(carry(a.beta_max, rIn, 1, T12, 3500, 15000));
+        if (a.name === "Norma" && outer) {
+          // round the far side to the Outer arm's inner end, one turn on
+          const bTo = outer.beta_max - 360, rTo = R_at(outer, outer.beta_max);
+          const tanPsi = Math.log(rTo / rOut) / ((a.beta_min - bTo) * D);
+          ext.push(carry(a.beta_min, rOut, -1, tanPsi, 0, rTo * 1.001).concat([at(bTo, rTo)]));
+        } else ext.push(carry(a.beta_min, rOut, -1, T12, 3500, 15000));
+      }
+      items.push({ id: id++, kind: "arms", name: `${a.name} arm`, also: "", c: mid[mid.length >> 1], pts: mid, edges: [e1, e2], ext, famous: true, extra: { width: a.width_kpc } });
     }
     // the bar, Wegg et al. 2015: half-length 5 kpc at about 30 degrees to the Sun-centre line, near end at positive longitude
     const ang = (d.bar.angle_deg[0] + d.bar.angle_deg[1]) / 2 * Math.PI / 180, L = d.bar.half_length_kpc * 1000;
@@ -401,6 +428,7 @@ export function createStructures(ctx: Ctx) {
         }
         if (zones === "A" || (zones === "C" && F)) {
           mid += `<path d="${poly(it.edges![0])}${poly(it.edges![1])}" stroke="rgba(${COL.arms},${(F ? 0.8 : 0.4) * a})" fill="none" stroke-width="0.9"/>`;
+          if (it.ext?.length) mid += `<path d="${it.ext.map(poly).join("")}" stroke="rgba(${COL.arms},${(F ? 0.6 : 0.28) * a})" fill="none" stroke-width="0.9" stroke-dasharray="5 5"/>`;
         }
         if (zones === "C" && !F) mid += `<path d="${poly(it.pts!)}" stroke="rgba(${COL.arms},${0.18 * a})" fill="none" stroke-width="0.8" stroke-dasharray="2 6"/>`;
         if (zones === "B") {
@@ -413,8 +441,10 @@ export function createStructures(ctx: Ctx) {
         const s = project(it.c);
         if (s) { labels.push({ it, x: s[0], y: s[1] - 8, prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B" }); hits.push({ it, x: s[0], y: s[1], r: 14 }); }
         // the curve is hoverable along its length
-        const pr = it.pts!.map(project);
-        for (let i = 0; i + 1 < pr.length; i += 3) { const p = pr[i], q = pr[Math.min(i + 3, pr.length - 1)]; if (p && q) segHits.push({ it, a: p, b: q }); }
+        for (const line of [it.pts!, ...(it.ext ?? [])]) {
+          const pr = line.map(project);
+          for (let i = 0; i + 1 < pr.length; i += 3) { const p = pr[i], q = pr[Math.min(i + 3, pr.length - 1)]; if (p && q) segHits.push({ it, a: p, b: q }); }
+        }
       }
     }
 
