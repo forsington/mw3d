@@ -800,14 +800,16 @@ async function main() {
       // the wheel moves like W and S: toward the selected star when there is one, else straight ahead
       anim = null; flight = null;
       const step = Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
-      const T = selected && Number.isFinite(selected.pos[0]) ? selected.pos : null;
+      // a picked structure counts as the selection too
+      const sp = structs?.pivot() ?? null;
+      const T = sp ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
       // toward the selected star whenever it is roughly ahead, by a share of the distance left, so a fast scroll can
       // never carry the camera past it (moving straight ahead at flight speed did)
       const toT = T ? sub3(T, cam.pos) : null;
       if (T && toT && len3(toT) > 1e-12 && dot3(norm3(toT), forward()) > Math.cos(30 * Math.PI / 180)) {
         // never into the star: stop at 1.5 radii
-        const d = len3(sub3(cam.pos, T)), R = selected!.rec ? radiusPc(selected!.rec) : NaN;
-        const dMin = Number.isFinite(R) ? 1.5 * R : 0;
+        const d = len3(sub3(cam.pos, T)), R = !sp && selected?.rec ? radiusPc(selected.rec) : NaN;
+        const dMin = sp ? structs!.stopDist() : Number.isFinite(R) ? 1.5 * R : 0;
         const d1 = step > 0 ? Math.max(Math.min(d, dMin), d * Math.exp(-step * 0.5)) : d * Math.exp(-step * 0.5);
         cam.pos = add3(T, mul3(sub3(cam.pos, T), d1 / d));
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
@@ -1869,6 +1871,27 @@ async function main() {
   setCardLook(cardLook);
   setClose(closeMode);
   buildSpeed();
+  // the click that focuses the window can send one bogus pointer position (seen on the canvas and the sliders):
+  // for a moment after focus, a slider jump of more than a quarter of its range is dropped and the slider put back
+  {
+    let focusAt = -1e9;
+    const last = new WeakMap<HTMLInputElement, string>();
+    addEventListener("focus", () => { focusAt = performance.now(); });
+    addEventListener("pointerdown", (e) => {
+      const t = e.target as HTMLInputElement;
+      if (t?.type === "range") last.set(t, t.value);
+    }, true);
+    addEventListener("input", (e) => {
+      const t = e.target as HTMLInputElement;
+      if (t?.type !== "range") return;
+      const prev = last.get(t);
+      const span = Number(t.max) - Number(t.min) || 1;
+      if (prev !== undefined && performance.now() - focusAt < 400 && Math.abs(Number(t.value) - Number(prev)) > span * 0.25) {
+        t.value = prev; e.stopImmediatePropagation(); return;
+      }
+      last.set(t, t.value);
+    }, true);
+  }
   go("sun"); anim!.dur = 1; // start just behind the Sun looking at Orion, the Sun dead centre and selected
   selected = { row: SUN_ROW, pos: [0, 0, 0], rec: SUN_REC }; renderCard();
   requestAnimationFrame(frame);

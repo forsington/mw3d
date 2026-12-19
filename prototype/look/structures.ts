@@ -689,6 +689,13 @@ export function createStructures(ctx: Ctx) {
     escape(): boolean { if (!picked) return false; unpick(); return true; },
     refreshInfo() { if (picked) renderInfo(); },
     // the picked structure's centre: dragging orbits round it, like a picked star
+    // how close the wheel may bring the camera to the picked structure: its core, never through its centre
+    stopDist(): number {
+      if (!picked) return 0;
+      if (picked.r1) return Math.max(picked.r1, 0.5);
+      if (picked.axes) return Math.max(Math.min(...picked.axes.map(len3)) * 0.5, 1);
+      return picked.kind === "cloud" ? 5 : picked.kind === "wave" ? 300 : picked.kind === "bubble" ? 0 : 10;
+    },
     pivot(): V3 | null { return picked && picked.kind !== "const" && picked.kind !== "arms" ? picked.c : picked?.kind === "arms" && picked.axes ? picked.c : null; },
     // search by name or code: prefix matches first, then word starts, then anywhere
     search(q: string) {
