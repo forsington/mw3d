@@ -219,6 +219,27 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let fsun = pow(10.0, -0.4 * M) * 100.0 / (d * d);   // flux at the Sun, 1 = magnitude 0
   let salt = pcg(i ^ frame.seed) ;
 
+  if (frame.pad0 != 0u) {
+    // a star the camera is close to: the sprite pass draws it, or it is skipped when we are inside it.
+    // Checked before the distance smear: close up, a smear of tens of AU would scatter the star round the camera.
+    let rc0 = st.pos - frame.camHigh;
+    let r2 = max(dot(rc0, rc0), 1e-30);
+    let flux0 = pow(10.0, -0.4 * M) * 100.0 / r2;
+    if (flux0 > SPRITE_FLUX) {
+      let bprp = f32(ci) / 255.0 * 5.6 - 0.6;
+      let T = 5040.0 / (0.4929 + 0.5092 * bprp - 0.0353 * bprp * bprp);
+      let L = pow(10.0, -0.4 * (M - 4.83));
+      let Rpc = sqrt(L) * (5772.0 / T) * (5772.0 / T) * 2.2546e-8;   // solar radii to parsecs
+      if (r2 < 2.25 * Rpc * Rpc) { return; }
+      let s = project(st.pos);
+      if (s.z <= 0.0 || s.x < -900.0 || s.y < -900.0 || s.x > frame.screen.x + 900.0 || s.y > frame.screen.y + 900.0) { return; }
+      let k = atomicAdd(&sprites.count, 1u);
+      if (k < 64u) {
+        sprites.items[k] = Sprite(s.xy, flux0, Rpc / sqrt(r2) * frame.background.w * frame.screen.y * 0.5, rgb, sqrt(r2));   // background.w carries 1 / tan(fov / 2)
+        return;
+      }
+    }
+  }
   if (frame.certainty == 0u && rel > 0.002) {
     // light spread over the distance range, uniform in parallax: d' = d / (1 + t rel), t in [-1, 1]
     let dn = d / (1.0 + rel);
@@ -242,26 +263,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
   }
   var p = st.pos;
-  if (frame.pad0 != 0u) {
-    // a star the camera is close to: the sprite pass draws it, or it is skipped when we are inside it
-    let rc0 = st.pos - frame.camHigh;
-    let r2 = max(dot(rc0, rc0), 1e-30);
-    let flux0 = pow(10.0, -0.4 * M) * 100.0 / r2;
-    if (flux0 > SPRITE_FLUX) {
-      let bprp = f32(ci) / 255.0 * 5.6 - 0.6;
-      let T = 5040.0 / (0.4929 + 0.5092 * bprp - 0.0353 * bprp * bprp);
-      let L = pow(10.0, -0.4 * (M - 4.83));
-      let Rpc = sqrt(L) * (5772.0 / T) * (5772.0 / T) * 2.2546e-8;   // solar radii to parsecs
-      if (r2 < 2.25 * Rpc * Rpc) { return; }
-      let s = project(st.pos);
-      if (s.z <= 0.0 || s.x < -900.0 || s.y < -900.0 || s.x > frame.screen.x + 900.0 || s.y > frame.screen.y + 900.0) { return; }
-      let k = atomicAdd(&sprites.count, 1u);
-      if (k < 64u) {
-        sprites.items[k] = Sprite(s.xy, flux0, Rpc / sqrt(r2) * frame.viewProj[1][1] * frame.screen.y * 0.5, rgb, sqrt(r2));
-        return;
-      }
-    }
-  }
   if (frame.certainty == 1u && rel > 0.002) {
     // the star drifts slowly through its distance range and back
     let t = sin(frame.time * 0.7 + rnd(i * 31u) * 6.2831853);
@@ -645,11 +646,12 @@ async function main() {
   addEventListener("keydown", (e) => {
     const tgt = e.target as HTMLElement;
     if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
-    if (e.key === "ArrowLeft") { switchCard(-1); return; }
-    if (e.key === "ArrowRight") { switchCard(1); return; }
+    if (e.key === "ArrowLeft") { switchClose(-1); return; }
+    if (e.key === "ArrowRight") { switchClose(1); return; }
+    if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
     if (e.key === "Escape") { closeCard(); return; }
-    if (e.key === "l") { closeMode = (closeMode + 1) % 3; toast(`Close stars: ${["off", "lens", "soft"][closeMode]} (L)`); return; }
+    if (e.key === "l") { switchClose(1); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
     if (e.key === "3") go("out");
@@ -700,12 +702,20 @@ async function main() {
     const p = new URLSearchParams(location.search); p.set("variant", l.key);
     history.replaceState(null, "", "?" + p.toString());
     document.body.className = l.key;
-    document.getElementById("vlabel")!.textContent = `${l.key} (${l.name})`;
     uploadColours();
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
   }
-  document.getElementById("prev")!.onclick = () => switchCard(-1);
-  document.getElementById("next")!.onclick = () => switchCard(1);
+  // ticket #16: the switcher now cycles the close-star looks; the card stays D
+  const CLOSE = [{ mode: 1, name: "Lens" }, { mode: 2, name: "Soft" }, { mode: 0, name: "Off" }];
+  function setClose(mode: number) {
+    closeMode = mode;
+    const p = new URLSearchParams(location.search); p.set("close", String(mode));
+    history.replaceState(null, "", "?" + p.toString());
+    document.getElementById("vlabel")!.textContent = `Close stars: ${CLOSE.find((c) => c.mode === mode)!.name}`;
+  }
+  function switchClose(dir: number) { const i = CLOSE.findIndex((c) => c.mode === closeMode); setClose(CLOSE[(i + dir + CLOSE.length) % CLOSE.length].mode); }
+  document.getElementById("prev")!.onclick = () => switchClose(-1);
+  document.getElementById("next")!.onclick = () => switchClose(1);
 
   function certaintyLabel() {
     if (look.slider === "steps") return "";
@@ -1005,7 +1015,7 @@ async function main() {
     fu[25] = look.key === "D" ? (certaintyColour ? 2 : 3) : look.certainty;
     ff[26] = look.glowStart; ff[27] = look.glowSize;
     ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
-    ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1;
+    ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1 / Math.tan(cam.fov / 2);
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     const enc = device.createCommandEncoder();
@@ -1096,7 +1106,6 @@ async function main() {
     const p = new URLSearchParams(location.search); p.set("card", c.key);
     history.replaceState(null, "", "?" + p.toString());
     document.body.dataset.card = c.key;
-    document.getElementById("vlabel")!.textContent = `Card ${c.key}: ${c.name}`;
     more = false;
     renderCard();
   }
@@ -1480,6 +1489,16 @@ async function main() {
     const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(selected.pos, cam.pos)))));
     flight = { t0: performance.now(), dur: 600, target: selected.pos, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false };
   }
+  function approachSelected() {
+    // G: fly in to 10 radii, where the disc fills about a tenth of the view
+    if (!selected || !Number.isFinite(selected.pos[0]) || !selected.rec) { toast("Select a star first, then G flies close to it"); return; }
+    const r = selected.rec;
+    const M = r.sun ? 4.83 : r.abs_mag_v, c = r.sun ? 0.82 : r.colour_index;
+    if (!Number.isFinite(M) || !Number.isFinite(c)) { toast("No size for this star"); return; }
+    const T = T_of(c), Rpc = Math.sqrt(lumOf(M)) * (5772 / T) ** 2 * 2.2546e-8;
+    jumpTo(selected.pos, 10 * Rpc);
+    toast(`Flying to 10 radii, ${sig(10 * Rpc / 4.8481e-6, 2)} AU from it`);
+  }
   function closeCard() { selected = null; more = false; flyWhenReady = false; renderCard(); }
 
   async function openRow(row: number, then?: "jump") {
@@ -1506,16 +1525,16 @@ async function main() {
 
   // ---------- the jump ----------
   let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean } = null;
-  function stopPoint(target: V3): V3 {
+  function stopPoint(target: V3, at?: number): V3 {
     // stop on the Sun's side, close enough that the star dominates, never past the Sun
     const d = len3(target);
-    if (d < 1e-9) return len3(cam.pos) > 0.01 ? mul3(norm3(cam.pos), 1.0) : mul3(forward(), -1.0); // the Sun: 1 pc off
-    const s = Math.min(Math.max(d * 0.02, 0.5), 3, d * 0.5);
+    if (d < 1e-9) { const k = at ?? 1.0; return len3(cam.pos) > 1e-9 ? mul3(norm3(cam.pos), k) : mul3(forward(), -k); } // the Sun: 1 pc off
+    const s = at ?? Math.min(Math.max(d * 0.02, 0.5), 3, d * 0.5);
     const back = len3(sub3(cam.pos, target)) > 1e-6 ? norm3(sub3(cam.pos, target)) : norm3(mul3(target, -1));
     // lean toward the Sun's side so the way home stays behind you
     return add3(target, mul3(norm3(add3(back, norm3(mul3(target, -1)))), s));
   }
-  function jumpTo(target: V3) {
+  function jumpTo(target: V3, at?: number) {
     anim = null;
     const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
     if (cardLook.jump === "cut") {
@@ -1528,7 +1547,7 @@ async function main() {
       flight = { t0: performance.now(), dur: 1400, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1, move: false };
       return;
     }
-    const toPos = stopPoint(target);
+    const toPos = stopPoint(target, at);
     const far = len3(sub3(target, cam.pos));
     flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true };
   }
@@ -1647,6 +1666,7 @@ async function main() {
   (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; } }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
+  setClose(closeMode);
   go("sun"); anim!.dur = 1; // start at the Sun looking at Orion
   requestAnimationFrame(frame);
 }
