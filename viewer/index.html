@@ -211,6 +211,8 @@
   <button data-view="sun">1 Sky from the Sun</button>
   <button data-view="flight">2 In flight</button>
   <button data-view="out">3 Pull out</button>
+  <button data-view="top">4 Top down</button>
+  <button data-view="side">5 Side on</button>
   <button id="infobtn" title="About this atlas (I)">i</button>
 </div>
 <div id="certainty" class="ui"></div>
@@ -239,6 +241,8 @@
   <p><span class="n">16,712,768</span> stars are loaded: every star brighter than Gaia magnitude 14 with a positive
     parallax. Of those, <span class="n">15,716,933</span> have a measured placement, which is what “Measured only” shows.
     Right now <span class="n" id="info-drawn">…</span> are drawn.</p>
+  <p>A slower computer draws fewer stars, the brightest first, so that moving stays smooth; every star it draws is real.
+    This one draws <span class="n" id="info-limit">…</span>.</p>
   <p>Left out: <span class="n">43,353</span> stars whose parallax is zero or negative, so they have no distance at all,
     and <span class="n">10,560</span> whose parallax would put them more than 25 kpc from the galactic centre, outside the galaxy.</p>
 
@@ -288,7 +292,8 @@
   <p>Distances on screen are in light-years. The card also gives parsecs: one parsec is 3.26 light-years, and a kiloparsec (kpc) is 3,260.</p>
 
   <h3>Moving around</h3>
-  <p><kbd>1</kbd> sky from the Sun, <kbd>2</kbd> free flight, <kbd>3</kbd> pull out. Drag to look or orbit,
+  <p><kbd>1</kbd> sky from the Sun, <kbd>2</kbd> free flight, <kbd>3</kbd> pull out,
+    <kbd>4</kbd> top down onto the disc from galactic north, <kbd>5</kbd> side on along the disc toward the galactic centre. Drag to look or orbit,
     <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly, <kbd>Q</kbd> <kbd>E</kbd> down and up, the wheel to move toward the selected star.
     Click a star to select it, double-click or <kbd>G</kbd> to fly to it, <kbd>/</kbd> to search, <kbd>Esc</kbd> to let go.
     <kbd>M</kbd> markers, <kbd>K</kbd> structures, <kbd>C</kbd> certainty colours, <kbd>I</kbd> this panel.</p>
