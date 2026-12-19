@@ -440,7 +440,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       b *= 0.92 + 0.16 * mottle;
       b *= 1.0 - 0.45 * spot - 0.35 * umbra;
       b += fac * detail;
-      let tint = mix(sp.rgb, vec3f(1.0), 0.25 + 0.45 * mu);   // the centre runs hotter and whiter
+      let tint = mix(sp.rgb, vec3f(1.0), 0.08 + 0.3 * mu);    // the centre runs hotter and whiter, the star keeps its colour
       let disc = 1.0 - exp(-tint * max(b, 0.0) * 3.5);       // the surface is blinding: pushed near white, texture kept
       let edge = clamp(R + 0.5 - r, 0.0, 1.0) * resolved;
       out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
