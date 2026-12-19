@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- PROTOTYPE (ticket #9, throwaway): three looks for the stars and the sky, switch with ?variant= -->
+<!-- PROTOTYPE (tickets #9, #10, throwaway): the chosen look (?variant=D) with three star cards, switch with ?card= -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -70,6 +70,55 @@
   body.C #certainty { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); }
   body.C #markers { position: fixed; left: 14px; bottom: 14px; }
   body.C #legend { position: fixed; right: 14px; bottom: 44px; text-align: right; }
+
+  /* ticket #10: card, tag, search */
+  #search { left: 50%; top: 10px; transform: translateX(-50%); width: 320px; }
+  #search input { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: rgba(255,255,255,0.05);
+    border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 6px 10px; outline: none; opacity: 0.7; }
+  #search input:focus { opacity: 1; background: rgba(12,14,20,0.92); border-color: rgba(255,255,255,0.3); }
+  #search .list { margin-top: 4px; background: rgba(12,14,20,0.95); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; overflow: hidden; }
+  #search .hit { padding: 6px 10px; cursor: pointer; }
+  #search .hit.on { background: rgba(255,255,255,0.1); }
+  #search .hit.dim { color: #737b88; }
+  #search .hs { font-size: 11px; color: #8b94a3; }
+  #toast { left: 50%; top: 52px; transform: translateX(-50%); background: rgba(12,14,20,0.92); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 8px; padding: 6px 12px; color: #c9d0db; max-width: 520px; }
+  .dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 8px currentColor; }
+  #card { background: rgba(10,12,18,0.93); border: 1px solid rgba(255,255,255,0.1); overflow-y: auto; }
+  #card.sheet { right: 0; top: 0; bottom: 0; width: 380px; padding: 18px 20px; border-width: 0 0 0 1px; }
+  #card.story { left: 50%; bottom: 60px; transform: translateX(-50%); width: 640px; max-height: 60vh; padding: 16px 20px; border-radius: 10px; }
+  #card .x { position: absolute; right: 10px; top: 10px; border: none; background: none; font-size: 20px; padding: 0 8px; }
+  #card .head { display: flex; gap: 10px; align-items: flex-start; }
+  #card .head .dot { margin-top: 6px; }
+  #card h2 { margin: 0; font-size: 20px; font-weight: 600; }
+  #card h3 { margin: 18px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #8b94a3; font-weight: 600; }
+  #card .sub { color: #8b94a3; font-size: 12px; margin-top: 2px; }
+  #card .big { font-size: 26px; margin-top: 14px; font-variant-numeric: tabular-nums; }
+  #card .range { color: #aab2c0; }
+  #card .cert .track { position: relative; height: 4px; border-radius: 2px; margin: 8px 0 2px; width: 200px;
+    background: linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020); }
+  #card .cert .mark { position: absolute; top: -4px; width: 2px; height: 12px; background: #fff; }
+  #card .cert .ten { position: absolute; top: 6px; width: 1px; height: 4px; background: #8b94a3; }
+  #card table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  #card td { padding: 2px 6px 2px 0; vertical-align: top; }
+  #card td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  #card td.u { color: #8b94a3; }
+  #card tr.how td { color: #7c8594; font-size: 11px; padding-bottom: 6px; }
+  #card p { margin: 6px 0; }
+  #card p .how { color: #8b94a3; }
+  #card .lead { font-size: 16px; }
+  #card .srow { display: flex; gap: 12px; }
+  #card .srow .dot { margin-top: 6px; }
+  #card details { margin-top: 10px; } #card summary { cursor: pointer; color: #aab2c0; }
+  #card details table { margin-top: 8px; }
+  #card .links { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
+  #card a { color: #9fc1ff; text-decoration: none; } #card a:hover { text-decoration: underline; }
+  #tag { background: rgba(10,12,18,0.88); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 8px 10px; min-width: 150px; max-width: 260px; }
+  #tag .t1 { display: flex; gap: 8px; align-items: center; font-size: 14px; }
+  #tag .t2 { color: #aab2c0; font-size: 12px; margin-top: 2px; }
+  #tag .more { margin-top: 6px; font-size: 12px; padding: 2px 8px; }
+  body.sheet-open #views { right: 400px !important; }
+  body.sheet-open #perf { right: 400px; }
 </style>
 </head>
 <body>
@@ -88,10 +137,14 @@
 <div id="legend" class="ui hidden"></div>
 <div id="dials" class="ui hidden"></div>
 <div id="perf" class="ui"></div>
+<div id="search" class="ui"><input placeholder="Search a star  /" spellcheck="false" autocomplete="off"><div class="list hidden"></div></div>
+<div id="toast" class="ui hidden"></div>
+<div id="tag" class="ui hidden"></div>
+<div id="card" class="ui hidden"></div>
 <div id="switcher" class="ui">
-  <button id="prev" title="Previous look (←)">‹</button>
+  <button id="prev" title="Previous card (←)">‹</button>
   <span id="vlabel"></span>
-  <button id="next" title="Next look (→)">›</button>
+  <button id="next" title="Next card (→)">›</button>
 </div>
 <script type="module" src="./main.ts"></script>
 </body>

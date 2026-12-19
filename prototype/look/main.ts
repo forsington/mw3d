@@ -1,5 +1,5 @@
 // PROTOTYPE (ticket #9, throwaway): how should the stars and the sky look?
-// Three looks on one page, switched with ?variant=A|B|C and the floating bar (← → keys).
+// Three looks on one page (?variant=), and since ticket #10 three star cards on the floating bar (?card=A|B|C, ← → keys).
 // One WebGPU engine (the compute splat from ticket #7); the looks differ in exposure policy, tone curve,
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
@@ -250,6 +250,48 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+// ---------- picking (ticket #10): the star that looks brightest near the pointer ----------
+const PICK = COMMON + /* wgsl */`
+struct Star { pos: vec3f, packed: u32 };
+struct Pick { at: vec2f, radius: f32, pad: f32 };
+@group(0) @binding(1) var<storage, read> stars: array<Star>;
+@group(0) @binding(2) var<uniform> pick: Pick;
+@group(0) @binding(3) var<storage, read_write> result: array<atomic<u32>, 2>;
+
+fn score(i: u32) -> f32 {
+  let st = stars[i];
+  if ((st.packed >> 24u) > frame.maxQ) { return 0.0; }
+  let clip = frame.viewProj * vec4f(st.pos - frame.camHigh, 1.0);
+  if (clip.w <= 0.0) { return 0.0; }
+  let ndc = clip.xy / clip.w;
+  let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.screen - 0.5;
+  let dpx = length(px - pick.at);
+  if (dpx > pick.radius) { return 0.0; }
+  let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
+  let d = max(length(st.pos), 1e-6);
+  let rc = st.pos - frame.camHigh;
+  let flux = pow(10.0, -0.4 * M) * 100.0 / max(dot(rc, rc), 1e-12);
+  // a star right under the pointer wins over a slightly brighter one a few pixels off
+  return flux / (1.0 + dpx * dpx / (pick.radius * pick.radius * 0.15));
+}
+
+@compute @workgroup_size(256)
+fn best(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x + id.y * frame.row;
+  if (i >= frame.count) { return; }
+  let s = score(i);
+  if (s > 0.0) { atomicMax(&result[0], bitcast<u32>(s)); }   // positive floats order like their bits
+}
+
+@compute @workgroup_size(256)
+fn which(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x + id.y * frame.row;
+  if (i >= frame.count) { return; }
+  let s = score(i);
+  if (s > 0.0 && bitcast<u32>(s) == atomicLoad(&result[0])) { atomicMin(&result[1], i); }
+}
+`;
+
 const METER = COMMON + /* wgsl */`
 @group(0) @binding(1) var<storage, read> light: array<u32>;
 @group(0) @binding(2) var<storage, read_write> hist: array<atomic<u32>, 65>;
@@ -306,7 +348,7 @@ fn Ld0(L: f32) -> f32 { return 0.0; }
 
 // ---------- page state ----------
 const params = new URLSearchParams(location.search);
-let look = LOOKS.find((l) => l.key === (params.get("variant") ?? "A")) ?? LOOKS[0];
+let look = LOOKS.find((l) => l.key === (params.get("variant") ?? "D")) ?? LOOKS[3]; // ticket #10: the chosen look
 let sliderPos = 90; // 0..100, 90 = 10 %
 let meta: Meta;
 let qHist = new Uint32Array(256);
@@ -461,6 +503,7 @@ async function main() {
     } else {
       to = [1500, -26000, 15000]; lookTo = [1500, 0, 0];
     }
+    flight = null; cam.fov = 60 * Math.PI / 180; // ticket #10: a view resets the telescope zoom of "turn to it"
     anim = { t0: performance.now(), dur: view === "out" || cam.pos[1] < -10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
   }
   function stepAnim(now: number) {
@@ -482,8 +525,10 @@ async function main() {
   addEventListener("keydown", (e) => {
     const tgt = e.target as HTMLElement;
     if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
-    if (e.key === "ArrowLeft") { switchLook(-1); return; }
-    if (e.key === "ArrowRight") { switchLook(1); return; }
+    if (e.key === "ArrowLeft") { switchCard(-1); return; }
+    if (e.key === "ArrowRight") { switchCard(1); return; }
+    if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
+    if (e.key === "Escape") { closeCard(); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
     if (e.key === "3") go("out");
@@ -527,8 +572,8 @@ async function main() {
     uploadColours();
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
   }
-  document.getElementById("prev")!.onclick = () => switchLook(-1);
-  document.getElementById("next")!.onclick = () => switchLook(1);
+  document.getElementById("prev")!.onclick = () => switchCard(-1);
+  document.getElementById("next")!.onclick = () => switchCard(1);
 
   function certaintyLabel() {
     if (look.slider === "steps") return "";
@@ -772,6 +817,14 @@ async function main() {
       }
     }
     if (markersOn.labels) for (const [name, s] of Object.entries(meta.named)) label(s.pos, name);
+    // ticket #10: the selected star, always marked, whatever the markers say
+    if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
+      const q = project(selected.pos, m);
+      if (q) {
+        out += `<circle cx="${q[0]}" cy="${q[1]}" r="13" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
+        if (!tagEl.classList.contains("hidden")) { tagEl.style.left = `${q[0] + 22}px`; tagEl.style.top = `${q[1] - 18}px`; }
+      }
+    } else if (selected?.rec?.sun && !tagEl.classList.contains("hidden")) { tagEl.style.left = "50%"; tagEl.style.top = "60px"; }
     svg.innerHTML = out;
   }
 
@@ -788,6 +841,7 @@ async function main() {
     intervals.push(now - lastT); if (intervals.length > 60) intervals.shift();
     lastT = now;
     stepAnim(now);
+    stepFlight(now);
     // flight: speed grows with distance from the Sun so the cloud is crossable
     const { f, r, u } = basis();
     let v = (keys.has("shift") ? 6 : 1) * cam.speed * Math.max(2, len3(cam.pos)) * 0.25 * dt;
@@ -830,11 +884,13 @@ async function main() {
       ...(tsQuery ? { timestampWrites: { querySet: tsQuery, endOfPassWriteIndex: 1 } } : {}),
     });
     rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3); rp.end();
+    const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
     const doTs = tsQuery && !tsBusy;
     if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 16); }
     device.queue.submit([enc.finish()]);
+    if (picked) readPick();
 
     if (hr) {
       hr.busy = true;
@@ -880,7 +936,371 @@ async function main() {
     exposure = Math.max(1e-6, Math.min(1e9, exposure * ratio));
   }
 
+  // =====================================================================================
+  // ticket #10: the star card, search and the jump. Three card variants on the switcher.
+  // =====================================================================================
+  type Rec = Record<string, any>;
+  type CardLook = { key: string; name: string; jump: "fly" | "turn" | "cut" };
+  const CARDS: CardLook[] = [
+    { key: "A", name: "Sheet, fly to it", jump: "fly" },
+    { key: "B", name: "Tag, turn to it", jump: "turn" },
+    { key: "C", name: "Story, cut to it", jump: "cut" },
+  ];
+  let cardLook = CARDS.find((c) => c.key === (params.get("card") ?? "A")) ?? CARDS[0];
+  let selected: null | { row: number; pos: V3; rec: Rec | null } = null;
+  let more = false; // B: tag expanded into the full card
+  const cardEl = document.getElementById("card")!, tagEl = document.getElementById("tag")!, toastEl = document.getElementById("toast")!;
+
+  function setCardLook(c: CardLook) {
+    cardLook = c;
+    const p = new URLSearchParams(location.search); p.set("card", c.key);
+    history.replaceState(null, "", "?" + p.toString());
+    document.body.dataset.card = c.key;
+    document.getElementById("vlabel")!.textContent = `Card ${c.key}: ${c.name}`;
+    more = false;
+    renderCard();
+  }
+  function switchCard(dir: number) { setCardLook(CARDS[(CARDS.indexOf(cardLook) + dir + CARDS.length) % CARDS.length]); }
+
+  let toastTimer = 0;
+  function toast(s: string) {
+    toastEl.textContent = s; toastEl.classList.remove("hidden");
+    clearTimeout(toastTimer); toastTimer = window.setTimeout(() => toastEl.classList.add("hidden"), 4000);
+  }
+
+  // ---------- numbers in words ----------
+  const esc = (s: unknown) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+  const num = (v: number, d = 2) => Number.isFinite(v) ? v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "–";
+  const sig = (v: number, n = 3) => Number.isFinite(v) ? Number(v.toPrecision(n)).toLocaleString("en", { maximumFractionDigits: 12 }) : "–";
+  function lyOf(pc: number) {
+    if (!Number.isFinite(pc)) return "no far limit";
+    const l = pc * PC_IN_LY;
+    return l < 10 ? l.toFixed(2) : l < 100 ? l.toFixed(1) : l < 10000 ? Math.round(l).toLocaleString("en") : (Math.round(l / 100) * 100).toLocaleString("en");
+  }
+  const pctStr = (r: number) => r < 0.01 ? `${(r * 100).toFixed(2)}%` : r < 0.1 ? `${(r * 100).toFixed(1)}%` : `${Math.round(r * 100)}%`;
+  const magErr = (foe?: number) => foe ? 1.0857 / foe : NaN;
+  function swatch(r: Rec) {
+    const ci = r.colour_index ?? 0.8;
+    const i = Math.max(0, Math.min(255, Math.round((Math.min(5, Math.max(-0.6, ci)) + 0.6) / 5.6 * 255)));
+    const c = meta.colours[i]; const m = Math.max(...c) || 1;
+    const to = (v: number) => Math.round(255 * Math.pow(Math.min(1, v / m), 1 / 2.2));
+    return `rgb(${to(c[0])},${to(c[1])},${to(c[2])})`;
+  }
+
+  function facts(r: Rec) {
+    const names: Rec[] = r.names ?? [];
+    const iau = names.find((n) => n.source.startsWith("IAU"));
+    const bayer = names.filter((n) => n.source.includes("Table 4"));
+    const informal = names.filter((n) => n.source.includes("Table 6") && n.label !== iau?.label);
+    const gaia = r.catalogue === "Gaia DR4";
+    const id = gaia ? `Gaia DR4 ${r.source_id}` : `HIP ${r.hip}`;
+    const title = iau?.label ?? bayer[0]?.label ?? informal[0]?.label ?? id;
+    const plx = r.parallax_used as number;
+    const allowed = (r.parallax_allowed_error ?? (r.allowed_relative_error * plx)) as number;
+    const rel = allowed / plx;
+    const d = r.distance_pc as number;
+    const near = 1000 / (plx + allowed), far = allowed < plx ? 1000 / (plx - allowed) : Infinity;
+    const others = [...(iau ? bayer : bayer.slice(1)), ...informal].map((n) => n.label);
+    if (gaia && r.hip) others.push(`HIP ${r.hip}`);
+    if (!gaia && r.source_id) others.push(`Gaia DR4 ${r.source_id}`);
+    if (r.hip_hd) others.push(`HD ${r.hip_hd}`);
+    const links: [string, string][] = [];
+    if (r.source_id) links.push(["Gaia DR4 record (ESA archive)", `https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(`SELECT * FROM gaiadr4.gaia_source WHERE source_id = ${r.source_id}`)}`]);
+    if (r.hip) links.push(["Hipparcos record, new reduction (VizieR)", `https://vizier.cfa.harvard.edu/viz-bin/VizieR-5?-source=I/311/hip2&HIP=${r.hip}`]);
+    return { names, iau, bayer, informal, gaia, id, title, plx, allowed, rel, d, near, far, others, links };
+  }
+
+  // [label, value, error, unit, note]
+  function published(r: Rec): [string, string, string, string][] {
+    const out: [string, string, string, string][] = [];
+    const row = (l: string, v: number | undefined, e: number | undefined, unit: string, dv = 3, de = dv) => {
+      if (v === undefined || v === null) return;
+      out.push([l, num(v, dv), e === undefined || e === null || !Number.isFinite(e) ? "" : num(e, de), unit]);
+    };
+    if (r.catalogue === "Gaia DR4" || r.source_id) {
+      row("Right ascension", r.ra, r.ra_error, "°, error in mas", 6, 3);
+      row("Declination", r.dec, r.dec_error, "°, error in mas", 6, 3);
+      row("Parallax", r.parallax ?? r.gaia_parallax, r.parallax_error ?? r.gaia_parallax_error, "mas", 4, 4);
+      row("Proper motion, RA", r.pmra, r.pmra_error, "mas/yr", 3);
+      row("Proper motion, Dec", r.pmdec, r.pmdec_error, "mas/yr", 3);
+      row("G magnitude", r.phot_g_mean_mag ?? r.gaia_g, magErr(r.phot_g_mean_flux_over_error), "", 3, 4);
+      row("BP magnitude", r.phot_bp_mean_mag, magErr(r.phot_bp_mean_flux_over_error), "", 3, 4);
+      row("RP magnitude", r.phot_rp_mean_mag, magErr(r.phot_rp_mean_flux_over_error), "", 3, 4);
+      row("BP − RP", r.bp_rp, undefined, "", 3);
+      row("RUWE (fit quality)", r.ruwe, undefined, "", 2);
+      row("Radial velocity", r.radial_velocity, r.radial_velocity_error, "km/s", 2);
+      row("Temperature, Gaia's own fit", r.teff, undefined, "K", 0);
+      row("Dust dimming in G, Gaia's estimate", r.ag, undefined, "mag (not used)", 2);
+    }
+    if (r.hip_plx !== undefined) {
+      row("Hipparcos parallax", r.hip_plx, r.hip_e_plx, "mas", 2);
+      row("Hipparcos magnitude Hp", r.hip_hp_mag, r.hip_e_hp_mag, "", 3, 4);
+      row("V magnitude (1997)", r.hip_vmag, undefined, "", 2);
+      row("B − V", r.hip_b_v, undefined, "", 3);
+      row("V − I", r.hip_v_i, undefined, "", 3);
+      if (r.hip_sptype) out.push(["Spectral type", esc(r.hip_sptype), "", ""]);
+      if (r.hip_multflag) out.push(["Multiple-star flag", esc(r.hip_multflag), "", ""]);
+    }
+    return out;
+  }
+
+  function derived(r: Rec, f: ReturnType<typeof facts>): [string, string, string][] {
+    const out: [string, string, string][] = [];
+    if (f.gaia && r.bias !== undefined) {
+      out.push(["Corrected parallax", `${num(f.plx, 4)} mas`,
+        `${num(r.parallax, 4)} − (${num(r.bias, 4)}) mas: Gaia's published parallax minus the bias Gaia DR4 publishes for it (${esc(r.bias_from)}${r.parallax_from && r.parallax_from !== "gaia_source" ? `; parallax from ${esc(r.parallax_from)}` : ""}).`]);
+    } else {
+      out.push(["Parallax used", `${num(f.plx, 4)} mas`, `Hipparcos new reduction, as published${r.parallax_from ? ` (${esc(r.parallax_from)})` : ""}.`]);
+    }
+    out.push(["Allowed parallax error", `${num(f.allowed, 4)} mas`, f.gaia
+      ? `Stated error ${num(r.parallax_error ?? r.gaia_parallax_error, 4)} mas × ${r.ruwe > 1.4 ? "2.6 (poor fit, RUWE above 1.4)" : "1.3"}, plus 0.007 mas for the uncertainty of the bias.`
+      : `Twice the stated Hipparcos error.`]);
+    out.push(["Distance", `${lyOf(f.d)} ly (${sig(f.d, 4)} pc)`, `1000 ÷ ${num(f.plx, 4)} mas.`]);
+    out.push(["Distance range the atlas vouches for", `${lyOf(f.near)} to ${lyOf(f.far)} ly`, `1000 ÷ (parallax ± allowed error). Lopsided: the far end grows faster.`]);
+    if (r.distance_near_pc) out.push(["Range from the stated error alone", `${lyOf(r.distance_near_pc)} to ${lyOf(r.distance_far_pc)} ly`, `1000 ÷ (parallax ± stated error), one standard deviation.`]);
+    out.push(["How sure", `within ${pctStr(f.rel)}`, `Allowed error ÷ parallax. Drawn at the default slider when 10% or less.`]);
+    if (r.colour_index !== undefined) out.push(["Colour index", `${num(r.colour_index, 3)}`, `From ${esc(r.colour_from)}${r.colour_from === "bp_rp" ? " (Gaia BP − RP)" : ""}.`]);
+    if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index through the recipe's colour–temperature relation; the drawn colour is a black body at this temperature.`]);
+    if (r.v_mag !== undefined) out.push(["Brightness seen from the Sun", `V ${num(r.v_mag, 2)}`, `From ${esc(r.v_from)}${r.v_from === "g_and_colour" ? " (G converted with the colour)" : ""}. No dust correction.`]);
+    if (r.abs_mag_v !== undefined) out.push(["Brightness at 10 pc", `V ${num(r.abs_mag_v, 2)}`, `V − 5 log₁₀(distance ÷ 10 pc).`]);
+    out.push(["Placement", `x ${sig(r.x, 5)}, y ${sig(r.y, 5)}, z ${sig(r.z, 5)} pc`, `Sun-centred galactic: x toward the galaxy's centre, z toward its north pole. From position and distance.`]);
+    return out;
+  }
+
+  function provenance(r: Rec, f: ReturnType<typeof facts>) {
+    const rows: [string, string][] = [["Catalogue", esc(r.catalogue)], ["Record", esc(f.id)]];
+    if (r.astrometry_origin) rows.push(["Astrometry from", esc(r.astrometry_origin)]);
+    if (r.unreliable_astrometry) rows.push(["Flag", "Gaia marks this astrometry unreliable"]);
+    for (const n of f.names) rows.push([n.label, `${esc(n.source)}${n.id ? `, ${esc(n.id)}` : ""}`]);
+    return rows;
+  }
+
+  const table3 = (rows: [string, string, string, string][]) => `<table class="pub">${rows.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>`;
+  const linksHtml = (f: ReturnType<typeof facts>) => f.links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("");
+  const certBar = (rel: number) => {
+    const k = Math.max(0, Math.min(1, (Math.log10(rel) + 3) / 3.5));
+    return `<div class="cert"><div class="track"><div class="mark" style="left:${(k * 100).toFixed(1)}%"></div><div class="ten" style="left:${(2 / 3.5 * 100).toFixed(1)}%"></div></div></div>`;
+  };
+
+  // ---------- the card, per variant ----------
+  function sheet(r: Rec, sentences: boolean) {
+    const f = facts(r);
+    const der = derived(r, f);
+    return `<button class="x" title="Close (Esc)">×</button>
+      <div class="head"><span class="dot" style="background:${swatch(r)}"></span><div><h2>${esc(f.title)}</h2>
+      <div class="sub">${f.others.map(esc).join(", ")}</div></div></div>
+      <div class="big">${lyOf(f.d)} light-years</div>
+      <div class="range">${lyOf(f.near)} to ${lyOf(f.far)} ly, sure within ${pctStr(f.rel)}</div>${certBar(f.rel)}
+      <h3>Derived, and how</h3>
+      ${sentences
+        ? der.map(([l, v, how]) => `<p><b>${l}: ${v}.</b> <span class="how">${how}</span></p>`).join("")
+        : `<table class="der">${der.map(([l, v, how]) => `<tr><td>${l}</td><td class="n">${v}</td></tr><tr class="how"><td colspan="2">${how}</td></tr>`).join("")}</table>`}
+      <h3>Published values</h3>${table3(published(r))}
+      <h3>Provenance</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <div class="links">${linksHtml(f)}</div>`;
+  }
+  function tag(r: Rec) {
+    const f = facts(r);
+    return `<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
+      <div class="t2">${lyOf(f.d)} ly, within ${pctStr(f.rel)}</div>
+      <div class="t2">V ${num(r.v_mag, 1)}, ${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K</div>
+      <button class="more">More</button>`;
+  }
+  function story(r: Rec) {
+    const f = facts(r);
+    const who = f.gaia ? "Gaia" : "Hipparcos";
+    const name = f.iau ? `${esc(f.title)}${f.bayer[0] ? ` (${esc(f.bayer[0].label)})` : ""}` : esc(f.title);
+    const t = Math.round(r.temperature_k ?? 0).toLocaleString("en");
+    const vis = r.v_mag < 6.5 ? "bright enough to see without a telescope" : r.v_mag < 9 ? "visible in binoculars" : "visible only in a telescope";
+    const p1 = `<p class="lead">${name} is <b>${lyOf(f.d)} light-years</b> from the Sun. We're sure of that to within ${pctStr(f.rel)}: it lies between ${lyOf(f.near)} and ${lyOf(f.far)} light-years.</p>`;
+    const p2 = `<p>${who} measured its parallax, the tiny shift in its position as Earth goes round the Sun, as ${num(r.parallax ?? f.plx, 3)} milliarcseconds${f.gaia && r.bias !== undefined ? `, and Gaia's own correction makes that ${num(f.plx, 3)}` : ""}. A parallax of one milliarcsecond means 1,000 parsecs, 3,262 light-years.</p>`;
+    const p3 = `<p>Its colour says its surface is about ${t} kelvin, so it is drawn in the colour of a body that hot. From the Sun it shines at magnitude ${num(r.v_mag, 1)}, ${vis}; set 10 parsecs away it would be magnitude ${num(r.abs_mag_v, 1)}.</p>`;
+    return `<button class="x" title="Close (Esc)">×</button><div class="srow"><span class="dot" style="background:${swatch(r)}"></span><div>${p1}${p2}${p3}</div></div>
+      <details><summary>The record: ${esc(f.id)}</summary>${table3(published(r))}
+      <table class="der">${derived(r, f).map(([l, v, how]) => `<tr><td>${l}</td><td class="n">${v}</td></tr><tr class="how"><td colspan="2">${how}</td></tr>`).join("")}</table>
+      <table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table></details>
+      <div class="links">${linksHtml(f)}</div>`;
+  }
+
+  function renderCard() {
+    cardEl.className = "ui hidden"; tagEl.className = "ui hidden";
+    document.body.classList.toggle("sheet-open", false);
+    if (!selected) return;
+    const r = selected.rec;
+    if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
+    if (r.sun) {
+      tagEl.className = "ui"; tagEl.innerHTML = `<div class="t1"><b>Sun</b></div><div class="t2">The atlas's origin. Not a catalogued star: every distance here is measured from it.</div>`;
+      return;
+    }
+    if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
+    else if (cardLook.key === "B") {
+      if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, true); }
+      else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
+    } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
+    cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
+    document.body.classList.toggle("sheet-open", cardEl.classList.contains("sheet"));
+  }
+  function closeCard() { selected = null; more = false; renderCard(); }
+
+  async function openRow(row: number, then?: "jump") {
+    selected = { row, pos: [NaN, NaN, NaN], rec: null }; more = false;
+    renderCard();
+    const res = await fetch(`/api/card?row=${row}`);
+    const rec = await res.json();
+    if (selected?.row !== row) return;
+    selected.rec = res.ok ? rec : { catalogue: "?", error: rec.error };
+    if (res.ok) selected.pos = [rec.x, rec.y, rec.z];
+    renderCard();
+    if (then === "jump" && res.ok) jumpTo(selected.pos);
+  }
+
+  function widenFor(row: number) {
+    const q = qArr[row];
+    if (q <= qFromRel(relFromSlider(sliderPos))) return false;
+    let s = sliderPos;
+    while (s < 100 && qFromRel(relFromSlider(s)) < q) s += 0.5;
+    sliderPos = s; buildCertainty();
+    return true;
+  }
+
+  // ---------- the jump ----------
+  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean } = null;
+  function stopPoint(target: V3): V3 {
+    // stop on the Sun's side, close enough that the star dominates, never past the Sun
+    const d = len3(target);
+    const s = Math.min(Math.max(d * 0.02, 0.5), 3, d * 0.5);
+    const back = len3(sub3(cam.pos, target)) > 1e-6 ? norm3(sub3(cam.pos, target)) : norm3(mul3(target, -1));
+    // lean toward the Sun's side so the way home stays behind you
+    return add3(target, mul3(norm3(add3(back, norm3(mul3(target, -1)))), s));
+  }
+  function jumpTo(target: V3) {
+    anim = null;
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
+    if (cardLook.jump === "cut") {
+      cam.pos = stopPoint(target); lookAt(target); flight = null; return;
+    }
+    if (cardLook.jump === "turn") {
+      // stay put, turn and narrow the field of view like a telescope
+      const dist = len3(sub3(target, cam.pos));
+      const fov1 = Math.max(1 * Math.PI / 180, Math.min(cam.fov, 2 * Math.atan(Math.max(0.3, dist * 0.04) / dist)));
+      flight = { t0: performance.now(), dur: 1400, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1, move: false };
+      return;
+    }
+    const toPos = stopPoint(target);
+    const far = len3(sub3(target, cam.pos));
+    flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true };
+  }
+  function stepFlight(now: number) {
+    if (!flight) return;
+    const F = flight;
+    const t = Math.min(1, (now - F.t0) / F.dur);
+    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    const turn = Math.min(1, t / 0.35), et = 1 - Math.pow(1 - turn, 3); // look first, then go
+    if (F.move) {
+      // distance to the star falls in log, so long jumps rush then settle
+      const a = sub3(F.fromPos, F.target), b = sub3(F.toPos, F.target);
+      const ra = len3(a), rb = len3(b);
+      const r = Math.exp(Math.log(ra) + (Math.log(rb) - Math.log(ra)) * e);
+      const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
+      cam.pos = add3(F.target, mul3(dir, r));
+    }
+    const L = add3(mul3(F.fromLook, 1 - et), mul3(F.target, et));
+    if (len3(sub3(L, cam.pos)) > 1e-9) lookAt(L);
+    cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
+    if (t >= 1) { lookAt(F.target); flight = null; }
+  }
+
+  // ---------- clicking a star ----------
+  const pickModule = device.createShaderModule({ code: PICK });
+  const pickBGL = device.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+    { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+    { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+    { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }] });
+  const pickLayout = device.createPipelineLayout({ bindGroupLayouts: [pickBGL] });
+  const pickBest = device.createComputePipeline({ layout: pickLayout, compute: { module: pickModule, entryPoint: "best" } });
+  const pickWhich = device.createComputePipeline({ layout: pickLayout, compute: { module: pickModule, entryPoint: "which" } });
+  const pickUni = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const pickRes = device.createBuffer({ size: 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  const pickRead = device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const pickBG = device.createBindGroup({ layout: pickBGL, entries: [
+    { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
+    { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
+  let pendingPick: null | { x: number; y: number } = null, pickBusy = false;
+  function encodePick(enc: GPUCommandEncoder, gx: number, gy: number) {
+    if (!pendingPick || pickBusy) return false;
+    const dpr = window.devicePixelRatio || 1;
+    device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, 12 * dpr, 0]));
+    device.queue.writeBuffer(pickRes, 0, new Uint32Array([0, 0xffffffff]));
+    const cp = enc.beginComputePass();
+    cp.setBindGroup(0, pickBG);
+    cp.setPipeline(pickBest); cp.dispatchWorkgroups(gx, gy);
+    cp.setPipeline(pickWhich); cp.dispatchWorkgroups(gx, gy);
+    cp.end();
+    enc.copyBufferToBuffer(pickRes, 0, pickRead, 0, 8);
+    pendingPick = null;
+    return true;
+  }
+  function readPick() {
+    pickBusy = true;
+    pickRead.mapAsync(GPUMapMode.READ).then(() => {
+      const r = new Uint32Array(pickRead.getMappedRange().slice(0));
+      pickRead.unmap(); pickBusy = false;
+      if (r[0] === 0 || r[1] === 0xffffffff) { closeCard(); return; }
+      openRow(r[1]);
+    });
+  }
+  let downAt: null | { x: number; y: number; t: number } = null;
+  canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; flight = null; });
+  canvas.addEventListener("pointerup", (e) => {
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400) pendingPick = { x: e.clientX, y: e.clientY };
+    downAt = null;
+  });
+
+  // ---------- search ----------
+  const sInput = document.querySelector<HTMLInputElement>("#search input")!;
+  const sList = document.querySelector<HTMLDivElement>("#search .list")!;
+  let hits: Rec[] = [], hitIdx = 0, sTimer = 0, sSeq = 0;
+  function renderHits() {
+    sList.innerHTML = hits.map((h, i) => {
+      const dim = h.row === null || h.row === undefined ? (h.sun ? "" : " dim") : "";
+      const sub = h.why ? h.why : [h.long, ...(h.also ?? [])].filter(Boolean).join(", ") + (h.mag !== null && h.mag !== undefined ? `${h.long || h.also?.length ? ", " : ""}V ${Number(h.mag).toFixed(1)}` : "");
+      return `<div class="hit${i === hitIdx ? " on" : ""}${dim}" data-i="${i}"><div>${esc(h.label)}</div><div class="hs">${esc(sub)}</div></div>`;
+    }).join("");
+    sList.classList.toggle("hidden", !hits.length);
+    sList.querySelectorAll<HTMLDivElement>(".hit").forEach((el) => el.onmousedown = (ev) => { ev.preventDefault(); choose(hits[Number(el.dataset.i)]); });
+  }
+  sInput.addEventListener("input", () => {
+    clearTimeout(sTimer);
+    const q = sInput.value, seq = ++sSeq;
+    sTimer = window.setTimeout(async () => {
+      if (!q.trim()) { hits = []; renderHits(); return; }
+      const r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}`)).json();
+      if (seq !== sSeq) return;
+      hits = Array.isArray(r) ? r : []; hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun)); renderHits();
+    }, 80);
+  });
+  sInput.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { hitIdx = Math.min(hits.length - 1, hitIdx + 1); renderHits(); e.preventDefault(); }
+    else if (e.key === "ArrowUp") { hitIdx = Math.max(0, hitIdx - 1); renderHits(); e.preventDefault(); }
+    else if (e.key === "Enter") { if (hits[hitIdx]) choose(hits[hitIdx]); }
+    else if (e.key === "Escape") { sInput.value = ""; hits = []; renderHits(); sInput.blur(); }
+    e.stopPropagation();
+  });
+  sInput.addEventListener("blur", () => setTimeout(() => { hits = []; renderHits(); }, 100));
+  function choose(h: Rec) {
+    if (h.sun) {
+      selected = { row: -1, pos: [0, 0, 0], rec: { sun: true } }; renderCard();
+      sInput.value = ""; hits = []; renderHits(); sInput.blur(); go("sun"); return;
+    }
+    if (h.row === null || h.row === undefined) { toast(`${h.label}: ${h.why}`); return; }
+    sInput.value = ""; hits = []; renderHits(); sInput.blur();
+    if (widenFor(h.row)) toast(`The certainty slider widened to show ${h.label}`);
+    openRow(h.row, "jump");
+  }
+
   setLook(look);
+  setCardLook(cardLook);
   go("sun"); anim!.dur = 1; // start at the Sun looking at Orion
   requestAnimationFrame(frame);
 }

@@ -19,3 +19,9 @@ ready: lint test build
 look:
 	cd pipeline && uv run ../prototype/look/export.py
 	cd prototype/look && pnpm install && pnpm dev
+
+# PROTOTYPE (ticket #10, throwaway branch only): the star card and search on top of the look. Card server on 5178.
+.PHONY: card
+card:
+	test -f data/look/stars.bin || (cd pipeline && uv run ../prototype/look/export.py)
+	cd pipeline && uv run ../prototype/look/cards.py & cd prototype/look && pnpm install && pnpm dev; kill %1 2>/dev/null || true
