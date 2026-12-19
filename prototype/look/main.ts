@@ -801,7 +801,10 @@ async function main() {
       anim = null; flight = null;
       const step = Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
       const T = selected && Number.isFinite(selected.pos[0]) ? selected.pos : null;
-      if (T && len3(sub3(cam.pos, T)) < 2) {
+      // toward the selected star whenever it is roughly ahead, by a share of the distance left, so a fast scroll can
+      // never carry the camera past it (moving straight ahead at flight speed did)
+      const toT = T ? sub3(T, cam.pos) : null;
+      if (T && toT && len3(toT) > 1e-12 && dot3(norm3(toT), forward()) > Math.cos(30 * Math.PI / 180)) {
         // never into the star: stop at 1.5 radii
         const d = len3(sub3(cam.pos, T)), R = selected!.rec ? radiusPc(selected!.rec) : NaN;
         const dMin = Number.isFinite(R) ? 1.5 * R : 0;
