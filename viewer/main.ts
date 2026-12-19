@@ -5,6 +5,7 @@
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures } from "./structures";
+import { openStars } from "./starcache";
 
 type Meta = {
   count: number;
@@ -591,6 +592,8 @@ async function main() {
     },
     requiredFeatures: hasTs ? ["timestamp-query"] : [],
   });
+  // visit count (#33): one beacon a page load, once WebGPU has started; no cookie, nothing in it
+  navigator.sendBeacon?.("/api/enter");
   const ctx = canvas.getContext("webgpu")!;
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: "opaque" });
@@ -686,7 +689,7 @@ async function main() {
   // ---------- load the stars, brightest first, drawn as they arrive ----------
   const qArr = new Uint8Array(N);
   (async () => {
-    const res = await fetch("/stars.bin");
+    const res = await openStars();  // from Cache Storage when unchanged
     const reader = res.body!.getReader();
     let off = 0;
     let carry = new Uint8Array(0);
