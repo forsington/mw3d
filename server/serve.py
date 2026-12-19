@@ -590,6 +590,14 @@ def main():
     handler = make_handler(atlas, password, AccessLog(LOGS), Visitors(), threading.BoundedSemaphore(API_CONCURRENT))
     srv = Server((HOST, PORT), handler)
     signal.signal(signal.SIGTERM, lambda *a: threading.Thread(target=srv.shutdown, daemon=True).start())
+
+    def warm():  # compress the JSON files now, not on the first visitor's request
+        for p in DATA_FILES.values():
+            r = rep_for(p, "no-cache")
+            if r and r.compressible:
+                for enc in (["br"] if brotli else []) + ["gzip"]:
+                    r.body(enc)
+    threading.Thread(target=warm, daemon=True).start()
     log.info("mw3d on http://%s:%d (%d stars, %d names, loaded in %.1f s)", HOST, PORT, atlas.count, atlas.names, time.time() - t)
     srv.serve_forever()
 
