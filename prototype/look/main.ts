@@ -13,15 +13,15 @@ type Meta = {
 };
 
 type Look = {
-  key: "A" | "B" | "C";
+  key: "A" | "B" | "C" | "D";
   name: string;
   tone: 0 | 1 | 2;            // 0 Reinhard on luminance, 1 filmic with lifted glow, 2 logarithmic
-  certainty: 0 | 1 | 2;       // 0 light smeared along the line of sight, 1 star drifts through its range, 2 hue
+  certainty: 0 | 1 | 2 | 3;   // 0 light smeared along the line of sight, 1 star drifts through its range, 2 hue, 3 not drawn
   colourStrength: number;     // 1 = true star colours
   sunWhite: boolean;          // white point at the Sun's colour instead of D65
   glowStart: number;          // display units where a star stops brightening and grows a glow
   glowSize: number;           // pixels
-  exposureMode: "camera" | "control" | "meter"; // follows distance from the Sun, a visible control, or metered from the image
+  exposureMode: "camera" | "control" | "meter" | "camera+slider"; // follows distance from the Sun, a visible control, or metered from the image
   ev: number;                 // exposure offset in stops
   background: [number, number, number];
   markers: Record<MarkerKey, boolean>;
@@ -52,6 +52,14 @@ const LOOKS: Look[] = [
     glowStart: 2.0, glowSize: 1.2, exposureMode: "meter", ev: 0, background: [0.043, 0.063, 0.125],
     markers: { sun: true, centre: true, rings: true, constellations: true, labels: true, grid: true },
     slider: "steps",
+  },
+  {
+    // the owner's pick (2026-12-19): A's colours and slider, C's tone curve, exposure follows the camera with a
+    // slider to override it, a toggle between true colour and certainty colour, every marker off at the start
+    key: "D", name: "Chosen", tone: 2, certainty: 3, colourStrength: 1.0, sunWhite: false,
+    glowStart: 2.0, glowSize: 1.2, exposureMode: "camera+slider", ev: 0, background: [0, 0, 0],
+    markers: { sun: false, centre: false, rings: false, constellations: false, labels: false, grid: false },
+    slider: "line",
   },
 ];
 
@@ -305,7 +313,11 @@ let qHist = new Uint32Array(256);
 let loaded = 0;
 let exposure = 2500;
 let controlExposure = 2500; // variant B's slider
+let overrideExposure: number | null = null; // variant D: set by dragging its slider, null = follow the camera
+let certaintyColour = false; // variant D's toggle
+let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
+const cameraExposureD = () => 2000 * Math.pow(1 + len3(cam.pos) / 500, 1.0); // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 
@@ -477,6 +489,8 @@ async function main() {
     if (e.key === "3") go("out");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
+    if (e.key === "c" && look.key === "D") { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); }
+    if (e.key === "m" && look.key === "D") { toggleAllMarkers(); }
     keys.add(e.key.toLowerCase());
     if (e.shiftKey) keys.add("shift");
   });
@@ -554,12 +568,43 @@ async function main() {
       inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); };
       const c = document.createElement("span"); c.className = "count";
       if (look.slider === "vertical") box.append(lab, inp, c); else box.append(inp, lab, c);
+      if (look.key === "D") {
+        const t = document.createElement("button");
+        t.textContent = certaintyColour ? "Colour: certainty" : "Colour: true";
+        t.title = "Switch between true colour and how sure the distance is (C)";
+        t.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
+        box.append(t);
+      }
     }
     updateCertaintyCount();
+  }
+  function toggleAllMarkers() {
+    const anyOn = Object.values(markersOn).some((v) => v);
+    for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn;
+    buildMarkers();
   }
   function buildMarkers() {
     const box = document.getElementById("markers")!;
     box.innerHTML = "";
+    if (look.key === "D") {
+      const row = document.createElement("div"); row.style.display = "flex"; row.style.gap = "6px";
+      const all = document.createElement("button"); all.textContent = "Markers";
+      if (Object.values(markersOn).some((v) => v)) all.classList.add("on");
+      all.title = "All markers on or off (M)";
+      all.onclick = toggleAllMarkers;
+      const more = document.createElement("button"); more.textContent = markersOpen ? "▾" : "▸";
+      more.onclick = () => { markersOpen = !markersOpen; buildMarkers(); };
+      row.append(all, more); box.append(row);
+      if (!markersOpen) return;
+      for (const k of ["sun", "centre", "rings", "grid", "constellations", "labels"] as MarkerKey[]) {
+        const l = document.createElement("label");
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
+        cb.onchange = () => { markersOn[k] = cb.checked; buildMarkers(); };
+        l.append(cb, " " + MARKER_NAMES[k]);
+        box.append(l);
+      }
+      return;
+    }
     const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "constellations", "labels"] : ["sun", "centre", "rings", "constellations", "labels"];
     for (const k of keysShown) {
       const l = document.createElement("label");
@@ -569,8 +614,30 @@ async function main() {
       box.append(l);
     }
   }
+  let expInput: HTMLInputElement | null = null, expAuto: HTMLButtonElement | null = null;
+  function syncExposureSlider() {
+    // touching the DOM every frame halves the frame rate: only when the value moved
+    const v = Math.log10(exposure);
+    if (expInput && overrideExposure === null && document.activeElement !== expInput && Math.abs(Number(expInput.value) - v) > 0.02) expInput.value = String(v);
+    const hide = overrideExposure === null;
+    if (expAuto && expAuto.classList.contains("hidden") !== hide) expAuto.classList.toggle("hidden", hide);
+  }
   function buildExposure() {
     const el = document.getElementById("exposure")!;
+    expInput = null; expAuto = null;
+    if (look.exposureMode === "camera+slider") {
+      el.classList.remove("hidden");
+      el.innerHTML = "";
+      const lab = document.createElement("span"); lab.textContent = "Exposure";
+      const inp = document.createElement("input"); inp.type = "range"; inp.min = "2"; inp.max = "6"; inp.step = "0.01";
+      inp.oninput = () => { overrideExposure = Math.pow(10, Number(inp.value)); };
+      const auto = document.createElement("button"); auto.textContent = "Follow camera";
+      auto.onclick = () => { overrideExposure = null; };
+      el.append(lab, inp, auto);
+      expInput = inp; expAuto = auto;
+      syncExposureSlider();
+      return;
+    }
     el.classList.toggle("hidden", look.exposureMode !== "control");
     if (look.exposureMode !== "control") return;
     el.innerHTML = "";
@@ -582,6 +649,12 @@ async function main() {
   }
   function buildLegend() {
     const el = document.getElementById("legend")!;
+    if (look.key === "D") {
+      el.classList.toggle("hidden", !certaintyColour);
+      el.innerHTML = `How sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
+        `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
+      return;
+    }
     if (look.key !== "C") { el.classList.add("hidden"); return; }
     el.classList.remove("hidden");
     el.innerHTML = `Colour: how sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
@@ -731,6 +804,7 @@ async function main() {
     ff[16] = high[0]; ff[17] = high[1]; ff[18] = high[2];
     if (look.exposureMode === "camera") exposure = cameraExposure();
     if (look.exposureMode === "control") exposure = controlExposure;
+    if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
     fu[22] = loaded;
@@ -738,7 +812,7 @@ async function main() {
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
     fu[24] = qFromRel(relFromSlider(sliderPos));
-    fu[25] = look.certainty;
+    fu[25] = look.key === "D" ? (certaintyColour ? 2 : 3) : look.certainty;
     ff[26] = look.glowStart; ff[27] = look.glowSize;
     ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = 0;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1;

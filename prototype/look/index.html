@@ -34,6 +34,16 @@
   #legend { color: #8b94a3; font-size: 12px; }
   #legend .bar { width: 180px; height: 8px; border-radius: 4px; margin: 4px 0 2px; }
 
+  /* Variant D, Chosen: minimal HUD */
+  body.D #views { position: fixed; right: 14px; top: 12px; opacity: 0.75; }
+  body.D #certainty { position: fixed; left: 14px; bottom: 14px; }
+  body.D #certainty input { width: 180px; }
+  body.D #exposure { position: fixed; left: 14px; bottom: 44px; display: flex; gap: 8px; align-items: center; }
+  body.D #exposure input { width: 180px; }
+  body.D #markers { position: fixed; left: 14px; top: 40px; }
+  body.D #legend { position: fixed; left: 14px; bottom: 76px; }
+  body.D #perf { opacity: 0.6; }
+
   /* switcher: deliberately not part of the design */
   #switcher { left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 4px;
     background: #fff; color: #111; border-radius: 999px; padding: 4px 6px; box-shadow: 0 2px 14px rgba(0,0,0,0.6); font-weight: 600; }
