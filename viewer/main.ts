@@ -5,6 +5,7 @@
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures } from "./structures";
+import { createDrawBudget } from "./budget";
 
 type Meta = {
   count: number;
@@ -129,6 +130,7 @@ struct Frame {
   time: f32, tone: u32, seed: u32, pad0: u32,
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
+  drawn: u32, extra: u32, sun: u32, pad1: u32,     // issue #28: count = drawn + 2, see starRow
 };
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
 // (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
@@ -138,6 +140,14 @@ struct Frame {
 fn exact(v: vec3f) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(v) | vec3u(frame.tone >> 31u)); }
 fn fromCam(p: vec3f) -> vec3f { return exact(p - frame.camHigh) - vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w); }
 @group(0) @binding(0) var<uniform> frame: Frame;
+// issue #28: a thread's star row. The first frame.drawn rows of the file (brightest first; fewer on a slow computer),
+// then one extra star (a selected star past the drawn rows, or none), then the Sun
+const NO_ROW = 0xffffffffu;
+fn starRow(t: u32) -> u32 {
+  if (t < frame.drawn) { return t; }
+  if (t == frame.drawn) { return frame.extra; }
+  return frame.sun;
+}
 `;
 
 const SPLAT = COMMON + /* wgsl */`
@@ -216,8 +226,10 @@ fn splat(p: vec3f, b: f32, rgb: vec3f, glow: bool, salt: u32) {
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x + id.y * frame.row;
-  if (i >= frame.count) { return; }
+  let t = id.x + id.y * frame.row;
+  if (t >= frame.count) { return; }
+  let i = starRow(t);
+  if (i == NO_ROW) { return; }
   let st = stars[i];
   let q = st.packed >> 24u;
   if (q > frame.maxQ) { return; }
@@ -323,16 +335,20 @@ fn score(i: u32) -> f32 {
 
 @compute @workgroup_size(256)
 fn best(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x + id.y * frame.row;
-  if (i >= frame.count) { return; }
+  let t = id.x + id.y * frame.row;
+  if (t >= frame.count) { return; }
+  let i = starRow(t);
+  if (i == NO_ROW) { return; }
   let s = score(i);
   if (s > 0.0) { atomicMax(&result[0], bitcast<u32>(s)); }   // positive floats order like their bits
 }
 
 @compute @workgroup_size(256)
 fn which(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x + id.y * frame.row;
-  if (i >= frame.count) { return; }
+  let t = id.x + id.y * frame.row;
+  if (t >= frame.count) { return; }
+  let i = starRow(t);
+  if (i == NO_ROW) { return; }
   let s = score(i);
   if (s > 0.0 && bitcast<u32>(s) == atomicLoad(&result[0])) { atomicMin(&result[1], i); }
 }
@@ -591,12 +607,16 @@ async function main() {
     },
     requiredFeatures: hasTs ? ["timestamp-query"] : [],
   });
+  // issue #28: a slow computer draws a shorter brightest-first run of the file. ?budget=<ms> forces a lower budget
+  // to check it on a fast one; ?timing=frames measures frame intervals even where GPU timestamps exist
+  const budgetParam = Number(params.get("budget"));
   const ctx = canvas.getContext("webgpu")!;
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   meta = await (await fetch("/meta.json")).json();
   const N = meta.count;
+  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
   const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
@@ -604,7 +624,7 @@ async function main() {
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const frameBuf = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
@@ -867,9 +887,17 @@ async function main() {
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }
+  // issue #28: certainty counts over the drawn run of the file only, when a slow computer draws fewer
+  let prefixHist: { n: number; h: Uint32Array } | null = null;
+  function drawnHist() {
+    const n = budget.limit;
+    if (n >= loaded) return qHist;
+    if (prefixHist?.n !== n) { const h = new Uint32Array(256); for (let i = 0; i < n; i++) h[qArr[i]]++; prefixHist = { n, h }; }
+    return prefixHist.h;
+  }
   function drawnCount() {
-    const mq = qFromRel(relFromSlider(sliderPos));
-    let n = 0; for (let q = 0; q <= mq; q++) n += qHist[q];
+    const mq = qFromRel(relFromSlider(sliderPos)), h = drawnHist();
+    let n = 0; for (let q = 0; q <= mq; q++) n += h[q];
     return n;
   }
   function updateCertaintyCount() {
@@ -879,6 +907,8 @@ async function main() {
     if (el) el.textContent = `${(drawnCount() / 1e6).toFixed(2)} million stars`;
     const infoDrawn = document.getElementById("info-drawn");
     if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
+    const infoLimit = document.getElementById("info-limit");
+    if (infoLimit) infoLimit.textContent = budget.limit >= N ? `all ${N.toLocaleString("en-US")}` : `the brightest ${budget.limit.toLocaleString("en-US")}`;
     structs?.refreshInfo();
   }
   function buildCertainty() {
@@ -1070,7 +1100,7 @@ async function main() {
   const svg = document.getElementById("overlay") as unknown as SVGSVGElement;
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
-    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => loaded, starCount: () => N, forward,
+    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => N, forward,
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, canvas,
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
@@ -1170,7 +1200,7 @@ async function main() {
   }
 
   // ---------- frame ----------
-  const fdata = new ArrayBuffer(192);
+  const fdata = new ArrayBuffer(208);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   const t0 = performance.now();
@@ -1202,9 +1232,13 @@ async function main() {
     if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
-    const drawN = loaded >= N ? N + 1 : loaded;
-    fu[22] = drawN;
-    const groups = Math.ceil(Math.max(drawN, 1) / 256);
+    // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun
+    const shown = Math.min(loaded, budget.limit);
+    const extra = selected && selected.row >= shown && selected.row < loaded ? selected.row : 0xffffffff;
+    if (budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
+    const drawN = shown + 2;
+    fu[22] = drawN; fu[48] = shown; fu[49] = extra; fu[50] = SUN_ROW;
+    const groups = Math.ceil(drawN / 256);
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
     fu[24] = qFromRel(relFromSlider(sliderPos));
@@ -1254,7 +1288,7 @@ async function main() {
         const t = new BigUint64Array(tsRead!.getMappedRange().slice(0));
         tsRead!.unmap(); tsBusy = false;
         const ms = Number(t[1] - t[0]) / 1e6;
-        if (ms > 0 && ms < 1000) gpuMs = gpuMs * 0.9 + ms * 0.1;
+        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); }
       });
     }
 
@@ -1262,7 +1296,7 @@ async function main() {
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
-      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
+      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
       const dly = len3(cam.pos) * PC_IN_LY;
       where.textContent = dly < 0.01 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }
