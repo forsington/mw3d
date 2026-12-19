@@ -952,7 +952,7 @@ async function main() {
   function syncSpeed() {
     if (!speedInput) return;
     const v = speedScaled ? Math.log10(cam.speed) : Math.log10(absSpeed);
-    speedInput.min = String(speedScaled ? -3 : Math.log10(SPEED_MIN)); speedInput.max = String(speedScaled ? 3 : Math.log10(SPEED_MAX));
+    speedInput.min = String(speedScaled ? -3 : Math.log10(SPEED_MIN)); speedInput.max = String(speedScaled ? 1 : Math.log10(SPEED_MAX));   // scaled: 0.001x to 10x
     if (document.activeElement !== speedInput) speedInput.value = String(v);
     speedLabel!.textContent = speedText();
     speedToggle!.classList.toggle("on", speedScaled);

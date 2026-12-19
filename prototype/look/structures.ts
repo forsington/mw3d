@@ -297,7 +297,7 @@ export function createStructures(ctx: Ctx) {
     if (!picked) { infoEl.classList.add("hidden"); return; }
     infoEl.classList.remove("hidden");
     const canFly = picked.kind !== "const" && picked.kind !== "bubble";
-    infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly">Fly to it</button></div>` : "");
+    infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly" title="Fly to it (or double-click it)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>` : "");
     infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = unpick;
     infoEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", fly);
   }
