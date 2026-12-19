@@ -5,13 +5,15 @@ keeps the rows that pass the table's filter and writes them to one local Parquet
 A file that is already on disk is skipped, so a stopped run resumes where it left off.
 
     uv run fetch_bulk.py gaia_source                 # the long one
+    uv run fetch_bulk.py gaia_source_uncertain       # the rest of G < 14; as long again
     uv run fetch_bulk.py nss_acceleration_astro
     uv run fetch_bulk.py nss_two_body_orbit
     uv run fetch_bulk.py all_source_astrometry       # after `build_stars.py prepare`
+    uv run fetch_bulk.py all_source_astrometry_uncertain   # only to top up an earlier fetch
     uv run fetch_bulk.py gaia_source --limit 24      # time the first files
 
 The filters fetch more than the atlas draws (see WHERE below); build_stars.py applies
-the final cut. Decisions and their reasons: tickets #2, #3 and #8.
+the final cut. Decisions and their reasons: tickets #2, #3, #8 and #15.
 """
 import argparse
 import ctypes
@@ -56,6 +58,11 @@ GAIA_SOURCE_WHERE = """
     )
 """
 
+# Every other row brighter than G = 14: the uncertain placements the certainty slider reaches
+# (ticket #15), and the rows with no positive parallax, so the build can count what it leaves
+# out. A second pass over the same files, so the first fetch stays as it was; no row is in both.
+GAIA_SOURCE_UNCERTAIN_WHERE = f"phot_g_mean_mag < 14 AND NOT COALESCE(({GAIA_SOURCE_WHERE}), false)"
+
 NSS_COLUMNS = """
     source_id, solution_type, ra, dec, ra_error, dec_error,
     parallax, parallax_error, pmra, pmdec, pmra_error, pmdec_error
@@ -67,12 +74,19 @@ NSS_COLUMNS = """
 # the stars that need it; only their rows are kept.
 NEEDS_BIAS = DATA / "build" / "needs_bias.parquet"
 ALL_SOURCE_WHERE = f"source_id IN (SELECT source_id FROM read_parquet('{NEEDS_BIAS}'))"
+# The same for stars that need a bias value and are not in data/all_source_astrometry yet: the
+# rows gaia_source_uncertain added after the first fetch (ticket #15).
+NEEDS_BIAS_UNCERTAIN = DATA / "build" / "needs_bias_uncertain.parquet"
+ALL_SOURCE_UNCERTAIN_WHERE = f"source_id IN (SELECT source_id FROM read_parquet('{NEEDS_BIAS_UNCERTAIN}'))"
+ALL_SOURCE_COLUMNS = "source_id, tentative_parallax_bias, parallax, parallax_error"
 
 TABLES = {
     "gaia_source": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_WHERE),
-    "all_source_astrometry": dict(path="All-source/AllSourceAstrometry",
-                                  columns="source_id, tentative_parallax_bias, parallax, parallax_error",
+    "gaia_source_uncertain": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_UNCERTAIN_WHERE),
+    "all_source_astrometry": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
                                   where=ALL_SOURCE_WHERE),
+    "all_source_astrometry_uncertain": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
+                                            where=ALL_SOURCE_UNCERTAIN_WHERE),
     "nss_acceleration_astro": dict(path="Non-single_stars/NssAccelerationAstro", columns=NSS_COLUMNS,
                                    where="parallax IS NOT NULL"),
     "nss_two_body_orbit": dict(path="Non-single_stars/NssTwoBodyOrbit", columns=NSS_COLUMNS,
