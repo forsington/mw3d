@@ -11,7 +11,7 @@
                                the measured placements, and the stars under 10 percent without one
                                appear just past it.
 
-Run from pipeline/:  uv run ../prototype/look/export.py
+Run from pipeline/:  uv run ../viewer/export.py
 Writes stars.bin and meta.json (colour table, named stars for markers) to data/look, or to the
 folder in MW3D_LOOK (e.g. MW3D_LOOK=../data/look-next). One row per row of data/stars/stars.parquet,
 in file order; the naked-eye stars are in that file since ticket #15. The Sun is not in the file:
@@ -25,7 +25,7 @@ import sys
 import duckdb
 import numpy as np
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 import recipe  # noqa: E402
 

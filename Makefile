@@ -1,27 +1,19 @@
-build:
-	go build -o bin/mw3d
-run:
-	go run ./...
+# The atlas prototype. Needs the stars on disk (pipeline/README.md), then:
+#   make atlas   build the viewer's files if missing, start the card server (5178) and the viewer (5177)
+#   make files   rebuild the viewer's files from data/stars/ (stars.bin, cards, names, structures)
 
-.PHONY: lint
-lint:
-	golangci-lint run --timeout 3m --fix ./...
+.PHONY: atlas
+atlas:
+	test -f data/look/stars.bin || $(MAKE) files
+	cd pipeline && uv run ../viewer/cards.py & cd viewer && pnpm install && pnpm dev; kill %1 2>/dev/null || true
 
-.PHONY: test
-test:
-	 go test ./... -coverprofile=coverage.out
+.PHONY: files
+files:
+	cd pipeline && uv run ../viewer/export.py
+	cd pipeline && uv run ../viewer/cards.py --build
+	cd pipeline && uv run ../viewer/structures.py
 
-.PHONY: ready
-ready: lint test build
-
-# PROTOTYPE (ticket #9, throwaway branch only): three looks for the stars. Needs data/look from export.py.
-.PHONY: look
-look:
-	cd pipeline && uv run ../prototype/look/export.py
-	cd prototype/look && pnpm install && pnpm dev
-
-# PROTOTYPE (ticket #10, throwaway branch only): the star card and search on top of the look. Card server on 5178.
-.PHONY: card
-card:
-	test -f data/look/stars.bin || (cd pipeline && uv run ../prototype/look/export.py)
-	cd pipeline && uv run ../prototype/look/cards.py & cd prototype/look && pnpm install && pnpm dev; kill %1 2>/dev/null || true
+.PHONY: check
+check:
+	cd viewer && pnpm install && pnpm check
+	cd pipeline && uv run test_recipe.py

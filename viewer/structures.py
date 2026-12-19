@@ -8,7 +8,7 @@ data/structures_work/build_markers.py) and adds what the viewer needs:
   - BANYAN covariances turned into ellipsoid axes (one sigma)
   - the Local Bubble resampled to a 10 degree longitude-latitude grid
 
-Run from pipeline/:  uv run ../prototype/look/structures.py
+Run from pipeline/:  uv run ../viewer/structures.py
 Rerun after export.py: constellation stars are stored by row of stars.bin.
 """
 import json
@@ -18,7 +18,7 @@ import re
 import duckdb
 import numpy as np
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 D = ROOT / "data" / "structures"
 OUT = ROOT / "data" / "structures" / "look_structures.json"  # served as /structures.json by vite.config.ts; outside data/look so a re-export keeps it
 

@@ -749,13 +749,12 @@ async function main() {
   addEventListener("keydown", (e) => {
     const tgt = e.target as HTMLElement;
     if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
-    if (e.key === "ArrowLeft") { structs!.switchZones(-1); return; }
-    if (e.key === "ArrowRight") { structs!.switchZones(1); return; }
+    // ticket #11: the variants are chosen, so the arrow keys and L no longer switch them
+    if (e.key === "i") { toggleInfo(); return; }
     if (e.key === "k") { structs!.toggleAll(); return; }
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
-    if (e.key === "Escape") { if (!structs!.escape()) closeCard(); return; }
-    if (e.key === "l") { switchClose(1); return; }
+    if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (!structs!.escape()) closeCard(); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
     if (e.key === "3") go("out");
@@ -843,6 +842,13 @@ async function main() {
   document.getElementById("prev")!.onclick = () => structs!.switchZones(-1);
   document.getElementById("next")!.onclick = () => structs!.switchZones(1);
 
+  // ticket #11: the info panel, the one place for explanations; minimal text everywhere else
+  const infoEl = document.getElementById("info")!;
+  const infoOpen = () => !infoEl.classList.contains("hidden");
+  function toggleInfo() { infoEl.classList.toggle("hidden"); document.getElementById("infobtn")!.classList.toggle("on", infoOpen()); updateCertaintyCount(); }
+  document.getElementById("infobtn")!.onclick = toggleInfo;
+  (infoEl.querySelector(".x") as HTMLButtonElement).onclick = toggleInfo;
+
   function certaintyLabel() {
     if (look.slider === "steps") return "";
     if (sliderPos >= 100) return "Every star with a positive parallax";
@@ -860,6 +866,8 @@ async function main() {
     const lab = document.querySelector("#certainty .lab");
     if (lab) lab.textContent = certaintyLabel();
     if (el) el.textContent = `${(drawnCount() / 1e6).toFixed(2)} million stars`;
+    const infoDrawn = document.getElementById("info-drawn");
+    if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
     structs?.refreshInfo();
   }
   function buildCertainty() {

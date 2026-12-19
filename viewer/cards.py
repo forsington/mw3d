@@ -1,7 +1,7 @@
 """PROTOTYPE (ticket #10, throwaway). Card and search server for the look prototype.
 
-Run from pipeline/:  uv run ../prototype/look/cards.py      (port 5178; Vite proxies /api to it)
-                     uv run ../prototype/look/cards.py --build   (build the files, then exit)
+Run from pipeline/:  uv run ../viewer/cards.py      (port 5178; Vite proxies /api to it)
+                     uv run ../viewer/cards.py --build   (build the files, then exit)
 MW3D_LOOK sets the folder (default data/look), MW3D_CARDS_PORT the port.
 
   /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import duckdb
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 LOOK = pathlib.Path(os.environ.get("MW3D_LOOK") or ROOT / "data" / "look").resolve()
 SRC = LOOK / "sources"
 STARS = ROOT / "data" / "stars" / "stars.parquet"

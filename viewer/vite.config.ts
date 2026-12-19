@@ -3,9 +3,9 @@ import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 // ticket #19: structures.json is built by structures.py into data/structures/, outside data/look so a re-export keeps it
-const structures = fileURLToPath(new URL("../../data/structures/look_structures.json", import.meta.url));
+const structures = fileURLToPath(new URL("../data/structures/look_structures.json", import.meta.url));
 export default defineConfig({
-  publicDir: fileURLToPath(new URL("../../data/look", import.meta.url)),
+  publicDir: fileURLToPath(new URL("../data/look", import.meta.url)),
   plugins: [{ name: "structures", configureServer(s) {
     s.middlewares.use("/structures.json", (_req, res) => { res.setHeader("content-type", "application/json"); res.end(readFileSync(structures)); });
   } }],
