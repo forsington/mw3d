@@ -668,7 +668,18 @@ async function main() {
   canvas.addEventListener("pointermove", (e) => {
     if (!dragging) return;
     const k = cam.fov / canvas.clientHeight;
-    cam.yaw += (e.clientX - lx) * k; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch + (e.clientY - ly) * k));
+    const T = selected && Number.isFinite(selected.pos[0]) ? selected.pos : null;
+    const v = T ? sub3(cam.pos, T) : null;
+    if (T && v && len3(v) > 1e-9) {
+      // a star is selected: dragging pivots the view round it, keeping the distance
+      const r = len3(v);
+      const az = Math.atan2(v[1], v[0]) - (e.clientX - lx) * k * 2;
+      const el = Math.max(-1.55, Math.min(1.55, Math.asin(Math.max(-1, Math.min(1, v[2] / r))) + (e.clientY - ly) * k * 2));
+      cam.pos = add3(T, [r * Math.cos(el) * Math.cos(az), r * Math.cos(el) * Math.sin(az), r * Math.sin(el)]);
+      lookAt(T);
+    } else {
+      cam.yaw += (e.clientX - lx) * k; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch + (e.clientY - ly) * k));
+    }
     lx = e.clientX; ly = e.clientY;
   });
   canvas.addEventListener("wheel", (e) => {
@@ -699,6 +710,7 @@ async function main() {
   function certaintyLabel() {
     if (look.slider === "steps") return "";
     if (sliderPos >= 100) return "Every star with a positive parallax";
+    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only"; // owner's call 2026-12-19
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }
@@ -1263,7 +1275,7 @@ async function main() {
     const L = lumOf(r.abs_mag_v);
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     const w = widened && selected && widened.row === selected.row
-      ? `<div class="t3"${tip("The certainty slider was widened to show this star.")}>Hidden at ${pctStr(relFromSlider(widened.from))}: sure only within ${pctStr(f.rel)}</div>` : "";
+      ? `<div class="t3"${tip("The certainty slider was widened to show this star.")}>Hidden at ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))}: sure only within ${pctStr(f.rel)}</div>` : "";
     return `<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
       <div class="t2"${tip(h["Distance range the atlas vouches for"] ?? "")}>${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
@@ -1272,7 +1284,7 @@ async function main() {
       <div class="t2"${tip(h["Temperature"] ?? "")}>${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(r.hip_sptype)}` : ""}</div>
       <div class="t2"${tip("Light in the V band compared with the Sun's, from the brightness at 10 pc.")}>${lumStr(L)}</div>
       <div class="t2 dimmer">${esc(r.catalogue)}</div>${w}
-      <button class="more">More</button>`;
+      <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
   // small pictures, all SVG, 160 wide unless said
@@ -1396,7 +1408,7 @@ async function main() {
       <div class="t2">The atlas's origin: every distance is measured from here.</div>
       <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
       <div class="t2">5,772 K, absolute V 4.83</div>
-      <div class="t2 dimmer">Not a catalogued star; drawn so it can be found.</div>`;
+      <div class="t2 dimmer">Not a catalogued star; drawn so it can be found.</div><div class="tagbtns"><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
   // one tooltip for everything that carries data-tip, SVG parts included
@@ -1427,7 +1439,7 @@ async function main() {
     document.body.classList.toggle("widened", !!widened);
     if (!widened) { noteEl.classList.add("hidden"); return; }
     noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<span>Widened from ${pctStr(relFromSlider(widened.from))} to ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
+    noteEl.innerHTML = `<span>Widened from ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))} to ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
       <button class="back">Put back</button><button class="ok" title="Keep it">×</button>`;
     noteEl.querySelector<HTMLButtonElement>(".back")!.onclick = () => { const f = widened!.from; widened = null; showWidened(); animateSlider(f); renderCard(); };
     noteEl.querySelector<HTMLButtonElement>(".ok")!.onclick = () => { widened = null; showWidened(); renderCard(); };
@@ -1440,7 +1452,7 @@ async function main() {
     if (!selected) return;
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
-    if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); return; }
+    if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); return; }
     if (cardLook.key === "D") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
       else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
@@ -1450,13 +1462,25 @@ async function main() {
       else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
     } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
     cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
+    tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected);
     document.body.classList.toggle("sheet-open", cardEl.classList.contains("sheet"));
   }
   function selectSun(jump: boolean) {
     selected = { row: SUN_ROW, pos: [0, 0, 0], rec: SUN_REC }; more = false; renderCard();
-    if (jump) jumpTo([0, 0, 0]);
+    if (jump || flyWhenReady) flyToSelected(); else faceSelected();
   }
-  function closeCard() { selected = null; more = false; renderCard(); }
+  function flyToSelected() {
+    flyWhenReady = false;
+    if (!selected || !Number.isFinite(selected.pos[0])) return;
+    const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(selected.pos); cardLook = c;
+  }
+  function faceSelected() {
+    // selecting turns the view to the star, which becomes the pivot for dragging
+    if (!selected || len3(sub3(selected.pos, cam.pos)) < 1e-9) return;
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(selected.pos, cam.pos)))));
+    flight = { t0: performance.now(), dur: 600, target: selected.pos, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false };
+  }
+  function closeCard() { selected = null; more = false; flyWhenReady = false; renderCard(); }
 
   async function openRow(row: number, then?: "jump") {
     selected = { row, pos: [NaN, NaN, NaN], rec: null }; more = false;
@@ -1467,7 +1491,8 @@ async function main() {
     selected.rec = res.ok ? rec : { catalogue: "?", error: rec.error };
     if (res.ok) selected.pos = [rec.x, rec.y, rec.z];
     renderCard();
-    if (then === "jump" && res.ok) jumpTo(selected.pos);
+    if ((then === "jump" || flyWhenReady) && res.ok) flyToSelected();
+    else if (res.ok) faceSelected();
   }
 
   function widenTarget(row: number): number | null {
@@ -1563,10 +1588,13 @@ async function main() {
     pickRead.mapAsync(GPUMapMode.READ).then(() => {
       const r = new Uint32Array(pickRead.getMappedRange().slice(0));
       pickRead.unmap(); pickBusy = false;
-      if (r[0] === 0 || r[1] === 0xffffffff) { closeCard(); return; }
+      if (r[0] === 0 || r[1] === 0xffffffff) return;
+      if (selected?.row === r[1]) { if (flyWhenReady) flyToSelected(); return; }
       if (r[1] === SUN_ROW) selectSun(false); else openRow(r[1]);
     });
   }
+  let flyWhenReady = false;
+  canvas.addEventListener("dblclick", () => { flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); });
   let downAt: null | { x: number; y: number; t: number } = null;
   canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; flight = null; });
   canvas.addEventListener("pointerup", (e) => {
