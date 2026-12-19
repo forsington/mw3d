@@ -724,12 +724,20 @@ async function main() {
       to = mul3(ahead, -0.01);   // the Sun dead centre
     } else if (view === "flight") {
       to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
+    } else if (view === "top") {
+      // issue #27: 50,000 ly above the Sun toward galactic north (+z), looking down at it, the galactic centre (+x)
+      // up on screen. A hair toward the anticentre: straight down has no heading, and the camera needs one
+      to = [-150, 0, 15330]; lookTo = [0, 0, 0];
+    } else if (view === "side") {
+      // issue #27: 50,000 ly from the Sun on the anticentre side, in the plane, looking past the Sun at the galactic
+      // centre, north up: the disc reads as a thin band
+      to = [-15330, 0, 0]; lookTo = [0, 0, 0];
     } else {
       // owner 2026-12-19: about 50,000 ly from the Sun (was 98,000), same viewing angle
       to = [1500, -13215, 7624]; lookTo = [1500, 0, 0];
     }
     flight = null; cam.fov = 60 * Math.PI / 180; // ticket #10: a view resets the telescope zoom of "turn to it"
-    anim = { t0: performance.now(), dur: view === "out" || cam.pos[1] < -10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
+    anim = { t0: performance.now(), dur: view === "out" || view === "top" || view === "side" || len3(cam.pos) > 10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
   }
   function stepAnim(now: number) {
     if (!anim) return;
@@ -759,6 +767,8 @@ async function main() {
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
     if (e.key === "3") go("out");
+    if (e.key === "4") go("top");
+    if (e.key === "5") go("side");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
     if (e.key === "c" && look.key === "D") { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); }
