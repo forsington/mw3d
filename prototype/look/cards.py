@@ -1,6 +1,8 @@
 """PROTOTYPE (ticket #10, throwaway). Card and search server for the look prototype.
 
 Run from pipeline/:  uv run ../prototype/look/cards.py      (port 5178; Vite proxies /api to it)
+                     uv run ../prototype/look/cards.py --build   (build the files, then exit)
+MW3D_LOOK sets the folder (default data/look), MW3D_CARDS_PORT the port.
 
   /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
   /api/search?q=...   up to 10 suggestions: names, Bayer and Flamsteed, HIP, HD, Gaia DR4 ids
@@ -8,11 +10,13 @@ Run from pipeline/:  uv run ../prototype/look/cards.py      (port 5178; Vite pro
 First run builds data/look/cards/ (the stars with a row column, small row groups, so one row
 reads fast) and data/look/names.json from the lists in data/look/sources (fetched if missing):
 the IAU Catalog of Star Names (exopla.net page) and Hipparcos Tables 2, 4 and 6 (VizieR, CfA mirror).
-Row order must match export.py: stars.parquet in file order, then the naked-eye stars kept aside.
+Row order must match export.py: stars.parquet in file order, nothing else (the naked-eye stars are
+in that file since ticket #15).
 """
 import gzip
 import html.parser
 import json
+import os
 import pathlib
 import re
 import sys
@@ -25,13 +29,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import duckdb
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LOOK = ROOT / "data" / "look"
+LOOK = pathlib.Path(os.environ.get("MW3D_LOOK") or ROOT / "data" / "look").resolve()
 SRC = LOOK / "sources"
 STARS = ROOT / "data" / "stars" / "stars.parquet"
-EXTRA = ROOT / "data" / "stars" / "naked_eye_unmeasured.parquet"
-CARDS = LOOK / "cards"  # a folder of two parquet files
+EXTRA = ROOT / "data" / "stars" / "naked_eye_unmeasured.parquet"  # only for why a naked-eye star is not drawn
+CARDS = LOOK / "cards"  # a folder of parquet files
 NAMES = LOOK / "names.json"
-PORT = 5178
+PORT = int(os.environ.get("MW3D_CARDS_PORT") or 5178)
 
 URLS = {
     "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
@@ -194,25 +198,23 @@ def build_names():
 
 
 # ---------- the stars, one row fast ----------
-EXTRA_WHERE = "x is not null and parallax_used > 0"
+CARD_PART = 4_000_000  # rows a file: written in parts, no global sort
 
 
 def build_cards(con):
     n_stars = con.sql(f"select count(*) from '{STARS}'").fetchall()[0][0]
-    print("building", CARDS.name, "(once, a few minutes)")
+    print("building", CARDS, "(once, a few minutes)")
     tmp = CARDS.with_suffix(".tmp")
     tmp.mkdir(exist_ok=True)
-    # two files, no global sort: the stars keep their file order, the naked-eye extras follow
-    con.execute(f"""
-        copy (select file_row_number as row, * exclude (file_row_number)
-              from read_parquet('{STARS}', file_row_number = true))
-        to '{tmp / "0.parquet"}' (format parquet, row_group_size 8192, compression zstd)
-    """)
-    con.execute(f"""
-        copy (select {n_stars} + row_number() over (order by file_row_number) - 1 as row, * exclude (file_row_number)
-              from read_parquet('{EXTRA}', file_row_number = true) where {EXTRA_WHERE} order by row)
-        to '{tmp / "1.parquet"}' (format parquet, row_group_size 8192)
-    """)
+    # row = file row of stars.parquet = row of stars.bin; each part keeps file order
+    for i, lo in enumerate(range(0, n_stars, CARD_PART)):
+        con.execute(f"""
+            copy (select file_row_number as row, * exclude (file_row_number)
+                  from read_parquet('{STARS}', file_row_number = true)
+                  where file_row_number >= {lo} and file_row_number < {lo + CARD_PART})
+            to '{tmp / f"{i}.parquet"}' (format parquet, row_group_size 8192, compression zstd)
+        """)
+        print(f"  part {i}: rows {lo:,} to {min(lo + CARD_PART, n_stars) - 1:,}")
     tmp.rename(CARDS)
 
 
@@ -232,7 +234,7 @@ def main():
     hip_why = {}
     for hip, x, plx in con.sql(f"select hip, x, parallax_used from '{EXTRA}'").fetchall():
         if hip not in hip_row:
-            hip_why[hip] = "no positive parallax" if not plx or plx <= 0 else "would land too far from the galaxy's centre" if x is None else "kept aside"
+            hip_why[hip] = "no positive parallax" if not plx or plx <= 0 else "would land too far from the galaxy's centre" if x is None else "not matched to a star in the atlas"
     hd_hip = {int(a): int(b) for a, b in read_ident("ident2.doc.gz") if a.isdigit() and b.isdigit()}
     vmag = dict(con.sql("select row, v_mag from cards where hip is not null").fetchall())
     # names by Hipparcos number, for the card
@@ -277,7 +279,7 @@ def main():
         if row is None:
             out["why"] = ("not drawn: " + hip_why[hip]) if hip in hip_why else (
                 "not in the atlas: no Hipparcos number, and this prototype links names through it" if not hip else
-                "not in the atlas: no measured distance under the present cut")
+                "not in the atlas: no record brighter than G 14 with a positive parallax")
         out["mag"] = vmag.get(row) if row is not None else None
         return out
 
@@ -392,5 +394,13 @@ def main():
 if __name__ == "__main__":
     if "--names" in sys.argv:
         build_names()
+    elif "--build" in sys.argv:
+        LOOK.mkdir(parents=True, exist_ok=True)
+        if not NAMES.exists():
+            build_names()
+        c = duckdb.connect()
+        c.execute("SET memory_limit='6GB'")
+        if not CARDS.exists():
+            build_cards(c)
     else:
         main()
