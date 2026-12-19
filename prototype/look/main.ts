@@ -1837,8 +1837,9 @@ async function main() {
       const r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}`)).json();
       if (seq !== sSeq) return;
       // structures are searchable too, listed first
-      const st = (structs?.search(q) ?? []).slice(0, 3).map((x) => ({ structure: x.id, label: x.label, long: x.kind }));
-      hits = [...st, ...(Array.isArray(r) ? r : [])]; hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
+      // structures whose name starts with the query come first, then stars, then looser structure matches
+      const st = structs?.search(q) ?? [], as = (x: typeof st[number]) => ({ structure: x.id, label: x.label, long: x.kind });
+      hits = [...st.filter((x) => x.strong).map(as), ...(Array.isArray(r) ? r : []), ...st.filter((x) => !x.strong).map(as)].slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
     }, 80);
   });
   sInput.addEventListener("keydown", (e) => {

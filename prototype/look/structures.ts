@@ -701,8 +701,9 @@ export function createStructures(ctx: Ctx) {
         return 9;
       };
       return items.map((it) => ({ it, s: score(it) })).filter((x) => x.s < 9)
-        .sort((p, q) => p.s - q.s || Number(q.it.famous) - Number(p.it.famous) || p.it.name.length - q.it.name.length)
-        .slice(0, 5).map(({ it }) => ({ id: it.id, label: it.name, kind: KIND_ONE[it.kind] }));
+        // same match quality: famous first, then in natural order (Ter 2 before Ter 10)
+        .sort((p, q) => p.s - q.s || Number(q.it.famous) - Number(p.it.famous) || p.it.name.localeCompare(q.it.name, "en", { numeric: true }))
+        .slice(0, 8).map(({ it, s }) => ({ id: it.id, label: it.name, kind: KIND_ONE[it.kind], strong: s <= 1 }));
     },
     choose(id: number) {
       const it = items.find((x) => x.id === id); if (!it) return;
