@@ -9,6 +9,11 @@ export default defineConfig({
   plugins: [{ name: "structures", configureServer(s) {
     s.middlewares.use("/structures.json", (_req, res) => { res.setHeader("content-type", "application/json"); res.end(readFileSync(structures)); });
   } }],
+  // two pages: the atlas and the credits (ticket #31). rolldownOptions is Vite 8's name for rollupOptions.
+  build: { rolldownOptions: { input: {
+    main: fileURLToPath(new URL("./index.html", import.meta.url)),
+    credits: fileURLToPath(new URL("./credits.html", import.meta.url)),
+  } } },
   // polling: file events were being missed with several dev servers running, so stale code was served
   server: { proxy: { "/api": "http://127.0.0.1:5178" }, watch: { usePolling: true, interval: 300 } },
 });
