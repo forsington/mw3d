@@ -191,6 +191,8 @@
   #info a { color: #9fc1ff; text-decoration: none; } #info a:hover { text-decoration: underline; }
   #info .x { position: absolute; right: 8px; top: 6px; border: none; background: none; font-size: 18px; padding: 0 6px; }
   #switcher { display: none !important; }
+  /* narrow windows: the view buttons show their numbers only, so they clear the search box */
+  @media (max-width: 1480px) { #views .vname { display: none; } #views button[data-view] { min-width: 30px; } }
 </style>
 </head>
 <body>
@@ -208,11 +210,11 @@
 </div>
 <div id="where" class="ui"></div>
 <div id="views" class="ui">
-  <button data-view="sun">1 Sky from the Sun</button>
-  <button data-view="flight">2 In flight</button>
-  <button data-view="out">3 Pull out</button>
-  <button data-view="top">4 Top down</button>
-  <button data-view="side">5 Side on</button>
+  <button data-view="sun" title="Sky from the Sun (1)">1<span class="vname"> Sky from the Sun</span></button>
+  <button data-view="flight" title="In flight (2)">2<span class="vname"> In flight</span></button>
+  <button data-view="out" title="Pull out (3)">3<span class="vname"> Pull out</span></button>
+  <button data-view="top" title="Top down (4)">4<span class="vname"> Top down</span></button>
+  <button data-view="side" title="Side on (5)">5<span class="vname"> Side on</span></button>
   <button id="infobtn" title="About this atlas (I)">i</button>
 </div>
 <div id="certainty" class="ui"></div>
