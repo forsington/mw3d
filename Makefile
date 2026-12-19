@@ -13,3 +13,9 @@ test:
 
 .PHONY: ready
 ready: lint test build
+
+# PROTOTYPE (ticket #9, throwaway branch only): three looks for the stars. Needs data/look from export.py.
+.PHONY: look
+look:
+	cd pipeline && uv run ../prototype/look/export.py
+	cd prototype/look && pnpm install && pnpm dev

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<!-- PROTOTYPE (ticket #9, throwaway): three looks for the stars and the sky, switch with ?variant= -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>mw3d look prototype</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #d8dce4;
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  svg#overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+  .ui { position: fixed; z-index: 2; }
+  .hidden { display: none !important; }
+  button { font: inherit; color: inherit; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+  button:hover { background: rgba(255,255,255,0.12); }
+  button.on { background: rgba(255,255,255,0.22); border-color: rgba(255,255,255,0.4); }
+  label { cursor: pointer; user-select: none; }
+  input[type=range] { accent-color: #c9d2e3; }
+
+  #loading { position: fixed; inset: 0; display: grid; place-items: center; z-index: 5; pointer-events: none;
+    font-size: 15px; color: #9aa3b3; }
+  #perf { right: 14px; bottom: 12px; font-variant-numeric: tabular-nums; color: #7c8594; font-size: 12px; text-align: right; }
+  #where { left: 14px; top: 12px; font-variant-numeric: tabular-nums; color: #aab2c0; }
+  #views { display: flex; gap: 6px; }
+  #markers { display: flex; flex-direction: column; gap: 3px; }
+  #dials { right: 14px; top: 50px; width: 240px; background: rgba(10,12,18,0.85); border: 1px solid rgba(255,255,255,0.1);
+    border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  #dials .row { display: grid; grid-template-columns: 92px 1fr 38px; align-items: center; gap: 6px; font-size: 12px; }
+  #dials .val { text-align: right; font-variant-numeric: tabular-nums; color: #8b94a3; }
+  #certainty { display: flex; gap: 8px; align-items: center; }
+  #certainty .count { color: #8b94a3; font-variant-numeric: tabular-nums; font-size: 12px; }
+  #legend { color: #8b94a3; font-size: 12px; }
+  #legend .bar { width: 180px; height: 8px; border-radius: 4px; margin: 4px 0 2px; }
+
+  /* switcher: deliberately not part of the design */
+  #switcher { left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 4px;
+    background: #fff; color: #111; border-radius: 999px; padding: 4px 6px; box-shadow: 0 2px 14px rgba(0,0,0,0.6); font-weight: 600; }
+  #switcher button { background: none; border: none; color: #111; font-size: 16px; padding: 2px 10px; }
+  #switcher button:hover { background: #eee; border-radius: 999px; }
+
+  /* Variant A, Photograph: almost no chrome */
+  body.A #views { position: fixed; right: 14px; top: 12px; }
+  body.A #certainty { position: fixed; left: 14px; bottom: 14px; }
+  body.A #certainty input { width: 180px; }
+  body.A #markers { position: fixed; left: 14px; top: 40px; opacity: 0.7; }
+
+  /* Variant B, Vivid: Gaia Sky-like, vertical slider on the right edge */
+  body.B #views { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); }
+  body.B #certainty { position: fixed; right: 18px; top: 50%; transform: translateY(-50%); flex-direction: column; }
+  body.B #certainty input { writing-mode: vertical-lr; direction: rtl; height: 260px; }
+  body.B #exposure { position: fixed; left: 50%; top: 50px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
+  body.B #exposure input { width: 260px; }
+  body.B #markers { position: fixed; left: 14px; bottom: 14px; }
+
+  /* Variant C, Chart: schematic, legends, stepped certainty */
+  body.C { background: #0b1020; }
+  body.C #views { position: fixed; left: 14px; top: 40px; flex-direction: column; align-items: flex-start; }
+  body.C #certainty { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); }
+  body.C #markers { position: fixed; left: 14px; bottom: 14px; }
+  body.C #legend { position: fixed; right: 14px; bottom: 44px; text-align: right; }
+</style>
+</head>
+<body>
+<canvas id="gpu"></canvas>
+<svg id="overlay"></svg>
+<div id="loading">Loading stars…</div>
+<div id="where" class="ui"></div>
+<div id="views" class="ui">
+  <button data-view="sun">1 Sky from the Sun</button>
+  <button data-view="flight">2 In flight</button>
+  <button data-view="out">3 Pull out</button>
+</div>
+<div id="certainty" class="ui"></div>
+<div id="markers" class="ui"></div>
+<div id="exposure" class="ui hidden"></div>
+<div id="legend" class="ui hidden"></div>
+<div id="dials" class="ui hidden"></div>
+<div id="perf" class="ui"></div>
+<div id="switcher" class="ui">
+  <button id="prev" title="Previous look (←)">‹</button>
+  <span id="vlabel"></span>
+  <button id="next" title="Next look (→)">›</button>
+</div>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>
