@@ -95,6 +95,7 @@ export function createStructures(ctx: Ctx) {
   let data: Data | null = null;
   const items: Item[] = [];
   let hovered: Item | null = null, picked: Item | null = null;
+  let lastShown = new Set<number>();
   let mouse: [number, number] = [-1e4, -1e4];
   addEventListener("pointermove", (e) => { mouse = [e.clientX, e.clientY]; });
 
@@ -510,6 +511,8 @@ export function createStructures(ctx: Ctx) {
     // ----- constellations -----
     if (on.const) {
       const a = clamp01((700 - sunD) / 600);
+      // the figures only hold from the Sun: anywhere else they come apart, so they turn dotted and fainter
+      const away = sunD > 0.3, dots = away ? ` stroke-dasharray="1.2 4" stroke-linecap="round"` : "";
       if (a > 0) {
         const S = data.constellation_stars, mq = ctx.maxQ(), n = ctx.loaded();
         const scr = new Map<number, [number, number] | null>();
@@ -519,7 +522,7 @@ export function createStructures(ctx: Ctx) {
         for (const it of items) if (it.kind === "const") {
           const F = focus(it);
           const base = zones === "A" ? 0.4 : zones === "B" ? 0.22 : 0.2;
-          const op = (F ? 0.75 : base) * a;
+          const op = (F ? 0.75 : base) * a * (away ? 0.75 : 1);
           let d = "", dash = "", rings = "";
           for (const l of it.lines!) for (let i = 0; i + 1 < l.length; i++) {
             const ha = l[i], hb = l[i + 1];
@@ -547,7 +550,7 @@ export function createStructures(ctx: Ctx) {
             }
             // C: a segment with a hidden end is left out
           }
-          if (d) mid += `<path d="${d}" stroke="rgba(${COL.const},${op})" stroke-width="${F ? 1.2 : 0.9}" fill="none"/>`;
+          if (d) mid += `<path d="${d}" stroke="rgba(${COL.const},${op})" stroke-width="${F ? 1.4 : away ? 1.1 : 0.9}" fill="none"${dots}/>`;
           if (dash) mid += `<path d="${dash}" stroke="rgba(${COL.const},${op})" stroke-width="1" stroke-dasharray="3 3" fill="none"/>`;
           if (rings) mid += `<g stroke="rgba(${COL.const},${Math.min(1, op * 1.4)})" fill="none" stroke-width="1">${rings}</g>`;
           const s = project(it.c);
@@ -564,7 +567,7 @@ export function createStructures(ctx: Ctx) {
     let best: Item | null = null, bestScore = Infinity;
     for (const h of hits) {
       const dd = Math.hypot(h.x - mx, h.y - my);
-      if (dd > h.r) continue;
+      if (dd > Math.max(h.r, 16)) continue;
       const score = Math.min(dd, 10) + h.r * 0.2 + (h.it.kind === "const" ? 30 : 0);
       if (score < bestScore) { bestScore = score; best = h.it; }
     }
@@ -581,8 +584,11 @@ export function createStructures(ctx: Ctx) {
     // ----- labels: greedy, highest priority first, no overlaps -----
     const cap = zones === "A" ? 70 : zones === "B" ? 30 : 40;
     const placed: [number, number, number, number][] = [];
-    labels.sort((p, q) => (focus(q.it) ? 1000 : q.prio) - (focus(p.it) ? 1000 : p.prio));
+    // a label shown last frame outranks the rest, so panning does not make labels blink in and out
+    const rank = (l: typeof labels[number]) => (focus(l.it) ? 1000 : l.prio) + (lastShown.has(l.it.id) ? 100 : 0);
+    labels.sort((p, q) => rank(q) - rank(p) || p.it.id - q.it.id);
     let nLab = 0, txt = "";
+    let labelHit: Item | null = null;
     const shown = new Set<number>();
     for (const L of labels) {
       if (shown.has(L.it.id)) continue;
@@ -599,9 +605,11 @@ export function createStructures(ctx: Ctx) {
       const op = (F ? 1 : base) * L.alpha;
       const col = L.it.kind === "const" ? "200,208,225" : COL[L.it.kind];
       txt += `<text x="${L.x.toFixed(1)}" y="${L.y.toFixed(1)}" fill="rgba(${col},${op})" font-size="${L.size}" text-anchor="${L.anchor}"${L.italic ? ` font-style="italic"` : ""}${L.caps ? ` letter-spacing="0.12em"` : ""}>${esc(s)}</text>`;
-      if (best === null && mx >= x0 && mx <= x0 + w && my >= y0 && my <= y0 + h) best = L.it;
+      if (mx >= x0 - 4 && mx <= x0 + w + 4 && my >= y0 - 4 && my <= y0 + h + 4) labelHit = L.it;
     }
 
+    lastShown = shown;
+    if (labelHit) best = labelHit;   // the name under the pointer is what you meant
     (window as any).mwLabels = // for headless checks
       labels.map((l) => [l.it.name, Math.round(l.x), Math.round(l.y), l.prio, shown.has(l.it.id)]);
     if (best !== hovered) {

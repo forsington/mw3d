@@ -678,8 +678,10 @@ async function main() {
     const lookFrom = add3(cam.pos, mul3(forward(), Math.max(len3(sub3(cam.pos, [0, 0, 0])), 50)));
     let to: V3, lookTo: V3;
     if (view === "sun") {
-      to = [0, 0, 0];
+      // a little behind the Sun (about 2,000 AU), so the Sun sits low in view and can be clicked and circled
       lookTo = meta.named.Betelgeuse ? mul3(norm3(add3(meta.named.Betelgeuse.pos, meta.named.Rigel?.pos ?? [0, 0, 0])), 100) : [-100, -60, -20];
+      const ahead = norm3(lookTo), side = norm3(cross3(ahead, [0, 0, 1])), up = cross3(side, ahead);
+      to = add3(mul3(ahead, -0.01), mul3(up, 0.0022));
     } else if (view === "flight") {
       to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
     } else {
@@ -736,11 +738,13 @@ async function main() {
     const v = T ? sub3(cam.pos, T) : null;
     if (T && v && len3(v) > 1e-9) {
       // a star is selected: dragging pivots the view round it, keeping the distance
+      // the view turns with the orbit by the same angles, so it never snaps to the star (that was the flash)
       const r = len3(v);
-      const az = Math.atan2(v[1], v[0]) - (e.clientX - lx) * k * 2;
-      const el = Math.max(-1.55, Math.min(1.55, Math.asin(Math.max(-1, Math.min(1, v[2] / r))) + (e.clientY - ly) * k * 2));
+      const az0 = Math.atan2(v[1], v[0]), el0 = Math.asin(Math.max(-1, Math.min(1, v[2] / r)));
+      const az = az0 - (e.clientX - lx) * k * 2;
+      const el = Math.max(-1.55, Math.min(1.55, el0 + (e.clientY - ly) * k * 2));
       cam.pos = add3(T, [r * Math.cos(el) * Math.cos(az), r * Math.cos(el) * Math.sin(az), r * Math.sin(el)]);
-      lookAt(T);
+      cam.yaw += az - az0; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch - (el - el0)));
     } else {
       cam.yaw += (e.clientX - lx) * k; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch + (e.clientY - ly) * k));
     }
@@ -750,10 +754,13 @@ async function main() {
     e.preventDefault();
     if (e.altKey) cam.fov = Math.max(2 * Math.PI / 180, Math.min(110 * Math.PI / 180, cam.fov * Math.exp(e.deltaY * 0.001)));
     else {
-      const k = Math.exp(-e.deltaY * 0.002);
-      if (speedScaled) cam.speed = Math.max(0.001, Math.min(1000, cam.speed * k));
-      else absSpeed = Math.max(SPEED_MIN, Math.min(SPEED_MAX, absSpeed * k));
-      syncSpeed();
+      // the wheel moves like W and S: toward the selected star when there is one, else straight ahead
+      anim = null; flight = null;
+      const step = Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
+      const T = selected && Number.isFinite(selected.pos[0]) ? selected.pos : null;
+      if (T && len3(sub3(cam.pos, T)) < 2) {
+        cam.pos = add3(T, mul3(sub3(cam.pos, T), Math.exp(-step * 0.5)));
+      } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
   }, { passive: false });
   document.querySelectorAll<HTMLButtonElement>("#views button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
@@ -879,6 +886,13 @@ async function main() {
     if (expAuto && expAuto.classList.contains("hidden") !== hide) expAuto.classList.toggle("hidden", hide);
   }
   // ---------- speed: a slider, and a toggle for the distance-based behaviour ----------
+  function moveSpeed() {
+    // parsecs a second: a multiplier on the distance-based speed, or a fixed speed
+    if (!speedScaled) return absSpeed;
+    let near = Math.max(2, len3(cam.pos));
+    if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.max(ds, 1e-8); }
+    return cam.speed * near * 0.25;
+  }
   function speedText() {
     if (speedScaled) return `× ${sig(cam.speed, 2)}`;
     const pc = absSpeed, au = pc / 4.8481e-6;
@@ -1095,10 +1109,7 @@ async function main() {
     stepFlight(now);
     // flight: speed grows with distance from the Sun so the cloud is crossable
     const { f, r, u } = basis();
-    let near = Math.max(2, len3(cam.pos));
-    if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.max(ds, 1e-8); }
-    // speed: a multiplier on the distance-based speed, or a fixed speed in parsecs a second
-    let v = (keys.has("shift") ? 6 : 1) * (speedScaled ? cam.speed * near * 0.25 : absSpeed) * dt;
+    let v = (keys.has("shift") ? 6 : 1) * moveSpeed() * dt;
     const mv: V3 = [0, 0, 0];
     const addv = (d: V3, s: number) => { mv[0] += d[0] * s; mv[1] += d[1] * s; mv[2] += d[2] * s; };
     if (keys.has("w")) addv(f, v); if (keys.has("s")) addv(f, -v);
@@ -1586,6 +1597,7 @@ async function main() {
     document.body.classList.toggle("sheet-open", cardEl.classList.contains("sheet"));
   }
   function selectSun(jump: boolean) {
+    structs?.escape();
     selected = { row: SUN_ROW, pos: [0, 0, 0], rec: SUN_REC }; more = false; renderCard();
     if (jump || flyWhenReady) flyToSelected(); else faceSelected();
   }
@@ -1617,6 +1629,7 @@ async function main() {
   function closeCard() { selected = null; more = false; flyWhenReady = false; renderCard(); }
 
   async function openRow(row: number, then?: "jump") {
+    structs?.escape();   // a star or a structure is selected, never both
     selected = { row, pos: [NaN, NaN, NaN], rec: null }; more = false;
     renderCard();
     let res: Response, rec: Rec;
@@ -1738,7 +1751,10 @@ async function main() {
   let downAt: null | { x: number; y: number; t: number } = null;
   canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; flight = null; });
   canvas.addEventListener("pointerup", (e) => {
-    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400 && !structs!.click()) pendingPick = { x: e.clientX, y: e.clientY };
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400) {
+      if (structs!.click()) closeCard();   // a structure or a star is selected, never both
+      else pendingPick = { x: e.clientX, y: e.clientY };
+    }
     downAt = null;
   });
 
