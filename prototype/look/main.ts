@@ -137,10 +137,11 @@ struct Star { pos: vec3f, packed: u32 };
 @group(0) @binding(3) var<storage, read> colours: array<vec4f, 256>;   // by temperature, luminance 1
 @group(0) @binding(4) var<storage, read> hues: array<vec4f, 256>;      // by certainty, luminance 1
 // close stars (look follow-up): the brightest few are drawn by the sprite pass instead
-struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32 };
+struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
 struct Sprites { count: atomic<u32>, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
 @group(0) @binding(5) var<storage, read_write> sprites: Sprites;
-const SPRITE_FLUX = 10.0;  // brighter than magnitude -2.5: brighter than any star in the Sun's sky
+const SPRITE_FADE = 10.0;  // brighter than magnitude -2.5, brighter than any star in the Sun's sky: the dot starts handing over to the sprite
+const SPRITE_FLUX = 100.0; // by magnitude -5 the sprite has it all, so there is no pop
 
 fn pcg(v: u32) -> u32 {
   let s = v * 747796405u + 2891336453u;
@@ -218,6 +219,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let d = max(length(st.pos), 1e-6);
   let fsun = pow(10.0, -0.4 * M) * 100.0 / (d * d);   // flux at the Sun, 1 = magnitude 0
   let salt = pcg(i ^ frame.seed) ;
+  var keep = 1.0;   // the share of a close star's light still drawn as a dot
 
   if (frame.pad0 != 0u) {
     // a star the camera is close to: the sprite pass draws it, or it is skipped when we are inside it.
@@ -225,18 +227,25 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let rc0 = st.pos - frame.camHigh;
     let r2 = max(dot(rc0, rc0), 1e-30);
     let flux0 = pow(10.0, -0.4 * M) * 100.0 / r2;
-    if (flux0 > SPRITE_FLUX) {
+    if (flux0 > SPRITE_FADE) {
+      let w = smoothstep(0.0, 1.0, log(flux0 / SPRITE_FADE) / log(SPRITE_FLUX / SPRITE_FADE));
       let bprp = f32(ci) / 255.0 * 5.6 - 0.6;
       let T = 5040.0 / (0.4929 + 0.5092 * bprp - 0.0353 * bprp * bprp);
       let L = pow(10.0, -0.4 * (M - 4.83));
       let Rpc = sqrt(L) * (5772.0 / T) * (5772.0 / T) * 2.2546e-8;   // solar radii to parsecs
-      if (r2 < 2.25 * Rpc * Rpc) { return; }
+      if (r2 < Rpc * Rpc) { return; }   // inside the star
       let s = project(st.pos);
       if (s.z <= 0.0 || s.x < -900.0 || s.y < -900.0 || s.x > frame.screen.x + 900.0 || s.y > frame.screen.y + 900.0) { return; }
+      let sn = min(Rpc / sqrt(r2), 0.999);
+      let rpx = sn / sqrt(1.0 - sn * sn) * frame.background.w * frame.screen.y * 0.5;   // background.w carries 1 / tan(fov / 2)
       let k = atomicAdd(&sprites.count, 1u);
       if (k < 64u) {
-        sprites.items[k] = Sprite(s.xy, flux0, Rpc / sqrt(r2) * frame.background.w * frame.screen.y * 0.5, rgb, sqrt(r2));   // background.w carries 1 / tan(fov / 2)
-        return;
+        // the dot's glow radius at this brightness, as splat() would draw it, so the sprite starts the same size
+        let b0 = min(flux0, SPRITE_FLUX) * frame.exposure;   // frozen once the dot is gone, or the glare would swallow the view
+        let gr = select(1.0, min(frame.glowSize * log2(1.0 + (b0 - frame.glowStart) / frame.glowStart) + 1.0, 240.0), b0 > frame.glowStart);
+        sprites.items[k] = Sprite(s.xy, flux0, rpx, rgb, sqrt(r2), w, i, gr, 0.0);
+        if (w >= 0.999) { return; }
+        keep = 1.0 - w;
       }
     }
   }
@@ -257,7 +266,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let p = st.pos * (dd / d);
         let rc = p - frame.camHigh;
         let flux = fsun * dd * dd / max(dot(rc, rc), 1e-12);
-        splat(p, flux * frame.exposure / f32(k), rgb, false, salt + s * 101u);
+        splat(p, keep * flux * frame.exposure / f32(k), rgb, false, salt + s * 101u);
       }
       return;
     }
@@ -273,7 +282,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let dp = length(p);
   if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
   let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
-  splat(p, flux * frame.exposure, rgb, true, salt);
+  splat(p, keep * flux * frame.exposure, rgb, true, salt);
 }
 `;
 
@@ -321,14 +330,14 @@ fn which(@builtin(global_invocation_id) id: vec3u) {
 
 // ---------- close stars (look follow-up to ticket #9): bloom, spikes, a resolved disc ----------
 const SPRITE = COMMON + /* wgsl */`
-struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32 };
+struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
 struct Sprites { count: u32, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
 @group(0) @binding(1) var<storage, read> sprites: Sprites;
 struct VO { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(1) @interpolate(flat) i: u32 };
 
 fn halfSize(sp: Sprite) -> f32 {
   let k = log2(1.0 + sp.flux / 10.0);
-  return clamp(24.0 + 30.0 * k, 24.0, 900.0) + sp.rpx * 2.5;
+  return clamp(24.0 + 30.0 * k, 24.0, 900.0) + sp.rpx * 2.5 + sp.p0 * 2.0;
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> VO {
   var o: VO;
@@ -341,12 +350,32 @@ fn halfSize(sp: Sprite) -> f32 {
   o.off = off; o.i = i;
   return o;
 }
-fn hash(p: vec2f) -> f32 { return fract(sin(dot(p, vec2f(127.1, 311.7))) * 43758.5453); }
-fn noise(p: vec2f) -> f32 {
-  let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash(i), hash(i + vec2f(1, 0)), u.x), mix(hash(i + vec2f(0, 1)), hash(i + vec2f(1, 1)), u.x), u.y);
+// 3D value noise and cells, sampled on the star's rotating surface so the texture wraps a sphere
+fn h3(p: vec3f) -> f32 { return fract(sin(dot(p, vec3f(127.1, 311.7, 74.7))) * 43758.5453); }
+fn h33(p: vec3f) -> vec3f {
+  return fract(sin(vec3f(dot(p, vec3f(127.1, 311.7, 74.7)), dot(p, vec3f(269.5, 183.3, 246.1)), dot(p, vec3f(113.5, 271.9, 124.6)))) * 43758.5453);
 }
-fn fbm(p: vec2f) -> f32 { return 0.5 * noise(p) + 0.25 * noise(p * 2.03) + 0.125 * noise(p * 4.01) + 0.0625 * noise(p * 8.1); }
+fn noise3(p: vec3f) -> f32 {
+  let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
+  return mix(mix(mix(h3(i), h3(i + vec3f(1, 0, 0)), u.x), mix(h3(i + vec3f(0, 1, 0)), h3(i + vec3f(1, 1, 0)), u.x), u.y),
+             mix(mix(h3(i + vec3f(0, 0, 1)), h3(i + vec3f(1, 0, 1)), u.x), mix(h3(i + vec3f(0, 1, 1)), h3(i + vec3f(1, 1, 1)), u.x), u.y), u.z);
+}
+fn fbm3(p: vec3f) -> f32 { return 0.5 * noise3(p) + 0.25 * noise3(p * 2.03) + 0.125 * noise3(p * 4.01) + 0.0625 * noise3(p * 8.1); }
+// granulation: hot rising cells with dark lanes between them (distance to the nearest and second-nearest cell centre)
+fn cells(p: vec3f, t: f32) -> f32 {
+  let i = floor(p); let f = fract(p);
+  var d1 = 9.0; var d2 = 9.0;
+  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let g = vec3f(f32(x), f32(y), f32(z));
+    let o = h33(i + g);
+    let c = g + 0.5 + 0.4 * sin(t * (0.3 + o) + 6.2831853 * o) - f;   // cell centres wander, so the cells churn
+    let d = dot(c, c);
+    if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+  } } }
+  return clamp((sqrt(d2) - sqrt(d1)) * 2.2, 0.0, 1.0);
+}
+fn rotX(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }
+fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(c * v.x + s * v.z, v.y, -s * v.x + c * v.z); }
 
 @fragment fn fs(inp: VO) -> @location(0) vec4f {
   let sp = sprites.items[inp.i];
@@ -354,12 +383,12 @@ fn fbm(p: vec2f) -> f32 { return 0.5 * noise(p) + 0.25 * noise(p * 2.03) + 0.125
   let r = length(inp.off);
   let hs = halfSize(sp);
   let fade = 1.0 - smoothstep(0.55, 1.0, r / hs);          // nothing reaches the quad's edge
-  let resolved = clamp((sp.rpx - 1.0) / 6.0, 0.0, 1.0);    // once the disc shows, the glare steps back
+  let resolved = smoothstep(0.7, 6.0, sp.rpx);             // the disc and the glare cross over gradually
   let k0 = log2(1.0 + sp.flux / 10.0);
   let k = mix(k0, min(k0, 4.0), resolved);
-  let core = max(1.5, min((1.0 + 0.6 * k) * dpr, 14.0 * dpr));
+  let core = max(max(1.5, min((1.0 + 0.6 * k) * dpr, 14.0 * dpr)), sp.p0 * 0.45);   // never smaller than the dot it takes over from
   let hot = mix(sp.rgb, vec3f(1.0), 0.55);
-  var I = exp(-r * r / (core * core)) * (1.0 + 0.4 * k)
+  var I = exp(-r * r / (core * core)) * (1.0 + 0.4 * k) * (1.0 - resolved)
         + 0.16 * k * exp(-r / (core * 2.5))
         + 0.035 * k * exp(-r / (core * 9.0));
   var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
@@ -374,26 +403,50 @@ fn fbm(p: vec2f) -> f32 { return 0.5 * noise(p) + 0.25 * noise(p * 2.03) + 0.125
     col += vec3f(sp.rgb.r * 0.8, sp.rgb.g, sp.rgb.b * 1.2) * exp(-q * q) * 0.03 * k;
   }
   col *= fade;
-  if (sp.rpx > 1.0) {
-    // the star is resolved: a limb-darkened disc with moving granulation and a corona
-    let R = sp.rpx;
+  var out = vec4f(1.0 - exp(-col), 0.0);
+  if (resolved > 0.0) {
+    let R = max(sp.rpx, 0.5);
     let t = frame.time;
+    // a corona of soft streamers round the limb
     let ang = atan2(inp.off.y, inp.off.x);
+    let rays = 0.6 + 0.4 * fbm3(vec3f(cos(ang) * 3.0, sin(ang) * 3.0, (r / R) * 0.8 - t * 0.03));
+    let corona = exp(-max(r - R, 0.0) / (R * 0.35)) * rays * 0.6 * resolved;
+    out = vec4f(1.0 - exp(-(col + mix(sp.rgb, vec3f(1.0), 0.4) * corona * fade)), 0.0);
     if (r < R + 1.0) {
-      let x = min(r / R, 1.0);
-      let mu = sqrt(max(0.0, 1.0 - x * x));
-      let limb = 0.3 + 0.7 * pow(mu, 0.55);
-      let uv = inp.off / R * 9.0;
-      let gran = fbm(uv + vec2f(t * 0.05, -t * 0.03)) * 0.6 + fbm(uv * 2.7 - vec2f(t * 0.08, 0.0)) * 0.4;
-      let disc = mix(sp.rgb, vec3f(1.0), 0.2 + 0.4 * mu) * limb * (0.78 + 0.4 * gran);
-      let edge = clamp(R + 0.5 - r, 0.0, 1.0);
-      return vec4f(disc * edge + (1.0 - exp(-col)) * (1.0 - edge), edge);
+      // the globe: a sphere facing the camera, turning on a tilted axis of its own
+      let q = inp.off / R;
+      let x2 = min(dot(q, q), 1.0);
+      let mu = sqrt(1.0 - x2);                              // cosine of the angle to the line of sight
+      var n = vec3f(q.x, -q.y, mu);
+      let o = h33(vec3f(f32(sp.id % 9973u), f32(sp.id / 9973u), 7.0));
+      n = rotX(n, (o.x - 0.5) * 1.4);                       // axis tilt
+      n = rotY(n, t * (0.04 + 0.05 * o.y) + o.z * 6.2831853); // rotation
+      let detail = smoothstep(8.0, 60.0, R);                 // small discs get no cells, so they do not shimmer
+      let gran = cells(n * 16.0, t * 0.6);
+      let fine = fbm3(n * 48.0 + t * 0.05);
+      let mottle = fbm3(n * 5.0 + vec3f(0.0, 0.0, t * 0.01));
+      // dark spots in two belts either side of the equator
+      let lat = n.y;
+      let bl = (abs(lat) - 0.35) / 0.12;
+      let belt = exp(-bl * bl);
+      let spotField = fbm3(n * 7.0 + 13.0);
+      let cool = smoothstep(0.0, 0.25, sp.rgb.r - sp.rgb.b);   // spots on stars cooler than about 6,500 K only
+      let spot = smoothstep(0.62, 0.70, spotField) * belt * cool;
+      let umbra = smoothstep(0.68, 0.74, spotField) * belt * cool;
+      // faculae: bright patches that show near the limb
+      let fac = smoothstep(0.55, 0.75, mottle) * (1.0 - mu) * 0.5;
+      var b = 1.0 - 0.62 * (1.0 - mu) - 0.12 * (1.0 - mu) * (1.0 - mu);   // limb darkening
+      b *= mix(1.0, 0.72 + 0.42 * gran + 0.12 * (fine - 0.5), detail * (0.4 + 0.6 * mu));
+      b *= 0.92 + 0.16 * mottle;
+      b *= 1.0 - 0.45 * spot - 0.35 * umbra;
+      b += fac * detail;
+      let tint = mix(sp.rgb, vec3f(1.0), 0.25 + 0.45 * mu);   // the centre runs hotter and whiter
+      let disc = 1.0 - exp(-tint * max(b, 0.0) * 2.2);       // the surface is blinding: pushed near white, texture kept
+      let edge = clamp(R + 0.5 - r, 0.0, 1.0) * resolved;
+      out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
     }
-    let rays = 0.55 + 0.45 * fbm(vec2f(ang * 5.0, (r / R) * 1.2 - t * 0.04));
-    let corona = exp(-(r - R) / (R * 0.45)) * rays * (0.5 + 0.5 * resolved);
-    col += mix(sp.rgb, vec3f(1.0), 0.4) * corona * fade;
   }
-  return vec4f(1.0 - exp(-col), 0.0);
+  return out * sp.w;
 }
 `;
 
@@ -500,7 +553,7 @@ async function main() {
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
   { const b = new ArrayBuffer(16); new Float32Array(b, 0, 3).set([0, 0, 0]); new Uint32Array(b, 12, 1)[0] = 19830 | (65 << 16); device.queue.writeBuffer(starBuf, N * 16, b); }
-  const spriteBuf = device.createBuffer({ size: 16 + 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const frameBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -534,7 +587,7 @@ async function main() {
   });
   const spriteBG = device.createBindGroup({ layout: spritePipe.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: spriteBuf } }] });
-  let closeMode = Number(params.get("close") ?? 1); // 0 off, 1 lens, 2 soft
+  let closeMode = Number(params.get("close") ?? 2); // 0 off, 1 lens, 2 soft (the owner's pick)
   let lightBuf: GPUBuffer | null = null;
   let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup;
   let W = 0, H = 0;
@@ -706,7 +759,7 @@ async function main() {
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
   }
   // ticket #16: the switcher now cycles the close-star looks; the card stays D
-  const CLOSE = [{ mode: 1, name: "Lens" }, { mode: 2, name: "Soft" }, { mode: 0, name: "Off" }];
+  const CLOSE = [{ mode: 2, name: "Soft" }, { mode: 1, name: "Lens" }, { mode: 0, name: "Off" }];
   function setClose(mode: number) {
     closeMode = mode;
     const p = new URLSearchParams(location.search); p.set("close", String(mode));
@@ -964,8 +1017,13 @@ async function main() {
     if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
       const q = project(selected.pos, m);
       if (q) {
-        out += `<circle cx="${q[0]}" cy="${q[1]}" r="13" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
-        if (!tagEl.classList.contains("hidden")) { tagEl.style.left = `${q[0] + 22}px`; tagEl.style.top = `${q[1] - 18}px`; }
+        // a resolved disc pushes the ring and the tag out past its edge
+        const Rpc = selected.rec ? radiusPc(selected.rec) : NaN;
+        const sn = Math.min(Rpc / Math.max(len3(sub3(selected.pos, cam.pos)), 1e-30), 0.999);
+        const disc = Number.isFinite(sn) ? sn / Math.sqrt(1 - sn * sn) / Math.tan(cam.fov / 2) * canvas.clientHeight / 2 : 0;
+        const ring = Math.max(13, disc + 10);
+        out += `<circle cx="${q[0]}" cy="${q[1]}" r="${ring}" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
+        if (!tagEl.classList.contains("hidden")) { tagEl.style.left = `${q[0] + ring + 9}px`; tagEl.style.top = `${q[1] - 18}px`; }
       }
     }
     svg.innerHTML = out;
@@ -1489,13 +1547,17 @@ async function main() {
     const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(selected.pos, cam.pos)))));
     flight = { t0: performance.now(), dur: 600, target: selected.pos, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false };
   }
+  function radiusPc(r: Rec): number {
+    // the same size the sprite pass draws: luminance from brightness, temperature from colour
+    const M = r.sun ? 4.83 : r.abs_mag_v, c = r.sun ? 0.82 : r.colour_index;
+    if (!Number.isFinite(M) || !Number.isFinite(c)) return NaN;
+    return Math.sqrt(lumOf(M)) * (5772 / T_of(c)) ** 2 * 2.2546e-8;
+  }
   function approachSelected() {
     // G: fly in to 10 radii, where the disc fills about a tenth of the view
     if (!selected || !Number.isFinite(selected.pos[0]) || !selected.rec) { toast("Select a star first, then G flies close to it"); return; }
-    const r = selected.rec;
-    const M = r.sun ? 4.83 : r.abs_mag_v, c = r.sun ? 0.82 : r.colour_index;
-    if (!Number.isFinite(M) || !Number.isFinite(c)) { toast("No size for this star"); return; }
-    const T = T_of(c), Rpc = Math.sqrt(lumOf(M)) * (5772 / T) ** 2 * 2.2546e-8;
+    const Rpc = radiusPc(selected.rec);
+    if (!Number.isFinite(Rpc)) { toast("No size for this star"); return; }
     jumpTo(selected.pos, 10 * Rpc);
     toast(`Flying to 10 radii, ${sig(10 * Rpc / 4.8481e-6, 2)} AU from it`);
   }
