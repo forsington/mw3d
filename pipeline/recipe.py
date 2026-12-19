@@ -22,6 +22,13 @@ XYZ_TO_SRGB = np.array([[12831/3959, -329/214, -1974/3959],
 BIAS_FLOOR_MAS = 0.007   # ticket #14: what the bias correction itself is uncertain by, in mas
 
 
+def poor_fit(ruwe):
+    """RUWE at or above 1.4 (ticket #3). Compared in single precision, as Gaia publishes it and as
+    the build's SQL compares it: a published 1.4 counts as 1.4."""
+    with np.errstate(invalid="ignore"):
+        return np.asarray(ruwe, np.float32) >= np.float32(1.4)
+
+
 GALACTOCENTRIC_LIMIT_PC = 25000.0   # ticket #13: stars placed farther than this from the galactic centre are left out
 
 
@@ -30,7 +37,7 @@ def allowed_error(parallax_error, origin, ruwe, unreliable=False):
     single-star fit was poor (ticket #3) or Gaia flagged the solution `unreliable_astrometry`
     (ticket #13), with the bias correction's own uncertainty added in quadrature (ticket #14)."""
     err = np.asarray(parallax_error, float)
-    poor = ((np.asarray(origin) == "all_source_astrometry") & (np.asarray(ruwe, float) >= 1.4)) | np.asarray(unreliable, bool)
+    poor = ((np.asarray(origin) == "all_source_astrometry") & poor_fit(ruwe)) | np.asarray(unreliable, bool)
     return np.sqrt((np.where(poor, 2.6, 1.3) * err) ** 2 + BIAS_FLOOR_MAS ** 2)
 
 
@@ -50,7 +57,7 @@ def passes_stated_error_test(parallax, parallax_error, gaia_source_bias, origin,
     plx, err, z = (np.asarray(v, float) for v in (parallax, parallax_error, gaia_source_bias))
     has_z = np.isfinite(z)
     corrected = np.where(has_z, plx - np.nan_to_num(z), plx)
-    bar = np.where((np.asarray(origin) == "all_source_astrometry") & (np.asarray(ruwe, float) >= 1.4), 26.0, 13.0)
+    bar = np.where((np.asarray(origin) == "all_source_astrometry") & poor_fit(ruwe), 26.0, 13.0)
     return (corrected >= bar * err) & ~np.asarray(unreliable, bool)
 
 
