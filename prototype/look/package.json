@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port 5177 --strictPort",
+    "structures": "vite --port 5179 --strictPort",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

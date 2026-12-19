@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- PROTOTYPE (tickets #9, #10, #16, throwaway): the chosen look and card; the switcher cycles close-star looks (?close=1 lens, 2 soft, 0 off); G flies close to the selected star -->
+<!-- PROTOTYPE (tickets #9, #10, #16, #19, throwaway): the chosen look and card; the switcher cycles structure zone variants (?zones=A|B|C, see structures.ts); L cycles close-star looks (?close=1 lens, 2 soft, 0 off) -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -43,6 +43,21 @@
   body.D #markers { position: fixed; left: 14px; top: 40px; }
   body.D #legend { position: fixed; left: 14px; bottom: 76px; }
   body.D #perf { opacity: 0.6; }
+
+  /* ticket #19: structures */
+  #structures { left: 14px; top: 72px; display: flex; flex-direction: column; gap: 3px; }
+  #structures label { display: flex; align-items: center; gap: 5px; }
+  .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
+  #stip { position: fixed; z-index: 30; max-width: 280px; background: #1b1f29; color: #c9d0db; border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 6px; padding: 5px 8px; font-size: 11px; line-height: 1.4; pointer-events: none; }
+  #sinfo { right: 14px; top: 50px; width: 270px; background: rgba(10,12,18,0.9); border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.45; color: #c9d0db; }
+  #sinfo .h { display: flex; align-items: center; gap: 7px; font-size: 14px; padding-right: 18px; }
+  #sinfo .k { color: #8b94a3; margin-bottom: 6px; }
+  #sinfo .how { color: #8b94a3; margin-top: 8px; }
+  #sinfo .src { color: #6f7785; font-size: 11px; margin-top: 6px; }
+  #sinfo .x { position: absolute; right: 6px; top: 4px; border: none; background: none; font-size: 18px; padding: 0 6px; }
+  #sinfo .btns { margin-top: 8px; }
 
   /* switcher: deliberately not part of the design */
   #switcher { left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 4px;
@@ -159,6 +174,7 @@
 </div>
 <div id="certainty" class="ui"></div>
 <div id="markers" class="ui"></div>
+<div id="structures" class="ui"></div>
 <div id="exposure" class="ui hidden"></div>
 <div id="legend" class="ui hidden"></div>
 <div id="dials" class="ui hidden"></div>
@@ -169,10 +185,12 @@
 <div id="tag" class="ui hidden"></div>
 <div id="card" class="ui hidden"></div>
 <div id="tip" class="hidden"></div>
+<div id="stip" class="hidden"></div>
+<div id="sinfo" class="ui hidden"></div>
 <div id="switcher" class="ui">
-  <button id="prev" title="Previous close-star look (←)">‹</button>
+  <button id="prev" title="Previous zone variant (←)">‹</button>
   <span id="vlabel"></span>
-  <button id="next" title="Next close-star look (→)">›</button>
+  <button id="next" title="Next zone variant (→)">›</button>
 </div>
 <script type="module" src="./main.ts"></script>
 </body>

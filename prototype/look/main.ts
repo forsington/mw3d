@@ -3,6 +3,8 @@
 // One WebGPU engine (the compute splat from ticket #7); the looks differ in exposure policy, tone curve,
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
+// Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
+import { createStructures } from "./structures";
 
 type Meta = {
   count: number;
@@ -520,6 +522,7 @@ const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
 const cameraExposureD = () => 2000 * Math.pow(1 + len3(cam.pos) / 500, 1.0); // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
+let structs: ReturnType<typeof createStructures> | undefined;
 
 function relFromSlider(s: number) {
   return s <= 90 ? 0.01 * Math.pow(10, s / 90) : 0.1 * Math.pow(31, (s - 90) / 10);
@@ -699,11 +702,12 @@ async function main() {
   addEventListener("keydown", (e) => {
     const tgt = e.target as HTMLElement;
     if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
-    if (e.key === "ArrowLeft") { switchClose(-1); return; }
-    if (e.key === "ArrowRight") { switchClose(1); return; }
+    if (e.key === "ArrowLeft") { structs!.switchZones(-1); return; }
+    if (e.key === "ArrowRight") { structs!.switchZones(1); return; }
+    if (e.key === "k") { structs!.toggleAll(); return; }
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
-    if (e.key === "Escape") { closeCard(); return; }
+    if (e.key === "Escape") { if (!structs!.escape()) closeCard(); return; }
     if (e.key === "l") { switchClose(1); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
@@ -764,11 +768,11 @@ async function main() {
     closeMode = mode;
     const p = new URLSearchParams(location.search); p.set("close", String(mode));
     history.replaceState(null, "", "?" + p.toString());
-    document.getElementById("vlabel")!.textContent = `Close stars: ${CLOSE.find((c) => c.mode === mode)!.name}`;
+    // ticket #19: the bar shows the zone variant now; L still cycles the close-star looks
   }
   function switchClose(dir: number) { const i = CLOSE.findIndex((c) => c.mode === closeMode); setClose(CLOSE[(i + dir + CLOSE.length) % CLOSE.length].mode); }
-  document.getElementById("prev")!.onclick = () => switchClose(-1);
-  document.getElementById("next")!.onclick = () => switchClose(1);
+  document.getElementById("prev")!.onclick = () => structs!.switchZones(-1);
+  document.getElementById("next")!.onclick = () => structs!.switchZones(1);
 
   function certaintyLabel() {
     if (look.slider === "steps") return "";
@@ -787,6 +791,7 @@ async function main() {
     const lab = document.querySelector("#certainty .lab");
     if (lab) lab.textContent = certaintyLabel();
     if (el) el.textContent = `${(drawnCount() / 1e6).toFixed(2)} million stars`;
+    structs?.refreshInfo();
   }
   function buildCertainty() {
     const box = document.getElementById("certainty")!;
@@ -939,6 +944,11 @@ async function main() {
 
   // ---------- markers (SVG, projected on the CPU) ----------
   const svg = document.getElementById("overlay") as unknown as SVGSVGElement;
+  structs = createStructures({
+    camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
+    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => loaded, starCount: () => N, forward,
+    jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, canvas,
+  });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
     const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
@@ -1013,6 +1023,7 @@ async function main() {
       }
     }
     if (markersOn.labels) for (const [name, s] of Object.entries(meta.named)) label(s.pos, name);
+    out += structs!.draw((p) => project(p, m));
     // ticket #10: the selected star, always marked, whatever the markers say
     if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
       const q = project(selected.pos, m);
@@ -1675,11 +1686,11 @@ async function main() {
     });
   }
   let flyWhenReady = false;
-  canvas.addEventListener("dblclick", () => { flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); });
+  canvas.addEventListener("dblclick", () => { if (structs!.dblclick()) return; flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); });
   let downAt: null | { x: number; y: number; t: number } = null;
   canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; flight = null; });
   canvas.addEventListener("pointerup", (e) => {
-    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400) pendingPick = { x: e.clientX, y: e.clientY };
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400 && !structs!.click()) pendingPick = { x: e.clientX, y: e.clientY };
     downAt = null;
   });
 
