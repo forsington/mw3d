@@ -63,9 +63,9 @@ if ! docker exec "$C" caddy reload --config "$IN" --adapter caddyfile; then
 fi
 echo "Caddy reloaded with $MW3D_DOMAIN"
 
-# the certificate can take a little while on first use
+# the certificate can take a little while on first use; asked of the Caddy on this machine
 for _ in $(seq 1 12); do
-  if curl -fsS --max-time 5 "https://$MW3D_DOMAIN/healthz" >/dev/null 2>&1; then
+  if curl -fsS --max-time 5 --resolve "$MW3D_DOMAIN:443:127.0.0.1" "https://$MW3D_DOMAIN/healthz" >/dev/null 2>&1; then
     echo "https://$MW3D_DOMAIN answers"
     exit 0
   fi
