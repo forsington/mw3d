@@ -361,6 +361,7 @@ def make_handler(atlas, password, access, visitors, api_slots):
                 except (TypeError, ValueError, IndexError, OverflowError):
                     fresh = False
             if fresh:
+                self._html = r.html  # a returning visitor's landing page still counts
                 self.send_response(304)
                 self.send_header("ETag", etag)
                 for k, v in base:
