@@ -720,8 +720,8 @@ async function main() {
     if (view === "sun") {
       // a little behind the Sun (about 2,000 AU), so the Sun is in view and can be clicked and circled
       lookTo = meta.named.Betelgeuse ? mul3(norm3(add3(meta.named.Betelgeuse.pos, meta.named.Rigel?.pos ?? [0, 0, 0])), 100) : [-100, -60, -20];
-      const ahead = norm3(lookTo), side = norm3(cross3(ahead, [0, 0, 1])), up = cross3(side, ahead);
-      to = add3(mul3(ahead, -0.01), mul3(up, -0.00116));   // the Sun sits 40 % down from the top
+      const ahead = norm3(lookTo);
+      to = mul3(ahead, -0.01);   // the Sun dead centre
     } else if (view === "flight") {
       to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
     } else {
@@ -802,7 +802,11 @@ async function main() {
       const step = Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
       const T = selected && Number.isFinite(selected.pos[0]) ? selected.pos : null;
       if (T && len3(sub3(cam.pos, T)) < 2) {
-        cam.pos = add3(T, mul3(sub3(cam.pos, T), Math.exp(-step * 0.5)));
+        // never into the star: stop at 1.5 radii
+        const d = len3(sub3(cam.pos, T)), R = selected!.rec ? radiusPc(selected!.rec) : NaN;
+        const dMin = Number.isFinite(R) ? 1.5 * R : 0;
+        const d1 = step > 0 ? Math.max(Math.min(d, dMin), d * Math.exp(-step * 0.5)) : d * Math.exp(-step * 0.5);
+        cam.pos = add3(T, mul3(sub3(cam.pos, T), d1 / d));
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
   }, { passive: false });
@@ -1130,7 +1134,12 @@ async function main() {
         const disc = Number.isFinite(sn) ? sn / Math.sqrt(1 - sn * sn) / Math.tan(cam.fov / 2) * canvas.clientHeight / 2 : 0;
         const ring = Math.max(13, disc + 10);
         out += `<circle cx="${q[0]}" cy="${q[1]}" r="${ring}" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
-        if (!tagEl.classList.contains("hidden")) { tagEl.style.left = `${q[0] + ring + 9}px`; tagEl.style.top = `${q[1] - 18}px`; }
+        if (!tagEl.classList.contains("hidden")) {
+          // beside the star, but never off screen (a close disc would push it out)
+          const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
+          tagEl.style.left = `${Math.max(12, Math.min(q[0] + ring + 9, W0 - tw - 12))}px`;
+          tagEl.style.top = `${Math.max(56, Math.min(q[1] - 18, H0 - th - 110))}px`;
+        }
       }
     }
     svg.innerHTML = out;
@@ -1451,7 +1460,7 @@ async function main() {
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     const w = widened && selected && widened.row === selected.row
       ? `<div class="t3"${tip("The certainty slider was widened to show this star.")}>Hidden at ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))}: sure only within ${pctStr(f.rel)}</div>` : "";
-    return `<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
+    return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
       <div class="t2"${tip(h["Distance range the atlas vouches for"] ?? "")}>${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
       <div class="t2"${tip(h["How sure"] ?? "")}>${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
@@ -1579,7 +1588,7 @@ async function main() {
   }
   const SUN_REC = { sun: true };
   function sunTag() {
-    return `<div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
+    return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
       <div class="t2">The atlas's origin: every distance is measured from here.</div>
       <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
       <div class="t2">5,772 K, absolute V 4.83</div>
@@ -1628,7 +1637,7 @@ async function main() {
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
-    if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); return; }
+    if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard); return; }
     if (cardLook.key === "D") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
       else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
@@ -1639,6 +1648,7 @@ async function main() {
     } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
     cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
     tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected);
+    tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
     document.body.classList.toggle("sheet-open", cardEl.classList.contains("sheet"));
   }
   function selectSun(jump: boolean) {
@@ -1855,7 +1865,8 @@ async function main() {
   setCardLook(cardLook);
   setClose(closeMode);
   buildSpeed();
-  go("sun"); anim!.dur = 1; // start at the Sun looking at Orion
+  go("sun"); anim!.dur = 1; // start just behind the Sun looking at Orion, the Sun dead centre and selected
+  selected = { row: SUN_ROW, pos: [0, 0, 0], rec: SUN_REC }; renderCard();
   requestAnimationFrame(frame);
 }
 

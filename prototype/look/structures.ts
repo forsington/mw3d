@@ -400,11 +400,16 @@ export function createStructures(ctx: Ctx) {
             back += `<path d="M${qs.map((s) => s[0].toFixed(1) + " " + s[1].toFixed(1)).join("L")}Z" fill="rgba(${COL.bubble},${op})"/>`;
           }
         }
-        // label anchor: the top of the shell from outside; from inside, a point on the shell just above the view's centre
-        const inside = sunD < 200;
-        let anchor: V3 = [0, 0, g.r_pc[rows - 1][0]];
-        if (inside) { const fw = ctx.forward(); const dir: V3 = [fw[0], fw[1], fw[2] + 0.35]; const n = len3(dir); anchor = add3(cam, mul3(dir, 230 / n)); }
-        const s = project(anchor);
+        // inside the shell (its radius in the camera's direction from the Sun): no label, the bubble is all around
+        const shellR = (() => {
+          if (sunD < 1e-9) return Infinity;
+          const bd = Math.asin(cam[2] / sunD) * 180 / Math.PI, ld = ((Math.atan2(cam[1], cam[0]) * 180 / Math.PI) + 360) % 360;
+          const i = Math.max(0, Math.min(rows - 1, Math.round((bd - g.lat_from) / g.lat_step)));
+          return g.r_pc[i][Math.round(ld / g.lon_step) % cols];
+        })();
+        const inside = sunD < shellR;
+        const anchor: V3 = [0, 0, g.r_pc[rows - 1][0]];   // the top of the shell
+        const s = inside ? null : project(anchor);
         if (s) { labels.push({ it, x: s[0], y: s[1], prio: 70, anchor: "middle", size: 11, alpha: a, caps: zones === "B" }); hits.push({ it, x: s[0], y: s[1], r: 10 }); }
       }
     }
