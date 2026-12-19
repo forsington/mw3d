@@ -348,8 +348,8 @@ export function createStructures(ctx: Ctx) {
       how = "The surface is the inner edge of its dust shell, smoothed.";
       source = "Pelgrims et al. 2020, from the Lallement et al. 2019 dust map, CC0";
     } else if (it.extra?.centre) {
-      rows.push(`${ly(d)} from the Sun`, "Sagittarius A*, the black hole at the centre, lies here");
-      how = "A point, at the distance the atlas uses for the centre.";
+      rows.push(`${ly(d)} from the Sun`);
+      how = "A point where the black hole Sagittarius A* sits, at the distance the atlas uses for the centre.";
       source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
     } else {
       if (it.name === "Bar") { rows.push("Half-length 16,000 light-years, about 30 degrees to the line from the Sun to the centre"); source = "Wegg et al. 2015"; }
