@@ -2,12 +2,12 @@
 
 A 3D atlas of the Milky Way drawn from real star measurements only: every star brighter than Gaia magnitude 14 with a positive parallax, 16.7 million of them, each placed by its own parallax. Plus Hipparcos for the brightest stars, which Gaia cannot measure well.
 
-This is a prototype. Its job is to earn a go or no-go on spending more time on the idea ([the map](https://github.com/forsington/mw3d/issues/1)). Words follow [`GLOSSARY.md`](GLOSSARY.md).
+The prototype passed its go or no-go on 2026-12-19 ([the map](https://github.com/forsington/mw3d/issues/1)). It is being readied for launch. Words follow [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Parts
 
 - `pipeline/`: the data side, kept and documented. It fetches the catalogues and turns each row into a placement, a colour and a brightness, with checks against known stars. Python, `astropy`, DuckDB, Parquet. See [`pipeline/README.md`](pipeline/README.md).
-- `viewer/`: the atlas in the browser, throwaway. TypeScript and plain WebGPU, served by Vite, with a small Python card server for star cards and search.
+- `viewer/`: the atlas in the browser, kept (owner, 2026-12-19). TypeScript and plain WebGPU, served by Vite, with a small Python card server for star cards and search.
 
 Catalogue data never enters git: everything is written under `data/`, which is ignored.
 

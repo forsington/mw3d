@@ -725,7 +725,8 @@ async function main() {
     } else if (view === "flight") {
       to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
     } else {
-      to = [1500, -26000, 15000]; lookTo = [1500, 0, 0];
+      // owner 2026-12-19: about 50,000 ly from the Sun (was 98,000), same viewing angle
+      to = [1500, -13215, 7624]; lookTo = [1500, 0, 0];
     }
     flight = null; cam.fov = 60 * Math.PI / 180; // ticket #10: a view resets the telescope zoom of "turn to it"
     anim = { t0: performance.now(), dur: view === "out" || cam.pos[1] < -10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
