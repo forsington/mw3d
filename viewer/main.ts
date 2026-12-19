@@ -4,7 +4,7 @@
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
-import { createStructures } from "./structures";
+import { createStructures, type MarkerLabel } from "./structures";
 import { enter } from "./landing";
 import { loadStars } from "./loading";
 import { createDrawBudget } from "./budget";
@@ -1115,9 +1115,11 @@ async function main() {
     const stroke = C ? "rgba(150,180,255,0.35)" : "rgba(200,210,230,0.22)";
     const text = C ? "rgba(190,205,240,0.85)" : "rgba(210,215,225,0.6)";
     let out = "";
-    const label = (p: V3, s: string, dx = 8, dy = -6) => {
+    // ticket #30: marker labels are placed with the structures' labels, so no two overlap; prio ranks them
+    const mlabels: MarkerLabel[] = [];
+    const label = (p: V3, s: string, dx = 8, dy = -6, prio = 150) => {
       const q = project(p, m); if (!q) return;
-      out += `<text x="${q[0] + dx}" y="${q[1] + dy}" fill="${text}" font-size="12">${s}</text>`;
+      mlabels.push({ text: s, x: q[0] + dx, y: q[1] + dy, prio, fill: text, size: 12 });
     };
     const centre: V3 = [R0, 0, -ZSUN];
     if (markersOn.rings) {
@@ -1125,27 +1127,27 @@ async function main() {
       for (const r of radii) {
         out += `<path d="${polyline(circle([0, 0, 0], r), m)}" stroke="${stroke}" fill="none" stroke-dasharray="${C ? "" : "3 5"}"/>`;
         const ly = Math.round(r * PC_IN_LY / 1000) * 1000;
-        label([0, -r, 0], `${ly.toLocaleString("en")} ly`, 4, 14);
+        label([0, -r, 0], `${ly.toLocaleString("en")} ly`, 4, 14, 140);
       }
     }
     if (markersOn.grid) {
       for (let l = 0; l < 360; l += 30) {
         const a = l * Math.PI / 180;
         out += `<path d="${polyline(Array.from({ length: 41 }, (_, i) => [Math.cos(a) * i * 250, Math.sin(a) * i * 250, 0] as V3), m)}" stroke="${stroke}" stroke-width="0.7" fill="none"/>`;
-        label([Math.cos(a) * 10300, Math.sin(a) * 10300, 0], `l ${l}°`, 0, 0);
+        label([Math.cos(a) * 10300, Math.sin(a) * 10300, 0], `l ${l}°`, 0, 0, 130);
       }
     }
     if (markersOn.centre) {
       const q = project(centre, m);
       if (q) out += `<path d="M${q[0] - 9} ${q[1]}h18M${q[0]} ${q[1] - 9}v18" stroke="${C ? "rgba(255,190,120,0.8)" : "rgba(255,200,150,0.55)"}"/>`;
-      label(centre, "Galactic centre", 10, -8);
+      label(centre, "Galactic centre", 10, -8, 390);
     }
     if (markersOn.sun) {
       const q = project([0, 0, 0], m);
       if (q && len3(cam.pos) > 0.05) {
         out += `<circle cx="${q[0]}" cy="${q[1]}" r="6" stroke="rgba(255,220,140,0.8)" fill="none"/>`;
         if (C) out += `<circle cx="${q[0]}" cy="${q[1]}" r="1.5" fill="rgba(255,220,140,0.9)"/>`;
-        label([0, 0, 0], "Sun", 9, -8);
+        label([0, 0, 0], "Sun", 9, -8, 395);
       }
     }
     if (markersOn.constellations) {
@@ -1161,8 +1163,8 @@ async function main() {
         out += `<line x1="${A[0] + dx * g}" y1="${A[1] + dy * g}" x2="${B[0] - dx * g}" y2="${B[1] - dy * g}" stroke="${C ? "rgba(150,180,255,0.45)" : "rgba(160,180,220,0.3)"}"/>`;
       }
     }
-    if (markersOn.labels) for (const [name, s] of Object.entries(meta.named)) label(s.pos, name);
-    out += structs!.draw((p) => project(p, m));
+    if (markersOn.labels) Object.entries(meta.named).forEach(([name, s], i) => label(s.pos, name, 8, -6, 250 - i * 0.01));   // brightest first
+    out += structs!.draw((p) => project(p, m), mlabels);
     // ticket #10: the selected star, always marked, whatever the markers say
     if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
       const q = project(selected.pos, m);
