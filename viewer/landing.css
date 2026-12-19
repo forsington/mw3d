@@ -5,7 +5,7 @@
   transition: opacity 0.9s ease; }
 #landing::after { content: ""; position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.6) 100%); }
-#landing .door { position: absolute; z-index: 1; left: max(28px, 7vw); bottom: max(40px, 12vh); max-width: 520px;
+#landing .door { position: absolute; z-index: 1; left: max(28px, 7vw); right: 28px; bottom: max(40px, 12vh); max-width: 520px;
   text-shadow: 0 0 2px #000, 0 0 10px rgba(0,0,0,0.9); }
 #landing h1 { margin: 0; font-size: 48px; line-height: 1.1; font-weight: 300; letter-spacing: 0.01em; color: #eef0f4; }
 #landing .what { margin: 10px 0 0; font-size: 16px; line-height: 1.45; color: #b4bbc7; }
@@ -27,8 +27,8 @@
 #landing .line i { display: block; height: 100%; width: 0; background: rgba(238,240,244,0.85); }
 #landing .line + .size { font-variant-numeric: tabular-nums; }
 
-/* take B: the picture goes dark, one line counts the stars arriving */
-#landing.dark img.sky { opacity: 0; }
+/* take B: the picture dims, one line counts the stars arriving */
+#landing.dark img.sky { opacity: 0.22; }
 #landing.dark .door, #landing.dark .credits { display: none; }
 #landing .count { position: absolute; z-index: 1; inset: 0; display: grid; place-items: center; font-size: 15px;
   color: #9aa3b3; font-variant-numeric: tabular-nums; }

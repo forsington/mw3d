@@ -1,7 +1,7 @@
 // The loading bar (#32): real download progress of stars.bin, from Enter until the stars are in and drawn.
 // Three takes for the owner to pick from, ?bar=A|B|C:
 //   A  a hairline where the Enter button was; the landing picture stays until the atlas is ready
-//   B  the picture goes dark and one line counts the stars arriving
+//   B  the picture dims and one line in the middle counts the stars arriving
 //   C  the atlas shows at once and fills in, brightest stars first, with a thin line along the bottom (default)
 // A failed download shows a message and a retry button; the retry picks up where it stopped (HTTP Range).
 
