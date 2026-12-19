@@ -5,6 +5,9 @@
 <meta charset="utf-8">
 <title>mw3d</title>
 <link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="A map of 16.7 million measured stars, each placed by its own parallax.">
+<link rel="stylesheet" href="./landing.css">
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #d8dce4;
     font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
@@ -193,7 +196,16 @@
 <body>
 <canvas id="gpu"></canvas>
 <svg id="overlay"></svg>
-<div id="loading">Loading stars…</div>
+<div id="loading"></div>
+<div id="landing">
+  <img class="sky" src="./landing.webp" alt="The Milky Way toward the galactic centre, drawn from the atlas's own stars" fetchpriority="high">
+  <div class="door">
+    <h1>mw3d</h1>
+    <p class="what">A map of 16.7 million measured stars, each placed by its own parallax.</p>
+    <div class="act"></div>
+  </div>
+  <a class="credits" href="/credits.html">Credits</a>
+</div>
 <div id="where" class="ui"></div>
 <div id="views" class="ui">
   <button data-view="sun">1 Sky from the Sun</button>

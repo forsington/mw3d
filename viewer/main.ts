@@ -5,6 +5,8 @@
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures } from "./structures";
+import { enter } from "./landing";
+import { loadStars } from "./loading";
 
 type Meta = {
   count: number;
@@ -685,31 +687,14 @@ async function main() {
 
   // ---------- load the stars, brightest first, drawn as they arrive ----------
   const qArr = new Uint8Array(N);
-  (async () => {
-    const res = await fetch("/stars.bin");
-    const reader = res.body!.getReader();
-    let off = 0;
-    let carry = new Uint8Array(0);
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      let chunk = value;
-      if (carry.length) { const c = new Uint8Array(carry.length + chunk.length); c.set(carry); c.set(chunk, carry.length); chunk = c; }
-      const usable = chunk.length - (chunk.length % 16);
-      if (usable) {
-        device.queue.writeBuffer(starBuf, off, chunk, 0, usable);
-        const dv = new DataView(chunk.buffer, chunk.byteOffset, usable);
-        const base = off / 16;
-        for (let i = 0; i < usable / 16; i++) { const q = dv.getUint8(i * 16 + 15); qArr[base + i] = q; qHist[q]++; }
-        off += usable;
-        loaded = off / 16;
-      }
-      carry = chunk.slice(usable);
-      loading.textContent = `Loading stars… ${(loaded / 1e6).toFixed(1)} of ${(N / 1e6).toFixed(1)} million`;
-      updateCertaintyCount();
-    }
-    loading.classList.add("hidden");
-  })();
+  // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
+  loadStars("/stars.bin", N * 16, (rec, off) => {
+    device.queue.writeBuffer(starBuf, off, rec);
+    const base = off / 16;
+    for (let i = 0; i < rec.length / 16; i++) { const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++; }
+    loaded = (off + rec.length) / 16;
+    updateCertaintyCount();
+  });
 
   // ---------- views ----------
   let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3 } = null;
@@ -1906,4 +1891,4 @@ async function main() {
   requestAnimationFrame(frame);
 }
 
-main().catch((e) => { document.getElementById("loading")!.textContent = String(e); console.error(e); });
+enter().then(main).catch((e) => { document.getElementById("loading")!.textContent = String(e); console.error(e); });
