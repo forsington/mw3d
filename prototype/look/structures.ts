@@ -131,9 +131,12 @@ export function createStructures(ctx: Ctx) {
     // spiral arms, Reid et al. 2019 table 2: ln(R / R_kink) = -(beta - beta_kink) tan(psi); beta = 0 towards the Sun
     for (const a of d.spiral_arms) {
       const mid: V3[] = [], e1: V3[] = [], e2: V3[] = [];
-      for (let b = a.beta_min; b <= a.beta_max + 1e-9; b += 1) {
+      // the whole arm: Reid's fit carried past its fitted range while it stays 2.5 to 18 kpc from the centre
+      const ext = a.name === "3-kpc" ? 0 : 200;
+      for (let b = a.beta_min - ext; b <= a.beta_max + ext + 1e-9; b += 1) {
         const psi = (b < a.beta_kink ? a.psi_lt : a.psi_gt) * Math.PI / 180;
         const R = a.r_kink_kpc * 1000 * Math.exp(-(b - a.beta_kink) * Math.PI / 180 * Math.tan(psi));
+        if (ext && (R < 2500 || R > 18000)) continue;
         const br = b * Math.PI / 180;
         const at = (r: number): V3 => [R0 - r * Math.cos(br), r * Math.sin(br), -ZSUN];
         mid.push(at(R)); e1.push(at(R - a.width_kpc * 500)); e2.push(at(R + a.width_kpc * 500));
@@ -324,6 +327,8 @@ export function createStructures(ctx: Ctx) {
     const insideEll = (c: V3, axes: V3[]) => { const d = sub3(cam, c); return axes.reduce((s, a) => s + (dot3(d, a) / dot3(a, a)) ** 2, 0) < 1; };
     const offscreen = (x: number, y: number, r: number) => x + r < -50 || y + r < -50 || x - r > W + 50 || y - r > H + 50;
 
+    // a transparent sphere: clear in the middle, gathering light toward the rim, like glass seen edge-on
+    for (const k of KINDS) defs += `<radialGradient id="s-${k.k}"><stop offset="0" stop-color="rgb(${k.colour})" stop-opacity="0.035"/><stop offset="0.7" stop-color="rgb(${k.colour})" stop-opacity="0.07"/><stop offset="0.93" stop-color="rgb(${k.colour})" stop-opacity="0.22"/><stop offset="1" stop-color="rgb(${k.colour})" stop-opacity="0.02"/></radialGradient>`;
     if (zones === "B") {
       for (const k of KINDS) {
         defs += `<radialGradient id="g-${k.k}"><stop offset="0" stop-color="rgb(${k.colour})" stop-opacity="0.34"/><stop offset="0.55" stop-color="rgb(${k.colour})" stop-opacity="0.14"/><stop offset="1" stop-color="rgb(${k.colour})" stop-opacity="0"/></radialGradient>`;
@@ -453,14 +458,15 @@ export function createStructures(ctx: Ctx) {
       const showZone = zones !== "C" || F;
       if (showZone && !inside) {
         if (zones === "A" || zones === "C") {
-          const so = (F ? 0.9 : 0.5) * a;
+          // transparent spheres (an association: its ellipsoid's outline), fading when they fill the view
+          const so = (F ? 1 : 0.7) * a;
+          const big = e ? Math.max(e.rx, e.ry) : rOut;
+          const fill = so * Math.min(1, 320 / Math.max(big, 1)) * (F ? 1.6 : 1);
           if (e) {
-            // three principal rings of the ellipsoid, in 3D, so it reads as a solid
-            const [p, q, r] = it.axes!;
-            mid += `<path d="${poly(ring(it.c, p, q))}${poly(ring(it.c, q, r))}${poly(ring(it.c, p, r))}" stroke="rgba(${col},${so * 0.7})" stroke-width="0.8" fill="${zones === "C" ? `rgba(${col},0.05)` : "none"}"/>`;
+            mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${Math.max(e.rx, 1.5)}" ry="${Math.max(e.ry, 1.5)}" transform="rotate(${e.ang} ${e.x} ${e.y})" fill="url(#s-${it.kind})" opacity="${Math.min(1, fill).toFixed(3)}" stroke="rgba(${col},${(so * 0.25).toFixed(3)})" stroke-width="0.7"/>`;
           } else {
-            if (rOut >= 1.5) mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rOut.toFixed(1)}" stroke="rgba(${col},${so * 0.55})" stroke-width="0.8" stroke-dasharray="3 3" fill="${zones === "C" ? `rgba(${col},0.05)` : "none"}"/>`;
-            if (rIn >= 1.2) mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rIn.toFixed(1)}" stroke="rgba(${col},${so})" stroke-width="0.9" fill="none"/>`;
+            if (rOut >= 1.5) mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rOut.toFixed(1)}" fill="url(#s-${it.kind})" opacity="${Math.min(1, fill).toFixed(3)}" stroke="rgba(${col},${(so * 0.2).toFixed(3)})" stroke-width="0.6"/>`;
+            if (rIn >= 1.2) mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rIn.toFixed(1)}" fill="url(#s-${it.kind})" opacity="${Math.min(1, fill * 1.8).toFixed(3)}"/>`;
             else if (zones === "A") front += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="1.1" fill="rgba(${col},${so})"/>`;
           }
         } else {
@@ -522,7 +528,7 @@ export function createStructures(ctx: Ctx) {
         for (const it of items) if (it.kind === "const") {
           const F = focus(it);
           const base = zones === "A" ? 0.4 : zones === "B" ? 0.22 : 0.2;
-          const op = (F ? 0.75 : base) * a * (away ? 0.75 : 1);
+          const op = (F ? 0.75 : base) * a * (away ? 0.4 : 1);
           let d = "", dash = "", rings = "";
           for (const l of it.lines!) for (let i = 0; i + 1 < l.length; i++) {
             const ha = l[i], hb = l[i + 1];
@@ -550,7 +556,7 @@ export function createStructures(ctx: Ctx) {
             }
             // C: a segment with a hidden end is left out
           }
-          if (d) mid += `<path d="${d}" stroke="rgba(${COL.const},${op})" stroke-width="${F ? 1.4 : away ? 1.1 : 0.9}" fill="none"${dots}/>`;
+          if (d) mid += `<path d="${d}" stroke="rgba(${COL.const},${op})" stroke-width="${F ? 1.4 : away ? 0.9 : 0.9}" fill="none"${dots}/>`;
           if (dash) mid += `<path d="${dash}" stroke="rgba(${COL.const},${op})" stroke-width="1" stroke-dasharray="3 3" fill="none"/>`;
           if (rings) mid += `<g stroke="rgba(${COL.const},${Math.min(1, op * 1.4)})" fill="none" stroke-width="1">${rings}</g>`;
           const s = project(it.c);
@@ -604,7 +610,7 @@ export function createStructures(ctx: Ctx) {
       const base = zones === "A" ? 0.75 : zones === "B" ? 0.7 : 0.5;
       const op = (F ? 1 : base) * L.alpha;
       const col = L.it.kind === "const" ? "200,208,225" : COL[L.it.kind];
-      txt += `<text x="${L.x.toFixed(1)}" y="${L.y.toFixed(1)}" fill="rgba(${col},${op})" font-size="${L.size}" text-anchor="${L.anchor}"${L.italic ? ` font-style="italic"` : ""}${L.caps ? ` letter-spacing="0.12em"` : ""}>${esc(s)}</text>`;
+      txt += `<text x="${L.x.toFixed(1)}" y="${L.y.toFixed(1)}" fill="rgba(${col},${op})" stroke="rgba(0,0,0,${(op * 0.55).toFixed(3)})" font-size="${L.size}" text-anchor="${L.anchor}"${L.italic ? ` font-style="italic"` : ""}${L.caps ? ` letter-spacing="0.12em"` : ""}>${esc(s)}</text>`;
       if (mx >= x0 - 4 && mx <= x0 + w + 4 && my >= y0 - 4 && my <= y0 + h + 4) labelHit = L.it;
     }
 
@@ -647,5 +653,26 @@ export function createStructures(ctx: Ctx) {
     },
     escape(): boolean { if (!picked) return false; unpick(); return true; },
     refreshInfo() { if (picked) renderInfo(); },
+    // the picked structure's centre: dragging orbits round it, like a picked star
+    pivot(): V3 | null { return picked && picked.kind !== "const" && picked.kind !== "arms" ? picked.c : picked?.kind === "arms" && picked.axes ? picked.c : null; },
+    // search by name or code: prefix matches first, then word starts, then anywhere
+    search(q: string) {
+      const n = q.trim().toLowerCase(); if (n.length < 2) return [];
+      const score = (it: Item) => {
+        for (const t of [it.name, it.also].filter(Boolean).map((x) => x.toLowerCase())) {
+          if (t === n) return 0; if (t.startsWith(n)) return 1;
+          if (t.split(/[\s-]+/).some((w) => w.startsWith(n))) return 2; if (t.includes(n)) return 3;
+        }
+        return 9;
+      };
+      return items.map((it) => ({ it, s: score(it) })).filter((x) => x.s < 9)
+        .sort((p, q) => p.s - q.s || Number(q.it.famous) - Number(p.it.famous) || p.it.name.length - q.it.name.length)
+        .slice(0, 5).map(({ it }) => ({ id: it.id, label: it.name, kind: KIND_ONE[it.kind] }));
+    },
+    choose(id: number) {
+      const it = items.find((x) => x.id === id); if (!it) return;
+      if (!on[it.kind]) { on[it.kind] = true; buildPanel(); }
+      picked = it; renderInfo(); fly();
+    },
   };
 }

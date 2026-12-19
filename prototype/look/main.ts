@@ -410,42 +410,73 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   if (resolved > 0.0) {
     let R = max(sp.rpx, 0.5);
     let t = frame.time;
-    // a corona of soft streamers round the limb
-    let ang = atan2(inp.off.y, inp.off.x);
-    let rays = 0.6 + 0.4 * fbm3(vec3f(cos(ang) * 3.0, sin(ang) * 3.0, (r / R) * 0.8 - t * 0.03));
-    let corona = exp(-max(r - R, 0.0) / (R * 0.35)) * rays * 0.6 * resolved;
-    out = vec4f(1.0 - exp(-(col + mix(sp.rgb, vec3f(1.0), 0.4) * corona * fade)), 0.0);
+    let o = h33(vec3f(f32(sp.id % 9973u), f32(sp.id / 9973u), 7.0));
+    // a direction on the star's own turning frame, from a screen offset (mu: how far it faces the camera)
+    let spin = t * (0.004 + 0.004 * o.y) + o.z * 6.2831853;   // one turn in about 13 to 26 minutes
+    let q = inp.off / R;
+    let x2 = min(dot(q, q), 1.0);
+    let mu = sqrt(1.0 - x2);
+    let qn = q / max(length(q), 1e-6);
+    var n = q.x * frame.camRight.xyz - q.y * frame.camUp.xyz - mu * frame.camFwd.xyz;
+    if (r >= R) { n = qn.x * frame.camRight.xyz - qn.y * frame.camUp.xyz; }   // past the limb: the rim direction
+    n = rotY(rotX(n, (o.x - 0.5) * 1.4), spin);
+    let detail = smoothstep(8.0, 60.0, R);   // small discs stay plain, so they do not shimmer
+    let cool = smoothstep(0.0, 0.25, sp.rgb.r - sp.rgb.b);   // spots on stars cooler than about 6,500 K only
+
+    // active regions: belts either side of the equator where bright plage, loops and spots gather
+    let bl = (abs(n.y) - 0.3) / 0.16;
+    let belt = exp(-bl * bl);
+    let act = smoothstep(0.5, 0.72, fbm3(n * 2.6 + 7.0)) * (0.35 + 0.65 * belt);
+
+    // past the limb: a fringe of spicules, flame-like prominences over active regions, and the corona
+    let h = (r - R) / R;
+    if (r >= R) {
+      let ring = vec3f(n.x, n.y, n.z);
+      let hair = pow(fbm3(ring * 60.0 + vec3f(0.0, t * 0.02, 0.0)), 2.0);
+      let spic = exp(-h / (0.012 + 0.02 * hair)) * (0.6 + 0.8 * hair);
+      let flameN = fbm3(ring * 9.0 + vec3f(h * 6.0, -t * 0.01, h * 3.0));
+      let prom = smoothstep(0.55, 0.8, flameN) * act * exp(-h / 0.06) * smoothstep(0.0, 0.01, h) * 1.6;
+      let rays = 0.6 + 0.4 * fbm3(ring * 3.0 + vec3f(0.0, 0.0, h * 0.8 - t * 0.03));
+      let corona = exp(-h / 0.35) * rays * 0.5;
+      let warm = mix(sp.rgb, vec3f(1.0, 0.55, 0.3) * length(sp.rgb), 0.35);   // emission past the edge runs warmer
+      let glow = (warm * (spic + prom) * detail + mix(sp.rgb, vec3f(1.0), 0.4) * corona) * resolved;
+      out = vec4f(1.0 - exp(-(col + glow * fade)), 0.0);
+    } else {
+      out = vec4f(1.0 - exp(-col), 0.0);
+    }
+
     if (r < R + 1.0) {
-      // the globe: a sphere facing the camera, turning on a tilted axis of its own
-      let q = inp.off / R;
-      let x2 = min(dot(q, q), 1.0);
-      let mu = sqrt(1.0 - x2);                              // cosine of the angle to the line of sight
-      // the surface normal in world space: circling the star shows its other side
-      var n = q.x * frame.camRight.xyz - q.y * frame.camUp.xyz - mu * frame.camFwd.xyz;
-      let o = h33(vec3f(f32(sp.id % 9973u), f32(sp.id / 9973u), 7.0));
-      n = rotX(n, (o.x - 0.5) * 1.4);                         // axis tilt
-      n = rotY(n, t * (0.004 + 0.004 * o.y) + o.z * 6.2831853); // one turn in about 13 to 26 minutes
-      let detail = smoothstep(8.0, 60.0, R);                 // small discs get no cells, so they do not shimmer
-      let gran = cells(n * 16.0, t * 0.15);
-      let fine = fbm3(n * 48.0 + t * 0.05);
-      let mottle = fbm3(n * 5.0 + vec3f(0.0, 0.0, t * 0.01));
-      // dark spots in two belts either side of the equator
-      let lat = n.y;
-      let bl = (abs(lat) - 0.35) / 0.12;
-      let belt = exp(-bl * bl);
-      let spotField = fbm3(n * 7.0 + 13.0);
-      let cool = smoothstep(0.0, 0.25, sp.rgb.r - sp.rgb.b);   // spots on stars cooler than about 6,500 K only
-      let spot = smoothstep(0.62, 0.70, spotField) * belt * cool;
-      let umbra = smoothstep(0.68, 0.74, spotField) * belt * cool;
-      // faculae: bright patches that show near the limb
-      let fac = smoothstep(0.55, 0.75, mottle) * (1.0 - mu) * 0.5;
-      var b = 1.0 - 0.62 * (1.0 - mu) - 0.12 * (1.0 - mu) * (1.0 - mu);   // limb darkening
-      b *= mix(1.0, 0.72 + 0.42 * gran + 0.12 * (fine - 0.5), detail * (0.4 + 0.6 * mu));
-      b *= 0.92 + 0.16 * mottle;
-      b *= 1.0 - 0.45 * spot - 0.35 * umbra;
-      b += fac * detail;
-      let tint = mix(sp.rgb, vec3f(1.0), 0.08 + 0.3 * mu);    // the centre runs hotter and whiter, the star keeps its colour
-      let disc = 1.0 - exp(-tint * max(b, 0.0) * 3.5);       // the surface is blinding: pushed near white, texture kept
+      // the surface: swirling fibres drawn by a warped field, bright plage and loops in the active belts,
+      // dark filaments, spots on cool stars, and a bright rim
+      let w = vec3f(fbm3(n * 3.0 + vec3f(0.0, 0.0, t * 0.004)), fbm3(n * 3.0 + vec3f(5.2, 1.3, 2.8)), fbm3(n * 3.0 + vec3f(1.7, 9.2, 4.1)));
+      let field = fbm3(n * 7.0 + w * 2.8);
+      let rid = 1.0 - abs(2.0 * noise3(n * 26.0 + w * 4.0) - 1.0);
+      let fibres = pow(rid, 4.0);
+      let rid2 = 1.0 - abs(2.0 * noise3(n * 55.0 + w * 6.0 + 3.0) - 1.0);
+      let fine = pow(rid2, 6.0);
+      let filN = 1.0 - abs(2.0 * noise3(n * 8.0 + w * 2.0 + 11.0) - 1.0);
+      let filament = pow(filN, 14.0) * smoothstep(0.45, 0.6, fbm3(n * 4.0 + 3.0));
+      let loopN = 1.0 - abs(2.0 * noise3(n * 18.0 + w * 3.0 + 21.0) - 1.0);
+      let loops = pow(loopN, 10.0) * act;
+      let spotF = fbm3(n * 7.0 + 13.0);
+      let spot = smoothstep(0.6, 0.68, spotF) * act * cool;
+      let umbra = smoothstep(0.66, 0.72, spotF) * act * cool;
+
+      var v = 0.55 + 0.35 * (field - 0.5) * 2.0;
+      v += detail * (0.28 * fibres + 0.18 * fine - 0.1);
+      v += act * (0.35 + 0.25 * field) * detail + loops * 1.4 * detail;
+      v -= filament * 0.55 * detail;
+      v *= 1.0 - 0.55 * spot - 0.4 * umbra;
+      v *= 0.62 + 0.38 * pow(mu, 0.4);                         // limb darkening, gentle
+      v += exp(-mu * 9.0) * 0.55;                                // and the bright rim of the edge
+      // colour: shadows deepen toward a saturated version of the star's colour, highlights run to white
+      // like a filtered photograph: the star's colour pushed to full saturation, shadows a deep version of it
+      let lum = dot(sp.rgb, vec3f(0.2126, 0.7152, 0.0722));
+      let sat = clamp(mix(vec3f(lum), sp.rgb, 2.6), vec3f(0.0), vec3f(1.3));
+      let deep = sat * sat * sat * 0.35;
+      var c = mix(deep, sat, smoothstep(0.15, 0.75, v));
+      c = mix(c, vec3f(1.0, 0.97, 0.9), smoothstep(1.05, 1.8, v) * 0.8);
+      let disc = 1.0 - exp(-c * max(v, 0.0) * 2.6);
       let edge = clamp(R + 0.5 - r, 0.0, 1.0) * resolved;
       out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
     }
@@ -523,8 +554,12 @@ let overrideExposure: number | null = null; // variant D: set by dragging its sl
 let certaintyColour = false; // variant D's toggle
 let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
-const EXP_TOP = 4.4; // the owner: above about 60 % of the old range (10^2 to 10^6) the picture falls apart
-const cameraExposureD = () => Math.min(Math.pow(10, EXP_TOP), 2000 * Math.pow(1 + len3(cam.pos) / 500, 1.0)); // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
+const EXP_TOP = 3.44; // the owner, twice: the slider stops at 60 % of 60 % of the first range (10^2 to 10^6)
+// following the camera: the crowded inner galaxy looks best at the bottom (10^2), the outer parts at about 10^3
+const cameraExposureD = () => {
+  const dc = Math.hypot(cam.pos[0] - R0, cam.pos[1], cam.pos[2] + ZSUN);
+  return Math.pow(10, 2 + 0.96 * Math.min(1, Math.max(0, (dc - 3000) / 5000)));
+}; // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
@@ -678,10 +713,10 @@ async function main() {
     const lookFrom = add3(cam.pos, mul3(forward(), Math.max(len3(sub3(cam.pos, [0, 0, 0])), 50)));
     let to: V3, lookTo: V3;
     if (view === "sun") {
-      // a little behind the Sun (about 2,000 AU), so the Sun sits low in view and can be clicked and circled
+      // a little behind the Sun (about 2,000 AU), so the Sun is in view and can be clicked and circled
       lookTo = meta.named.Betelgeuse ? mul3(norm3(add3(meta.named.Betelgeuse.pos, meta.named.Rigel?.pos ?? [0, 0, 0])), 100) : [-100, -60, -20];
       const ahead = norm3(lookTo), side = norm3(cross3(ahead, [0, 0, 1])), up = cross3(side, ahead);
-      to = add3(mul3(ahead, -0.01), mul3(up, 0.0022));
+      to = add3(mul3(ahead, -0.01), mul3(up, -0.00116));   // the Sun sits 40 % down from the top
     } else if (view === "flight") {
       to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
     } else {
@@ -733,8 +768,11 @@ async function main() {
   canvas.addEventListener("pointerup", () => { dragging = false; });
   canvas.addEventListener("pointermove", (e) => {
     if (!dragging) return;
+    // a single jump of hundreds of pixels is a bogus event (seen on the click that focuses the window): skip it,
+    // and the step back that follows it, or the view flicks away and back
+    if (Math.abs(e.clientX - lx) > 200 || Math.abs(e.clientY - ly) > 200) { lx = e.clientX; ly = e.clientY; return; }
     const k = cam.fov / canvas.clientHeight;
-    const T = selected && Number.isFinite(selected.pos[0]) ? selected.pos : null;
+    const T = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
     const v = T ? sub3(cam.pos, T) : null;
     if (T && v && len3(v) > 1e-9) {
       // a star is selected: dragging pivots the view round it, keeping the distance
@@ -1764,7 +1802,7 @@ async function main() {
   let hits: Rec[] = [], hitIdx = 0, sTimer = 0, sSeq = 0;
   function renderHits() {
     sList.innerHTML = hits.map((h, i) => {
-      const dim = h.row === null || h.row === undefined ? (h.sun ? "" : " dim") : "";
+      const dim = h.row === null || h.row === undefined ? (h.sun || h.structure !== undefined ? "" : " dim") : "";
       const sub = h.why ? h.why : [h.long, ...(h.also ?? [])].filter(Boolean).join(", ") + (h.mag !== null && h.mag !== undefined ? `${h.long || h.also?.length ? ", " : ""}V ${Number(h.mag).toFixed(1)}` : "");
       return `<div class="hit${i === hitIdx ? " on" : ""}${dim}" data-i="${i}"><div>${esc(h.label)}</div><div class="hs">${esc(sub)}</div></div>`;
     }).join("");
@@ -1778,7 +1816,9 @@ async function main() {
       if (!q.trim()) { hits = []; renderHits(); return; }
       const r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}`)).json();
       if (seq !== sSeq) return;
-      hits = Array.isArray(r) ? r : []; hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun)); renderHits();
+      // structures are searchable too, listed first
+      const st = (structs?.search(q) ?? []).slice(0, 3).map((x) => ({ structure: x.id, label: x.label, long: x.kind }));
+      hits = [...st, ...(Array.isArray(r) ? r : [])]; hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
     }, 80);
   });
   sInput.addEventListener("keydown", (e) => {
@@ -1790,6 +1830,9 @@ async function main() {
   });
   sInput.addEventListener("blur", () => setTimeout(() => { hits = []; renderHits(); }, 100));
   function choose(h: Rec) {
+    if (h.structure !== undefined) {
+      sInput.value = ""; hits = []; renderHits(); sInput.blur(); closeCard(); structs?.choose(h.structure); return;
+    }
     if (h.sun) {
       sInput.value = ""; hits = []; renderHits(); sInput.blur(); selectSun(true); return;
     }
