@@ -126,6 +126,7 @@ struct Frame {
   maxQ: u32, certainty: u32, glowStart: f32, glowSize: f32,
   time: f32, tone: u32, seed: u32, pad0: u32,
   background: vec4f,
+  camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns
 };
 @group(0) @binding(0) var<uniform> frame: Frame;
 `;
@@ -417,12 +418,13 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       let q = inp.off / R;
       let x2 = min(dot(q, q), 1.0);
       let mu = sqrt(1.0 - x2);                              // cosine of the angle to the line of sight
-      var n = vec3f(q.x, -q.y, mu);
+      // the surface normal in world space: circling the star shows its other side
+      var n = q.x * frame.camRight.xyz - q.y * frame.camUp.xyz - mu * frame.camFwd.xyz;
       let o = h33(vec3f(f32(sp.id % 9973u), f32(sp.id / 9973u), 7.0));
-      n = rotX(n, (o.x - 0.5) * 1.4);                       // axis tilt
-      n = rotY(n, t * (0.04 + 0.05 * o.y) + o.z * 6.2831853); // rotation
+      n = rotX(n, (o.x - 0.5) * 1.4);                         // axis tilt
+      n = rotY(n, t * (0.004 + 0.004 * o.y) + o.z * 6.2831853); // one turn in about 13 to 26 minutes
       let detail = smoothstep(8.0, 60.0, R);                 // small discs get no cells, so they do not shimmer
-      let gran = cells(n * 16.0, t * 0.6);
+      let gran = cells(n * 16.0, t * 0.15);
       let fine = fbm3(n * 48.0 + t * 0.05);
       let mottle = fbm3(n * 5.0 + vec3f(0.0, 0.0, t * 0.01));
       // dark spots in two belts either side of the equator
@@ -512,12 +514,15 @@ let meta: Meta;
 let qHist = new Uint32Array(256);
 let loaded = 0;
 let exposure = 2500;
+const SPEED_MIN = 1e-7, SPEED_MAX = 3000;   // parsecs a second: about 0.02 AU/s to 10,000 ly/s
+let speedScaled = true, absSpeed = 1;
 let controlExposure = 2500; // variant B's slider
 let overrideExposure: number | null = null; // variant D: set by dragging its slider, null = follow the camera
 let certaintyColour = false; // variant D's toggle
 let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
-const cameraExposureD = () => 2000 * Math.pow(1 + len3(cam.pos) / 500, 1.0); // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
+const EXP_TOP = 4.4; // the owner: above about 60 % of the old range (10^2 to 10^6) the picture falls apart
+const cameraExposureD = () => Math.min(Math.pow(10, EXP_TOP), 2000 * Math.pow(1 + len3(cam.pos) / 500, 1.0)); // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 
@@ -556,7 +561,7 @@ async function main() {
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const frameBuf = device.createBuffer({ size: 160, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const frameBuf = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
@@ -740,7 +745,12 @@ async function main() {
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     if (e.altKey) cam.fov = Math.max(2 * Math.PI / 180, Math.min(110 * Math.PI / 180, cam.fov * Math.exp(e.deltaY * 0.001)));
-    else cam.speed = Math.max(0.001, Math.min(1000, cam.speed * Math.exp(-e.deltaY * 0.002)));
+    else {
+      const k = Math.exp(-e.deltaY * 0.002);
+      if (speedScaled) cam.speed = Math.max(0.001, Math.min(1000, cam.speed * k));
+      else absSpeed = Math.max(SPEED_MIN, Math.min(SPEED_MAX, absSpeed * k));
+      syncSpeed();
+    }
   }, { passive: false });
   document.querySelectorAll<HTMLButtonElement>("#views button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
@@ -863,6 +873,35 @@ async function main() {
     const hide = overrideExposure === null;
     if (expAuto && expAuto.classList.contains("hidden") !== hide) expAuto.classList.toggle("hidden", hide);
   }
+  // ---------- speed: a slider, and a toggle for the distance-based behaviour ----------
+  function speedText() {
+    if (speedScaled) return `× ${sig(cam.speed, 2)}`;
+    const pc = absSpeed, au = pc / 4.8481e-6;
+    return au < 1000 ? `${sig(au, 2)} AU/s` : `${sig(pc * PC_IN_LY, 2)} ly/s`;
+  }
+  let speedInput: HTMLInputElement | null = null, speedLabel: HTMLSpanElement | null = null, speedToggle: HTMLButtonElement | null = null;
+  function syncSpeed() {
+    if (!speedInput) return;
+    const v = speedScaled ? Math.log10(cam.speed) : Math.log10(absSpeed);
+    speedInput.min = String(speedScaled ? -3 : Math.log10(SPEED_MIN)); speedInput.max = String(speedScaled ? 3 : Math.log10(SPEED_MAX));
+    if (document.activeElement !== speedInput) speedInput.value = String(v);
+    speedLabel!.textContent = speedText();
+    speedToggle!.classList.toggle("on", speedScaled);
+  }
+  function buildSpeed() {
+    const el = document.getElementById("speed")!;
+    el.innerHTML = "";
+    const lab = document.createElement("span"); lab.textContent = "Speed";
+    const inp = document.createElement("input"); inp.type = "range"; inp.step = "0.01";
+    inp.oninput = () => { const x = Math.pow(10, Number(inp.value)); if (speedScaled) cam.speed = x; else absSpeed = x; syncSpeed(); };
+    const val = document.createElement("span"); val.className = "val";
+    const tog = document.createElement("button"); tog.textContent = "Scale with distance";
+    tog.dataset.tip = "On: speed grows with distance from the Sun, and shrinks near the selected star. Off: the slider sets a fixed speed.";
+    tog.onclick = () => { speedScaled = !speedScaled; syncSpeed(); };
+    el.append(lab, inp, val, tog);
+    speedInput = inp; speedLabel = val; speedToggle = tog;
+    syncSpeed();
+  }
   function buildExposure() {
     const el = document.getElementById("exposure")!;
     expInput = null; expAuto = null;
@@ -870,7 +909,7 @@ async function main() {
       el.classList.remove("hidden");
       el.innerHTML = "";
       const lab = document.createElement("span"); lab.textContent = "Exposure";
-      const inp = document.createElement("input"); inp.type = "range"; inp.min = "2"; inp.max = "6"; inp.step = "0.01";
+      const inp = document.createElement("input"); inp.type = "range"; inp.min = "2"; inp.max = String(EXP_TOP); inp.step = "0.01";
       inp.oninput = () => { overrideExposure = Math.pow(10, Number(inp.value)); };
       const auto = document.createElement("button"); auto.textContent = "Follow camera";
       auto.onclick = () => { overrideExposure = null; };
@@ -1030,7 +1069,7 @@ async function main() {
   }
 
   // ---------- frame ----------
-  const fdata = new ArrayBuffer(160);
+  const fdata = new ArrayBuffer(192);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   const t0 = performance.now();
@@ -1047,7 +1086,8 @@ async function main() {
     const { f, r, u } = basis();
     let near = Math.max(2, len3(cam.pos));
     if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.max(ds, 1e-8); }
-    let v = (keys.has("shift") ? 6 : 1) * cam.speed * near * 0.25 * dt;
+    // speed: a multiplier on the distance-based speed, or a fixed speed in parsecs a second
+    let v = (keys.has("shift") ? 6 : 1) * (speedScaled ? cam.speed * near * 0.25 : absSpeed) * dt;
     const mv: V3 = [0, 0, 0];
     const addv = (d: V3, s: number) => { mv[0] += d[0] * s; mv[1] += d[1] * s; mv[2] += d[2] * s; };
     if (keys.has("w")) addv(f, v); if (keys.has("s")) addv(f, -v);
@@ -1074,6 +1114,7 @@ async function main() {
     ff[26] = look.glowStart; ff[27] = look.glowSize;
     ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1 / Math.tan(cam.fov / 2);
+    { const B = basis(); ff.set([...B.r, 0, ...B.u, 0, ...B.f, 0], 36); }
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     const enc = device.createCommandEncoder();
@@ -1359,7 +1400,7 @@ async function main() {
     const W = 340, far = Number.isFinite(f.far) ? f.far : f.d * 4;
     const lo = f.near * 0.85, hi = far * 1.08;
     const X = (pc: number) => 10 + (Math.min(pc, hi) - lo) / (hi - lo) * (W - 20);
-    const sn = r.distance_near_pc, sf = r.distance_far_pc;
+    const sn = r.distance_near_pc, sf = r.distance_far_pc ?? Infinity;   // null: no far limit
     return `<svg class="viz" width="${W}" height="46" viewBox="0 0 ${W} 46">
       <line x1="10" y1="20" x2="${W - 10}" y2="20" stroke="#3a4150"/>
       <g${tip(h["Distance range the atlas vouches for"] ?? "")}><rect x="${X(f.near)}" y="13" width="${X(far) - X(f.near)}" height="14" rx="3" fill="rgba(140,190,255,0.22)"/>
@@ -1519,6 +1560,7 @@ async function main() {
     if (!selected) return;
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
+    if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
     if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); return; }
     if (cardLook.key === "D") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
@@ -1566,8 +1608,14 @@ async function main() {
   async function openRow(row: number, then?: "jump") {
     selected = { row, pos: [NaN, NaN, NaN], rec: null }; more = false;
     renderCard();
-    const res = await fetch(`/api/card?row=${row}`);
-    const rec = await res.json();
+    let res: Response, rec: Rec;
+    try { res = await fetch(`/api/card?row=${row}`); rec = await res.json(); }
+    catch (e) {
+      // a record that cannot be read must say so, not hang on "Reading the record"
+      if (selected?.row !== row) return;
+      selected.rec = { catalogue: "?", error: `The record for row ${row} could not be read (${(e as Error).message}).` };
+      renderCard(); return;
+    }
     if (selected?.row !== row) return;
     selected.rec = res.ok ? rec : { catalogue: "?", error: rec.error };
     if (res.ok) selected.pos = [rec.x, rec.y, rec.z];
@@ -1729,6 +1777,7 @@ async function main() {
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);
+  buildSpeed();
   go("sun"); anim!.dur = 1; // start at the Sun looking at Orion
   requestAnimationFrame(frame);
 }

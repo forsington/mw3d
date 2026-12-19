@@ -16,6 +16,7 @@ in that file since ticket #15).
 import gzip
 import html.parser
 import json
+import math
 import os
 import pathlib
 import re
@@ -360,12 +361,22 @@ def main():
         "naked_eye_neither": summary.get("naked_eye_neither"),
     }
 
+    def finite(v):
+        # JSON has no Infinity or NaN: an open far end (distance_far_pc) goes out as null
+        if isinstance(v, float) and not math.isfinite(v):
+            return None
+        if isinstance(v, dict):
+            return {k: finite(x) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            return [finite(x) for x in v]
+        return v
+
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
         def send(self, obj, code=200):
-            b = json.dumps(obj, ensure_ascii=False, default=float).encode()
+            b = json.dumps(finite(obj), ensure_ascii=False, default=float, allow_nan=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(b)))

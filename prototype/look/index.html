@@ -40,6 +40,11 @@
   body.D #certainty input { width: 180px; }
   body.D #exposure { position: fixed; left: 14px; bottom: 44px; display: flex; gap: 8px; align-items: center; }
   body.D #exposure input { width: 180px; }
+  #speed { position: fixed; left: 14px; bottom: 74px; display: flex; gap: 8px; align-items: center; }
+  #speed input { width: 180px; }
+  #speed .val { min-width: 64px; color: #8b94a3; font-variant-numeric: tabular-nums; }
+  #speed button { opacity: 0.55; }
+  #speed button.on { opacity: 1; }
   body.D #markers { position: fixed; left: 14px; top: 40px; }
   body.D #legend { position: fixed; left: 14px; bottom: 76px; }
   body.D #perf { opacity: 0.6; }
@@ -142,6 +147,7 @@
   #widened button { padding: 2px 8px; border-color: rgba(255,176,64,0.5); }
   body.widened #certainty input { accent-color: #ffb040; }
   body.widened.D #exposure { bottom: 86px; }
+  body.widened #speed { bottom: 116px; }
   body.widened.D #legend { bottom: 118px; }
   body.sheet-open #views { right: 400px !important; }
   body.sheet-open #perf { right: 400px; }
@@ -160,6 +166,7 @@
 <div id="certainty" class="ui"></div>
 <div id="markers" class="ui"></div>
 <div id="exposure" class="ui hidden"></div>
+<div id="speed" class="ui"></div>
 <div id="legend" class="ui hidden"></div>
 <div id="dials" class="ui hidden"></div>
 <div id="perf" class="ui"></div>
