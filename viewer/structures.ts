@@ -29,6 +29,7 @@ const KINDS: { k: Kind; name: string; colour: string }[] = [
   { k: "arms", name: "Spiral arms and bar", colour: "150,165,200" },
 ];
 const COL: Record<Kind, string> = Object.fromEntries(KINDS.map((k) => [k.k, k.colour])) as Record<Kind, string>;
+const kindOne = (it: Item) => it.extra?.centre ? "Centre of the galaxy" : KIND_ONE[it.kind];
 const KIND_ONE: Record<Kind, string> = {
   const: "Constellation", glob: "Globular cluster", open: "Open cluster", assoc: "Young association", cloud: "Star-forming cloud",
   wave: "Gas structure", bubble: "Cavity in the gas", arms: "Model of the galaxy",
@@ -40,6 +41,22 @@ export const ZONES = [
   { key: "C", name: "Quiet" },
 ] as const;
 type ZoneKey = (typeof ZONES)[number]["key"];
+
+// Ticket #30: which labels a first-time visitor sees, three takes (?labels=A|B|C). In all three, labels never overlap:
+// they are placed in screen space in order of rank, a label that would cover a higher-ranked one is left out, and
+// a label already shown keeps its place unless something outranks it (a new label needs more room than a shown one).
+//   A Famous first  a handful of headline names at the start; the rest appear as they grow big on screen
+//   B Declutter     every name competes for room, ranked by fame and size, at most about two dozen at once
+//   C On hover      only the headline names; any other name shows when pointed at, picked, or flown right up to
+export const TAKES = [
+  { key: "A", name: "Famous first" },
+  { key: "B", name: "Declutter" },
+  { key: "C", name: "On hover" },
+] as const;
+type TakeKey = (typeof TAKES)[number]["key"];
+
+// a label from the markers (star names, the Sun, distance rings), placed with the structures' labels
+export type MarkerLabel = { text: string; x: number; y: number; prio: number; fill: string; size: number };
 
 type Item = {
   id: number; kind: Kind; name: string; also: string; c: V3;
@@ -88,15 +105,61 @@ const FAMOUS = new Set([
   "Cepheus", "CygnusX", "Aquila Rift", "Maddalena", "Mon R2", "Vela C", "Serpens",
 ]);
 
+// the headline names: labelled from the start in every take (arms and the galactic centre only once pulled out)
+const HEADLINE = new Set([
+  "const:Orion", "const:Ursa Major", "const:Cassiopeia", "const:Cygnus", "const:Scorpius", "const:Crux",
+  "open:Pleiades", "glob:Omega Centauri", "glob:47 Tucanae",
+  "arms:Galactic centre", "arms:Norma arm", "arms:Scutum-Centaurus arm", "arms:Sagittarius-Carina arm", "arms:Local arm",
+  "arms:Perseus arm", "arms:Outer arm",
+]);
+
+type Box = [number, number, number, number];
+// text widths measured once per string, in the overlay's font
+const widths = new Map<string, number>();
+let measure: CanvasRenderingContext2D | null = null;
+function textWidth(s: string, size: number, italic: boolean, caps: boolean) {
+  const k = `${size}|${italic ? 1 : 0}|${caps ? 1 : 0}|${s}`;
+  let w = widths.get(k);
+  if (w === undefined) {
+    measure ??= document.createElement("canvas").getContext("2d")!;
+    measure.font = `${italic ? "italic " : ""}${size}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`;
+    w = measure.measureText(s).width + (caps ? s.length * 0.12 * size : 0);
+    widths.set(k, w);
+  }
+  return w;
+}
+
 export function createStructures(ctx: Ctx) {
   const params = new URLSearchParams(location.search);
   let zones: ZoneKey = (ZONES.find((z) => z.key === params.get("zones"))?.key ?? "A") as ZoneKey;
+  const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels"))?.key ?? "A") as TakeKey;
   const on: Record<Kind, boolean> = { const: true, glob: true, open: true, assoc: true, cloud: true, wave: true, bubble: true, arms: true };
   let open = false;
   let data: Data | null = null;
   const items: Item[] = [];
   let hovered: Item | null = null, picked: Item | null = null;
-  let lastShown = new Set<number>();
+  // per name: placed this frame, and how far faded in
+  let labelState = new Map<string, { on: boolean; vis: number; want: number }>();
+  let lastDraw = performance.now();
+  // who gets a label at all, before the room on screen is shared out. px is how big the thing is on screen; a label
+  // already shown stays down to a lower size than it needs to appear, so it does not blink at the threshold
+  function eligible(tier: number, px: number, was: boolean) {
+    if (tier === 1 || take === "B") return true;
+    const k = was ? 0.75 : 1;
+    if (take === "A") return px >= (tier === 2 ? 16 : 90) * k;
+    return px >= 160 * k;
+  }
+  // panels floating over the sky (the star's tag, the structure's info) keep labels out from under them
+  function obstacles(): Box[] {
+    const out: Box[] = [];
+    for (const id of ["tag", "sinfo"]) {
+      const el = document.getElementById(id);
+      if (!el || el.classList.contains("hidden")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width) out.push([r.left, r.top, r.right, r.bottom]);
+    }
+    return out;
+  }
   let mouse: [number, number] = [-1e4, -1e4];
   addEventListener("pointermove", (e) => { mouse = [e.clientX, e.clientY]; });
 
@@ -170,6 +233,8 @@ export function createStructures(ctx: Ctx) {
       }
       items.push({ id: id++, kind: "arms", name: `${a.name} arm`, also: "", c: mid[mid.length >> 1], pts: mid, edges: [e1, e2], ext, famous: true, extra: { width: a.width_kpc } });
     }
+    // the galactic centre: a point, labelled and searchable
+    items.push({ id: id++, kind: "arms", name: "Galactic centre", also: "Sagittarius A*", c: [R0, 0, -ZSUN], famous: true, extra: { centre: true } });
     // the bar, Wegg et al. 2015: half-length 5 kpc at about 30 degrees to the Sun-centre line, near end at positive longitude
     const ang = (d.bar.angle_deg[0] + d.bar.angle_deg[1]) / 2 * Math.PI / 180, L = d.bar.half_length_kpc * 1000;
     items.push({ id: id++, kind: "arms", name: "Bar", also: "", c: [R0, 0, -ZSUN], famous: true,
@@ -241,6 +306,7 @@ export function createStructures(ctx: Ctx) {
   function oneLine(it: Item) {
     if (it.kind === "const") { const s = constStats(it); return s.hidden ? `${s.hidden} of ${s.segs} lines lack a drawn star` : `${s.stars} stars`; }
     if (it.kind === "bubble") return "Edge 250 to 1,000 light-years from the Sun";
+    if (it.extra?.centre) return ly(len3(it.c));
     if (it.kind === "arms") return "Model, not a catalogue";
     return ly(len3(it.c));
   }
@@ -281,13 +347,17 @@ export function createStructures(ctx: Ctx) {
       rows.push("A cavity of hot, thin gas round the Sun", "Its inner edge lies 250 to 1,000 light-years away");
       how = "The surface is the inner edge of its dust shell, smoothed.";
       source = "Pelgrims et al. 2020, from the Lallement et al. 2019 dust map, CC0";
+    } else if (it.extra?.centre) {
+      rows.push(`${ly(d)} from the Sun`, "Sagittarius A*, the black hole at the centre, lies here");
+      how = "A point, at the distance the atlas uses for the centre.";
+      source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
     } else {
       if (it.name === "Bar") { rows.push("Half-length 16,000 light-years, about 30 degrees to the line from the Sun to the centre"); source = "Wegg et al. 2015"; }
       else { rows.push(`About ${ly(it.extra!.width * 1000)} wide`); source = "Reid et al. 2019, log-periodic fit to masers"; }
       how = "A model fitted to tracers, drawn only when pulled out.";
     }
     return `<div class="h"><span class="sw" style="background:rgb(${COL[it.kind]})"></span><b>${esc(it.name)}</b></div>
-      <div class="k">${KIND_ONE[it.kind]}${it.also ? `, ${esc(it.also)}` : ""}</div>
+      <div class="k">${kindOne(it)}${it.also ? `, ${esc(it.also)}` : ""}</div>
       ${rows.map((r) => `<div>${esc(r)}</div>`).join("")}
       <div class="how">${esc(how)}</div>${src(esc(source))}`;
   }
@@ -312,14 +382,14 @@ export function createStructures(ctx: Ctx) {
 
   // ---------- drawing ----------
   type Proj = (p: V3) => [number, number] | null;
-  function draw(project: Proj): string {
+  function draw(project: Proj, markerLabels: MarkerLabel[] = []): string {
     if (!data) return "";
     const cam = ctx.camPos(), W = ctx.width(), H = ctx.height();
     const f = H / 2 / Math.tan(ctx.fov() / 2);
     const sunD = len3(cam);
     let defs = "", back = "", mid = "", front = "";
     let insideAssoc = 0; // B: standing inside a young association
-    const labels: { it: Item; x: number; y: number; prio: number; anchor: "start" | "middle"; size: number; italic?: boolean; caps?: boolean; alpha: number }[] = [];
+    const labels: { it: Item; x: number; y: number; prio: number; anchor: "start" | "middle"; size: number; italic?: boolean; caps?: boolean; alpha: number; px?: number }[] = [];
     const hits: { it: Item; x: number; y: number; r: number }[] = [];
     const segHits: { it: Item; a: [number, number]; b: [number, number] }[] = [];
     const focus = (it: Item) => it === hovered || it === picked;
@@ -410,14 +480,24 @@ export function createStructures(ctx: Ctx) {
         const inside = sunD < shellR;
         const anchor: V3 = [0, 0, g.r_pc[rows - 1][0]];   // the top of the shell
         const s = inside ? null : project(anchor);
-        if (s) { labels.push({ it, x: s[0], y: s[1], prio: 70, anchor: "middle", size: 11, alpha: a, caps: zones === "B" }); hits.push({ it, x: s[0], y: s[1], r: 10 }); }
+        if (s) { labels.push({ it, x: s[0], y: s[1], prio: 70, anchor: "middle", size: 11, alpha: a, caps: zones === "B", px: f * 300 / Math.max(sunD, 1) }); hits.push({ it, x: s[0], y: s[1], r: 10 }); }
       }
     }
 
+    // ----- the galactic centre: a small cross and a label, from anywhere -----
+    if (on.arms) {
+      const it = items.find((i) => i.extra?.centre)!, s = project(it.c);
+      if (s && !offscreen(s[0], s[1], 0)) {
+        const F = focus(it);
+        front += `<path d="M${s[0] - 3} ${s[1]}h6M${s[0]} ${s[1] - 3}v6" stroke="rgba(${COL.arms},${F ? 0.9 : 0.5})"/>`;
+        labels.push({ it, x: s[0] + 7, y: s[1] + 4, prio: 74, anchor: "start", size: 11, alpha: 1, px: 0 });
+        hits.push({ it, x: s[0], y: s[1], r: 10 });
+      }
+    }
     // ----- spiral arms and bar: only when pulled out -----
     if (on.arms) {
       const a = clamp01((sunD - 2500) / 4000);
-      if (a > 0) for (const it of items) if (it.kind === "arms") {
+      if (a > 0) for (const it of items) if (it.kind === "arms" && !it.extra?.centre) {
         const F = focus(it);
         if (it.axes) {
           // the bar
@@ -426,7 +506,7 @@ export function createStructures(ctx: Ctx) {
             if (zones === "A" || (zones === "C" && F)) mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${e.rx}" ry="${e.ry}" transform="rotate(${e.ang} ${e.x} ${e.y})" stroke="rgba(${COL.arms},${(F ? 0.8 : 0.45) * a})" stroke-dasharray="5 4" fill="none"/>`;
             if (zones === "B") mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${e.rx}" ry="${e.ry}" transform="rotate(${e.ang} ${e.x} ${e.y})" fill="url(#g-arms)" opacity="${a * (F ? 1 : 0.8)}"/>`;
             if (zones === "C") front += `<circle cx="${e.x}" cy="${e.y}" r="2" fill="rgba(${COL.arms},${0.6 * a})"/>`;
-            labels.push({ it, x: e.x, y: e.y - (zones === "B" ? 0 : 10), prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B" });
+            labels.push({ it, x: e.x, y: e.y - (zones === "B" ? 0 : 10), prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B", px: f * 3000 / Math.max(len3(sub3(it.c, cam)), 1) });
             hits.push({ it, x: e.x, y: e.y, r: Math.max(12, Math.min(e.ry, 60)) });
           }
           continue;
@@ -444,7 +524,7 @@ export function createStructures(ctx: Ctx) {
           }
         }
         const s = project(it.c);
-        if (s) { labels.push({ it, x: s[0], y: s[1] - 8, prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B" }); hits.push({ it, x: s[0], y: s[1], r: 14 }); }
+        if (s) { labels.push({ it, x: s[0], y: s[1] - 8, prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B", px: f * 3000 / Math.max(len3(sub3(it.c, cam)), 1) }); hits.push({ it, x: s[0], y: s[1], r: 14 }); }
         // the curve is hoverable along its length
         for (const line of [it.pts!, ...(it.ext ?? [])]) {
           const pr = line.map(project);
@@ -462,7 +542,7 @@ export function createStructures(ctx: Ctx) {
       else if (zones === "B") mid += `<path d="${d}" stroke="rgba(${COL.wave},${(F ? 0.5 : 0.3) * a})" stroke-width="12" stroke-linecap="round" fill="none" filter="url(#soft)"/><path d="${d}" stroke="rgba(${COL.wave},${0.25 * a})" stroke-width="1" fill="none"/>`;
       else mid += `<path d="${d}" stroke="rgba(${COL.wave},${(F ? 0.8 : 0.16) * a})" stroke-width="${F ? 1.4 : 0.8}" ${F ? "" : `stroke-dasharray="2 6"`} fill="none"/>`;
       const s = project(it.c);
-      if (s) { labels.push({ it, x: s[0], y: s[1] - 8, prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B" }); hits.push({ it, x: s[0], y: s[1], r: 12 }); }
+      if (s) { labels.push({ it, x: s[0], y: s[1] - 8, prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B", px: sunD > 400 ? f * 1350 / Math.max(len3(sub3(it.c, cam)), 1) : 0 }); hits.push({ it, x: s[0], y: s[1], r: 12 }); }
       const pr = it.pts!.map(project);
       for (let i = 0; i + 1 < pr.length; i++) { const p = pr[i], q = pr[i + 1]; if (p && q) segHits.push({ it, a: p, b: q }); }
     }
@@ -526,10 +606,13 @@ export function createStructures(ctx: Ctx) {
       const big = Number.isFinite(rOut) ? rOut : 0;
       const prio = (it.famous ? 40 : 0) + Math.min(big, 40) * 0.5 + (it.kind === "glob" ? 4 : it.kind === "assoc" ? 6 : 0);
       if (zones === "B") {
-        if (inside || big > 26 || (it.famous && big > 10) || F) labels.push({ it, x: C[0], y: inside ? H * 0.12 + (it.id % 7) * 16 : C[1] + 4, prio, anchor: "middle", size: 10, caps: true, alpha: a });
+        if (inside || big > 26 || (it.famous && big > 10) || F) labels.push({ it, x: C[0], y: inside ? H * 0.12 + (it.id % 7) * 16 : C[1] + 4, prio, anchor: "middle", size: 10, caps: true, alpha: a, px: big });
       } else {
         const off = zones === "A" ? Math.min(Number.isFinite(rOut) ? Math.max(rIn, 0) : 0, 60) + 5 : 6;
-        if (!inside) labels.push({ it, x: C[0] + off, y: C[1] + 4, prio, anchor: "start", size: zones === "A" ? 11 : 10.5, alpha: a });
+        if (!inside) labels.push({ it, x: C[0] + off, y: C[1] + 4, prio, anchor: "start", size: zones === "A" ? 11 : 10.5, alpha: a,
+          // an association sprawls: its name counts as big from a smaller share of the outline, and not at all once the
+          // outline spans the view (the name at its middle then points at nothing)
+          px: it.axes ? (big < W * 0.35 ? big * 0.4 : 0) : big });
         else if (zones === "A" && it.axes) { const s = project(add3(it.c, it.axes[0])); if (s) labels.push({ it, x: s[0], y: s[1], prio, anchor: "start", size: 11, alpha: a }); }
       }
       if (!inside) hits.push({ it, x: C[0], y: C[1], r: Math.max(8, Math.min(Number.isFinite(rOut) ? rOut : 0, 40)) });
@@ -545,7 +628,7 @@ export function createStructures(ctx: Ctx) {
       // B: no size in the catalogue, so a small soft spot of a fixed 15 pc
       if (zones === "B") mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${Math.max(4, Math.min(18, f * 15 / Math.max(len3(sub3(it.c, cam)), 1))).toFixed(1)}" fill="url(#g-cloud)" opacity="${0.7 * a}"/>`;
       if (zones === "C") front += `<path d="M${C[0] - 2} ${C[1] - 2}l4 4M${C[0] + 2} ${C[1] - 2}l-4 4" stroke="rgba(${COL.cloud},${(F ? 1 : 0.6) * a})"/>`;
-      if (zones !== "B" || it.famous || F) labels.push({ it, x: C[0] + (zones === "B" ? 0 : 6), y: C[1] + 4, prio: it.famous ? 35 : 5, anchor: zones === "B" ? "middle" : "start", size: zones === "B" ? 10 : 10.5, italic: true, caps: zones === "B", alpha: a });
+      if (zones !== "B" || it.famous || F) labels.push({ it, x: C[0] + (zones === "B" ? 0 : 6), y: C[1] + 4, prio: it.famous ? 35 : 5, anchor: zones === "B" ? "middle" : "start", size: zones === "B" ? 10 : 10.5, italic: true, caps: zones === "B", alpha: a, px: f * 10 / Math.max(len3(sub3(it.c, cam)), 1) });
       hits.push({ it, x: C[0], y: C[1], r: 8 });
     }
 
@@ -596,7 +679,7 @@ export function createStructures(ctx: Ctx) {
           if (rings) mid += `<g stroke="rgba(${COL.const},${Math.min(1, op * 1.4)})" fill="none" stroke-width="1">${rings}</g>`;
           const s = project(it.c);
           if (s && !offscreen(s[0], s[1], 0)) {
-            labels.push({ it, x: s[0], y: s[1], prio: 75, anchor: "middle", size: zones === "C" ? 10 : 10.5, caps: true, alpha: a * (zones === "A" ? 0.8 : zones === "B" ? 0.7 : 0.6) });
+            labels.push({ it, x: s[0], y: s[1], prio: 75, anchor: "middle", size: zones === "C" ? 10 : 10.5, caps: true, alpha: a * (zones === "A" ? 0.8 : zones === "B" ? 0.7 : 0.6), px: 10 * (Math.PI / 3) / ctx.fov() });   // the other figures' names come in when zoomed
             hits.push({ it, x: s[0], y: s[1], r: 10 });
           }
         }
@@ -622,43 +705,90 @@ export function createStructures(ctx: Ctx) {
       }
     }
 
-    // ----- labels: greedy, highest priority first, no overlaps -----
-    const cap = zones === "A" ? 70 : zones === "B" ? 30 : 40;
-    const placed: [number, number, number, number][] = [];
-    // a label shown last frame outranks the rest, so panning does not make labels blink in and out
-    const rank = (l: typeof labels[number]) => (focus(l.it) ? 1000 : l.prio) + (lastShown.has(l.it.id) ? 100 : 0);
-    labels.sort((p, q) => rank(q) - rank(p) || p.it.id - q.it.id);
-    let nLab = 0, txt = "";
-    let labelHit: Item | null = null;
-    const shown = new Set<number>();
+    // ----- labels: ranked, placed in screen space, never overlapping (ticket #30) -----
+    type Cand = { key: string; text: string; it: Item | null; x: number; y: number; anchor: "start" | "middle"; size: number;
+      italic: boolean; caps: boolean; fill: string; op: number; rank: number; ok: boolean; px: number; w: number; box: Box };
+    const now = performance.now(), dt = Math.min(0.1, (now - lastDraw) / 1000); lastDraw = now;
+    const base = zones === "A" ? 0.75 : zones === "B" ? 0.7 : 0.5;
+    const cands: Cand[] = [];
+    const add = (c: Omit<Cand, "w" | "box">) => {
+      const w = textWidth(c.text, c.size, c.italic, c.caps);
+      const x0 = c.anchor === "middle" ? c.x - w / 2 : c.x, y0 = c.y - c.size;
+      // wholly on screen, or not at all: a name cut by the edge reads as a different word
+      if (x0 < 4 || x0 + w > W - 4 || y0 < 4 || c.y + 3 > H - 4) return;
+      cands.push({ ...c, w, box: [x0, y0, x0 + w, c.y + 3] });
+    };
     for (const L of labels) {
-      if (shown.has(L.it.id)) continue;
-      const F = focus(L.it);
-      if (!F && nLab >= cap) continue;
-      const s = L.caps ? L.it.name.toUpperCase() : L.it.name;
-      const w = s.length * L.size * (L.caps ? 0.68 : 0.56) + (L.caps ? s.length * 1.2 : 0), h = L.size + 2;
-      const x0 = L.anchor === "middle" ? L.x - w / 2 : L.x, y0 = L.y - L.size;
-      if (x0 + w < 0 || x0 > W || y0 + h < 0 || y0 > H) continue;
-      if (!F && placed.some((r) => x0 < r[2] && x0 + w > r[0] && y0 < r[3] && y0 + h > r[1])) continue;
-      placed.push([x0 - 3, y0 - 2, x0 + w + 3, y0 + h + 2]);
-      shown.add(L.it.id); nLab++;
-      const base = zones === "A" ? 0.75 : zones === "B" ? 0.7 : 0.5;
-      const op = (F ? 1 : base) * L.alpha;
-      const col = L.it.kind === "const" ? "200,208,225" : COL[L.it.kind];
-      txt += `<text x="${L.x.toFixed(1)}" y="${L.y.toFixed(1)}" fill="rgba(${col},${op})" stroke="rgba(0,0,0,${(op * 0.55).toFixed(3)})" font-size="${L.size}" text-anchor="${L.anchor}"${L.italic ? ` font-style="italic"` : ""}${L.caps ? ` letter-spacing="0.12em"` : ""}>${esc(s)}</text>`;
-      if (mx >= x0 - 4 && mx <= x0 + w + 4 && my >= y0 - 4 && my <= y0 + h + 4) labelHit = L.it;
+      const F = focus(L.it), st = labelState.get(L.it.name.toLowerCase());
+      const tier = HEADLINE.has(`${L.it.kind}:${L.it.name}`) ? 1 : L.it.famous && L.it.kind !== "assoc" ? 2 : 3;
+      const ok = F || eligible(tier, L.px ?? 0, st?.on ?? false);
+      if (!ok && !st?.vis) continue;   // a label that stops qualifying is kept a moment, to fade out
+      const text = L.caps ? L.it.name.toUpperCase() : L.it.name;
+      add({ key: L.it.name.toLowerCase(), text, it: L.it, x: L.x, y: L.y, anchor: L.anchor, size: L.size, italic: !!L.italic, caps: !!L.caps,
+        fill: L.it.kind === "const" ? "200,208,225" : COL[L.it.kind], op: (F ? 1 : base) * L.alpha,
+        rank: (F ? 1000 : tier === 1 ? 300 : tier === 2 ? 100 : 0) + L.prio, ok, px: L.px ?? 0 });
     }
+    for (const m of markerLabels) {
+      const rgba = m.fill.match(/[\d.]+/g)!.map(Number);
+      add({ key: m.text.toLowerCase(), text: m.text, it: null, x: m.x, y: m.y, anchor: "start", size: m.size, italic: false, caps: false,
+        fill: rgba.slice(0, 3).join(","), op: rgba[3] ?? 1, rank: m.prio, ok: true, px: 0 });
+    }
+    // one label per name: the Hyades as a cluster and as an association, Orion as a figure and as a cloud
+    const seenKey = new Map<string, Cand>();
+    for (const c of cands) { const o = seenKey.get(c.key); if (!o || (c.ok && !o.ok) || (c.ok === o.ok && c.rank > o.rank)) seenKey.set(c.key, c); }
+    const ranked = [...seenKey.values()];
+    const sticky = (c: Cand) => c.rank + (labelState.get(c.key)?.on ? 8 : 0);
+    ranked.sort((p, q) => sticky(q) - sticky(p) || p.key.localeCompare(q.key));
+    // a shown label keeps its place with a small margin; a new one needs clear room round it, so names do not swap
+    // back and forth while the camera moves
+    const pad = take === "B" ? [5, 12] : [3, 9];
+    const placed: Box[] = [...obstacles()];
+    const hit = (b: Box, m: number) => placed.some((r) => b[0] - m < r[2] && b[2] + m > r[0] && b[1] - m < r[3] && b[3] + m > r[1]);
+    const cap = take === "B" ? 24 : 60;
+    const keep = new Set<string>(), want = new Map<string, number>();
+    let nLab = 0;
+    for (const c of ranked) {
+      const F = c.it ? focus(c.it) : false, st = labelState.get(c.key), was = st?.on ?? false;
+      if (!c.ok || (!F && nLab >= cap)) continue;
+      if (hit(c.box, was ? pad[0] : pad[1])) continue;
+      // a new name has to have had room for a moment before it shows, so one that just lost its place cannot blink back
+      if (!was && !F) {
+        const since = st?.want || now;
+        want.set(c.key, since);
+        if (now - since < 350) continue;
+      }
+      placed.push(c.box); keep.add(c.key); nLab++;
+    }
+    // fade in and out; a new label waits until whatever it would cover has faded
+    const fading = ranked.filter((c) => !keep.has(c.key) && (labelState.get(c.key)?.vis ?? 0) > 0.02);
+    const covers = (a: Box, b: Box) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+    let txt = "";
+    let labelHit: Item | null = null;
+    const next = new Map<string, { on: boolean; vis: number; want: number }>();
+    for (const c of ranked) {
+      const st = labelState.get(c.key) ?? { on: false, vis: 0, want: 0 };
+      const on = keep.has(c.key);
+      const blocked = on && !st.on && fading.some((o) => covers(o.box, c.box));
+      const vis = on ? (blocked ? st.vis : Math.min(1, st.vis + dt / 0.18)) : Math.max(0, st.vis - dt / 0.18);
+      if (vis <= 0 && !on && !want.has(c.key)) continue;
+      next.set(c.key, { on, vis, want: on ? 0 : want.get(c.key) ?? 0 });
+      if (vis <= 0.001) continue;
+      const op = c.op * vis;
+      txt += `<text x="${c.x.toFixed(1)}" y="${c.y.toFixed(1)}" fill="rgba(${c.fill},${op.toFixed(3)})" stroke="rgba(0,0,0,${(op * 0.55).toFixed(3)})" font-size="${c.size}" text-anchor="${c.anchor}"${c.italic ? ` font-style="italic"` : ""}${c.caps ? ` letter-spacing="0.12em"` : ""}>${esc(c.text)}</text>`;
+      const [x0, y0, x1, y1] = c.box;
+      if (c.it && vis > 0.5 && mx >= x0 - 4 && mx <= x1 + 4 && my >= y0 - 4 && my <= y1 + 4) labelHit = c.it;
+    }
+    labelState = next;
 
-    lastShown = shown;
     if (labelHit) best = labelHit;   // the name under the pointer is what you meant
     (window as any).mwLabels = // for headless checks
-      labels.map((l) => [l.it.name, Math.round(l.x), Math.round(l.y), l.prio, shown.has(l.it.id)]);
+      ranked.map((c) => [c.text, Math.round(c.x), Math.round(c.y), Math.round(c.rank), Math.round(c.px), keep.has(c.key)]);
     if (best !== hovered) {
       hovered = best;
       ctx.canvas.style.cursor = hovered ? "pointer" : "";
     }
     if (hovered) {
-      tipEl.innerHTML = `<b>${esc(hovered.name)}</b><div>${KIND_ONE[hovered.kind]}, ${esc(oneLine(hovered))}</div>`;
+      tipEl.innerHTML = `<b>${esc(hovered.name)}</b><div>${kindOne(hovered)}, ${esc(oneLine(hovered))}</div>`;
       tipEl.classList.remove("hidden");
       const w = tipEl.offsetWidth, hh = tipEl.offsetHeight;
       tipEl.style.left = `${Math.min(innerWidth - w - 8, mx + 14)}px`;
@@ -696,7 +826,7 @@ export function createStructures(ctx: Ctx) {
       if (picked.axes) return Math.max(Math.min(...picked.axes.map(len3)) * 0.5, 1);
       return picked.kind === "cloud" ? 5 : picked.kind === "wave" ? 300 : picked.kind === "bubble" ? 0 : 10;
     },
-    pivot(): V3 | null { return picked && picked.kind !== "const" && picked.kind !== "arms" ? picked.c : picked?.kind === "arms" && picked.axes ? picked.c : null; },
+    pivot(): V3 | null { return picked && picked.kind !== "const" && picked.kind !== "arms" ? picked.c : picked?.kind === "arms" && (picked.axes || picked.extra?.centre) ? picked.c : null; },
     // search by name or code: prefix matches first, then word starts, then anywhere
     search(q: string) {
       const n = q.trim().toLowerCase(); if (n.length < 2) return [];
@@ -710,7 +840,7 @@ export function createStructures(ctx: Ctx) {
       return items.map((it) => ({ it, s: score(it) })).filter((x) => x.s < 9)
         // same match quality: famous first, then in natural order (Ter 2 before Ter 10)
         .sort((p, q) => p.s - q.s || Number(q.it.famous) - Number(p.it.famous) || p.it.name.localeCompare(q.it.name, "en", { numeric: true }))
-        .slice(0, 8).map(({ it, s }) => ({ id: it.id, label: it.name, kind: KIND_ONE[it.kind], strong: s <= 1 }));
+        .slice(0, 8).map(({ it, s }) => ({ id: it.id, label: it.name, kind: kindOne(it), strong: s <= 1 }));
     },
     choose(id: number) {
       const it = items.find((x) => x.id === id); if (!it) return;
