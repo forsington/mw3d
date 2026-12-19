@@ -131,7 +131,12 @@ struct Frame {
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
 };
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
-fn fromCam(p: vec3f) -> vec3f { return (p - frame.camHigh) - vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w); }
+// (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
+// p - (high + low): high + low rounds back to high and the low part is lost (2.7 kpc out a float32 step is about
+// 50 AU, more than the distance to a star seen close). Fast math does regroup, through a select too, so the exact
+// difference goes through an integer OR with a zero the compiler cannot see (tone is a small number).
+fn exact(v: vec3f) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(v) | vec3u(frame.tone >> 31u)); }
+fn fromCam(p: vec3f) -> vec3f { return exact(p - frame.camHigh) - vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w); }
 @group(0) @binding(0) var<uniform> frame: Frame;
 `;
 
@@ -167,7 +172,7 @@ fn addPx(x: i32, y: i32, rgb: vec3f, salt: u32) {
 }
 
 fn project(p: vec3f) -> vec3f {   // pixel x, y and w (w <= 0: behind)
-  let clip = frame.viewProj * vec4f(p - frame.camHigh, 1.0);
+  let clip = frame.viewProj * vec4f(exact(p - frame.camHigh), 1.0);
   if (clip.w <= 0.0) { return vec3f(0.0, 0.0, -1.0); }
   let ndc = clip.xy / clip.w;
   let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.screen - 0.5;
@@ -302,7 +307,7 @@ struct Pick { at: vec2f, radius: f32, pad: f32 };
 fn score(i: u32) -> f32 {
   let st = stars[i];
   if ((st.packed >> 24u) > frame.maxQ) { return 0.0; }
-  let clip = frame.viewProj * vec4f(st.pos - frame.camHigh, 1.0);
+  let clip = frame.viewProj * vec4f(exact(st.pos - frame.camHigh), 1.0);
   if (clip.w <= 0.0) { return 0.0; }
   let ndc = clip.xy / clip.w;
   let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.screen - 0.5;
@@ -557,11 +562,9 @@ let certaintyColour = false; // variant D's toggle
 let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
 const EXP_TOP = 3.44; // the owner, twice: the slider stops at 60 % of 60 % of the first range (10^2 to 10^6)
-// following the camera: the crowded inner galaxy looks best at the bottom (10^2), the outer parts at about 10^3
-const cameraExposureD = () => {
-  const dc = Math.hypot(cam.pos[0] - R0, cam.pos[1], cam.pos[2] + ZSUN);
-  return Math.pow(10, 2 + 0.96 * Math.min(1, Math.max(0, (dc - 3000) / 5000)));
-}; // for the log curve: metered C gave 2,000 at the Sun, 5,200 in flight, 170,000 pulled out
+// following the camera, by distance from the Sun: at the Sun the bottom of the range (10^2) looks best, pulled far out
+// about 10^2.96 (the owner, 2026-12-19); reached at about 15 kpc
+const cameraExposureD = () => Math.min(Math.pow(10, 2.96), 100 * Math.pow(1 + len3(cam.pos) / 500, 0.64));
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
