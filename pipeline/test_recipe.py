@@ -53,6 +53,11 @@ for name, (ra, dec, l, b, plx, err, g, bp_rp, z) in ROWS.items():
 # the RUWE rule doubles the factor, rows without a bias are tested uncorrected, flagged rows are out
 assert abs(R.allowed_error(0.1, "gaia_source_environment", np.nan) - np.hypot(0.13, 0.007)) < 1e-15
 assert abs(R.allowed_error(0.1, "all_source_astrometry", 1.5) - np.hypot(0.26, 0.007)) < 1e-15
+assert abs(R.allowed_error(0.1, "all_source_astrometry", 1.0, True) - np.hypot(0.26, 0.007)) < 1e-15   # flagged: 2.6 too
+# certainty (ticket #15): allowed error over corrected parallax; none without a positive corrected parallax
+assert abs(R.allowed_relative_error(1.35, -0.05, 0.1, "gaia_source_environment", np.nan) - np.hypot(0.13, 0.007) / 1.4) < 1e-12
+assert np.isnan(R.allowed_relative_error(-0.06, -0.05, 0.1, "all_source_astrometry", 1.0))
+assert np.isnan(R.allowed_relative_error(0.05, 0.05, 0.1, "all_source_astrometry", 1.0))
 # ticket #3's test alone: rows without a bias in gaia_source are tested uncorrected
 assert R.passes_stated_error_test(1.3, 0.1, np.nan, "gaia_source_environment", np.nan, False)
 assert not R.passes_stated_error_test(1.29, 0.1, np.nan, "gaia_source_environment", np.nan, False)
