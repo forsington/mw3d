@@ -31,6 +31,12 @@
   button:hover { background: rgba(40,40,40,0.95); }
   button.on { background: rgba(70,70,70,0.95); border-color: rgba(255,255,255,0.4); }
   label { cursor: pointer; user-select: none; }
+  /* a phone has no use for selecting the page's text: a drag that began on a name or a panel selected everything it
+     passed (owner, 2026-12-20). The search box still takes text. */
+  @media (hover: none) and (pointer: coarse) {
+    body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    input { -webkit-user-select: text; user-select: text; }
+  }
   /* checked = solid white with a black tick; unchecked = an empty outline (the native white-on-grey was too alike) */
   input[type=checkbox] { -webkit-appearance: none; appearance: none; width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer;
     border: 1.5px solid rgba(255,255,255,0.45); border-radius: 4px; background: transparent; }

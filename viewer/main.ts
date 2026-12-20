@@ -1695,6 +1695,8 @@ async function main() {
   // one tooltip for everything that carries data-tip, SVG parts included
   const tipEl = document.getElementById("tip")!;
   addEventListener("pointermove", (e) => {
+    // a finger only moves to drag or scroll: no tips along the way
+    if (e.pointerType === "touch") { tipEl.classList.add("hidden"); return; }
     const t = (e.target as Element | null)?.closest?.("[data-tip]");
     const text = t?.getAttribute("data-tip");
     if (!text) { tipEl.classList.add("hidden"); return; }

@@ -174,7 +174,21 @@ export function createStructures(ctx: Ctx) {
     return out;
   }
   let mouse: [number, number] = [-1e4, -1e4];
-  addEventListener("pointermove", (e) => { mouse = [e.clientX, e.clientY]; });
+  // a finger has no hover: it points only while it rests for a tap. A drag lit up every structure the finger passed
+  // over, with its tip (owner, 2026-12-20). The point is let go after the tap, once main.ts has read the pick.
+  let touchAt: [number, number] | null = null, touching = false;
+  const away = () => { mouse = [-1e4, -1e4]; };
+  addEventListener("pointerdown", (e) => {
+    touching = e.pointerType === "touch";
+    if (touching) { touchAt = [e.clientX, e.clientY]; mouse = [e.clientX, e.clientY]; }
+  });
+  addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "touch") { touching = false; mouse = [e.clientX, e.clientY]; return; }
+    if (touchAt && Math.hypot(e.clientX - touchAt[0], e.clientY - touchAt[1]) > 12) { touchAt = null; away(); }
+  });
+  const lift = (e: PointerEvent) => { if (e.pointerType === "touch") { touchAt = null; setTimeout(away, 0); } };
+  addEventListener("pointerup", lift);
+  addEventListener("pointercancel", lift);
 
   fetch("/structures.json").then((r) => r.json()).then((d: Data) => {
     data = d; build(d);
@@ -780,7 +794,7 @@ export function createStructures(ctx: Ctx) {
       hovered = best;
       ctx.canvas.style.cursor = hovered ? "pointer" : "";
     }
-    if (hovered) {
+    if (hovered && !touching) {
       tipEl.innerHTML = `<b>${esc(hovered.name)}</b><div>${kindOne(hovered)}, ${esc(oneLine(hovered))}</div>`;
       tipEl.classList.remove("hidden");
       const w = tipEl.offsetWidth, hh = tipEl.offsetHeight;
