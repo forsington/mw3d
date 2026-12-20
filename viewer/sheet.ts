@@ -4,6 +4,8 @@
 // Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
 // sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
 
+import { isWhiteDwarf, planetsOf } from "./objects";
+
 type Rec = Record<string, any>;
 type Facts = {
   title: string; others: string[]; links: [string, string][];
@@ -251,13 +253,25 @@ export function createSheet(ctx: SheetCtx) {
     return `<section class="sh-sun">${discs}${axis}</section>`;
   }
 
+  // 1.2 (#61): the star's planets, from the NASA Exoplanet Archive. Sizes and masses only where measured; a mass from
+  // the star's wobble alone is a minimum (≥). Big ones in Jupiters, small ones in Earths.
+  function planets(r: Rec) {
+    const ps = planetsOf(r.row); if (!ps?.length) return "";
+    const RJ = 11.209, MJ = 317.83;
+    const orbit = (d: number | null) => d === null ? "N/A" : d >= 730 ? `${num(d / 365.25, 1)} years` : `${num(d, d < 10 ? 2 : d < 100 ? 1 : 0)} days`;
+    const size = (re: number | null) => re === null ? "N/A" : re >= 6 ? `${num(re / RJ, 2)} Jupiter` : `${num(re, 2)} Earth`;
+    const mass = (me: number | null, k: string | null) => me === null ? "N/A" : (k === "min" ? "≥ " : "") + (me >= 60 ? `${num(me / MJ, 2)} Jupiter` : `${num(me, me < 10 ? 2 : 1)} Earth`);
+    return `<h3>Planets</h3><table class="sh-pub sh-pl"><tr class="hd"><td>Planet</td><td class="n">Orbit</td><td class="n">Size</td><td class="n">Mass</td><td class="n">Found</td></tr>
+      ${ps.map(([n, P, re, me, k, yr, how]) => `<tr><td${tip(how)}>${esc(n)}</td><td class="n">${orbit(P)}</td><td class="n">${size(re)}</td><td class="n">${mass(me, k)}</td><td class="n">${yr ?? ""}</td></tr>`).join("")}</table>`;
+  }
+
   function html(r: Rec) {
     const k = read(r), { f } = k;
     const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
     const pub = ctx.published(r);
     return `<button class="x" title="Close (Esc)">×</button>
       <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
-      ${f.others.length ? `<div class="sh-sub">${f.others.map(esc).join(", ")}</div>` : ""}</div></div>
+      ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}</div></div>
       ${nextToSun(k)}
       ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
@@ -269,6 +283,7 @@ export function createSheet(ctx: SheetCtx) {
       ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
       ${row("In the sky", `l ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, b ${num(k.b * 180 / Math.PI, 1)}°`, skyChart(k))}
       ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k))}
+      ${planets(r)}
       <h3>Raw data</h3><div class="sh-rows">${ctx.derived(r, f).map(([l, v, h]) => `<div class="sh-v"${tip(h.replace(/<[^>]+>/g, ""))}><span>${l}</span><b>${v}</b></div>`).join("")}</div>
       ${pub.length ? `<h3>Published values</h3><table class="sh-pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>` : ""}
       <h3>Source</h3><table class="sh-src">${ctx.provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
