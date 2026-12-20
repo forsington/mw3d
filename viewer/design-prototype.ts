@@ -5,12 +5,16 @@
 //   A Dock      one glass bar at the bottom centre: menu, search, views, certainty; the menu opens above it
 //   B Top bar   a thin bar across the top: search, views by name, menu; certainty wide at the bottom; one right-hand sheet
 //   C Corners   no bars: search top left, views down the right edge, certainty bottom left, a ⋯ button bottom right
+//   A2 Dock, reworked (owner picked A, 2026-12-20): the dock holds only what is used often, search and the views; the
+//      menu groups by what you want: Show (one list of layers, the rare ones behind More), Stars (certainty, colour),
+//      Camera (speed, exposure, folded), then About, Controls, Credits
 // ?ctl shows the controls card at the start (the real one comes with issue #46). ?debug keeps the frame-rate readout.
 
 const TAKES = [
   { key: "A", name: "Dock" },
   { key: "B", name: "Top bar" },
   { key: "C", name: "Corners" },
+  { key: "A2", name: "Dock, reworked" },
 ] as const;
 type Key = (typeof TAKES)[number]["key"];
 const params = new URLSearchParams(location.search);
@@ -91,6 +95,27 @@ body.dzA #dzctl { position: fixed; left: 50%; bottom: 96px; transform: translate
   body.dzA #dzmenu, body.dzA #dzctl { left: 0; right: 0; bottom: 0; transform: none; width: auto; border-radius: 14px 14px 0 0; max-height: 75vh; }
 }
 
+/* ---------- A2: Dock, reworked (on top of A) ---------- */
+body.dzA2 #dzmenu { left: auto; right: 50%; transform: translateX(50%); width: 340px; }
+body.dzA2 #dzmenu .dzshow { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; }
+body.dzA2 #dzmenu .dzshow label { display: flex; align-items: center; gap: 6px; }
+body.dzA2 #dzmenu details summary { cursor: pointer; color: #8b94a3; font-size: 12px; margin-top: 8px; list-style: none; }
+body.dzA2 #dzmenu details summary::before { content: "▸ "; }
+body.dzA2 #dzmenu details[open] summary::before { content: "▾ "; }
+body.dzA2 #dzmenu details[open] .dzshow { margin-top: 6px; }
+body.dzA2 #dzmenu .dzcam summary { margin-top: 0; font-size: 13px; color: #c7cdd8; }
+body.dzA2 #dzmenu .dzcam #speed, body.dzA2 #dzmenu .dzcam #exposure { margin-top: 8px; }
+body.dzA2 #dzmenu .dzcam #speed > span:first-child, body.dzA2 #dzmenu .dzcam #exposure > span:first-child { display: inline; min-width: 64px; color: #8b94a3; }
+body.dzA2 #dzmenu #certainty { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+body.dzA2 #dzmenu #certainty input { flex: 1; width: auto; }
+body.dzA2 #dzmenu section > .dzbtn { margin-top: 6px; padding-left: 0; }
+@media (max-width: 700px) {
+  body.dzA2 #views { order: 1; width: 100%; }
+  body.dzA2 #search { order: 2; }
+  body.dzA2 #dzmenubtn { order: 3; }
+  body.dzA2 #dzmenu { left: 0; right: 0; transform: none; width: auto; }
+}
+
 /* ---------- B: Top bar ---------- */
 body.dzB #dzbar { left: 0; right: 0; top: 0; height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 12px;
   background: linear-gradient(rgba(6,7,10,0.85), rgba(6,7,10,0)); text-shadow: none; }
@@ -164,8 +189,40 @@ function controlsCard() {
   return `<button class="x" data-close>×</button><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
 }
 
+// A2's menu: the real marker and structure panels stay hidden in it; one list of checkboxes drives them
+function buildA2Menu(menu: HTMLElement, sec: (t: string, ...k: (Node | string)[]) => HTMLElement, colour: HTMLElement, about: HTMLElement, ctlBtn: HTMLElement, credits: HTMLElement) {
+  const hidden = el("div", { style: "display:none" });
+  hidden.append($("markers"), $("structures"));
+  const MAIN: [string, string][] = [["s", "Constellations"], ["m", "Star names"], ["m", "Distance rings"], ["s", "Spiral arms and bar"], ["s", "Local Bubble"], ["m", "Galactic centre"], ["m", "Sun"]];
+  const MORE: [string, string][] = [["s", "Globular clusters"], ["s", "Open clusters"], ["s", "Young associations"], ["s", "Star-forming clouds"], ["s", "Radcliffe Wave"], ["m", "Longitude lines"]];
+  const real = (src: string, name: string) => [...$(src === "m" ? "markers" : "structures").querySelectorAll("label")].find((l) => l.textContent!.trim() === name)?.querySelector("input") as HTMLInputElement | undefined;
+  const proxies: [HTMLInputElement, string, string][] = [];
+  const list = (items: [string, string][]) => {
+    const g = el("div", { class: "dzshow" });
+    for (const [src, name] of items) {
+      const l = el("label"), cb = el("input", { type: "checkbox" }) as HTMLInputElement;
+      cb.onchange = () => { const r = real(src, name); if (r) r.click(); sync(); };
+      l.append(cb, " " + name.replace(" and bar", "")); g.append(l); proxies.push([cb, src, name]);
+    }
+    return g;
+  };
+  const sync = () => { for (const [cb, src, name] of proxies) { const r = real(src, name); cb.checked = !!r?.checked; cb.disabled = !r; } };
+  const more = el("details", { class: "dzmore" }, "<summary>More</summary>");
+  more.append(list(MORE));
+  const show = sec("Show", list(MAIN), more);
+  const stars = sec("Stars", $("certainty"), colour);
+  const cam = el("details", { class: "dzcam" }, "<summary>Camera</summary>");
+  cam.append($("speed"), $("exposure"));
+  const foot = sec("", el("div", { class: "row" }));
+  foot.querySelector(".row")!.append(about, ctlBtn, credits);
+  menu.append(show, stars, sec("", cam), foot, hidden);
+  for (const id of ["markers", "structures"]) new MutationObserver(sync).observe($(id), { childList: true, subtree: true, attributes: true });
+  sync();
+}
+
 function build(k: Key) {
   document.body.classList.add("dz", "dz" + k);
+  if (k === "A2") document.body.classList.add("dzA");
   if (params.has("debug")) document.body.classList.add("debug");
   document.head.append(el("style", {}, CSS));
 
@@ -186,14 +243,15 @@ function build(k: Key) {
   const about = el("button", { class: "dzbtn" }, "About this atlas"); about.onclick = () => { menu.classList.remove("open"); $("infobtn").click(); };
   const ctlBtn = el("button", { class: "dzbtn" }, "Controls"); ctlBtn.onclick = () => { menu.classList.remove("open"); openCtl(); };
   const credits = el("a", { class: "dzbtn", href: "credits.html" }, "Credits");
-  menu.append(
+  if (k === "A2") buildA2Menu(menu, sec, colour, about, ctlBtn, credits);
+  else menu.append(
     sec("Markers", $("markers")),
     sec("Structures", $("structures")),
     sec("Speed", $("speed")),
     sec("Exposure", $("exposure")),
     sec("", el("div", { class: "row" })),
   );
-  menu.lastElementChild!.querySelector(".row")!.append(colour, about, ctlBtn, credits);
+  if (k !== "A2") menu.lastElementChild!.querySelector(".row")!.append(colour, about, ctlBtn, credits);
   // open the marker and structure lists once, so the menu shows the checkboxes
   for (const id of ["markers", "structures"]) {
     // the structure list is built only once its data has loaded, so open it whenever it first appears closed
@@ -212,7 +270,11 @@ function build(k: Key) {
     if (!menu.contains(e.target as Node) && e.target !== menuBtn) { menu.classList.remove("open"); menuBtn.classList.remove("on"); }
   });
 
-  if (k === "A") {
+  if (k === "A2") {
+    const dock = el("div", { id: "dzdock", class: "dzbox" });
+    dock.append($("search"), el("span", { class: "sep" }), $("views"), el("span", { class: "sep" }), menuBtn);
+    document.body.append(dock);
+  } else if (k === "A") {
     const dock = el("div", { id: "dzdock", class: "dzbox" });
     dock.append(menuBtn, el("span", { class: "sep" }), $("search"), el("span", { class: "sep" }), $("views"), el("span", { class: "sep" }), $("certainty"));
     document.body.append(dock);
