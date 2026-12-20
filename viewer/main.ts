@@ -98,6 +98,13 @@ function onScreen(p: V3, aspect: number): boolean {
   const t = Math.tan(cam.fov / 2);
   return Math.abs(dot3(d, u) / z) <= t && Math.abs(dot3(d, r) / z) <= t * aspect;
 }
+// a setting goes into the address only when it differs from the default, so the public address stays clean
+function urlSetting(k: string, v: string, def: string) {
+  const p = new URLSearchParams(location.search);
+  if (v === def) p.delete(k); else p.set(k, v);
+  const q = p.toString().replace(/=(&|$)/g, "$1");   // ?enter, not ?enter=
+  history.replaceState(null, "", q ? "?" + q : location.pathname);
+}
 function basis() {
   const f = forward();
   const r = norm3(cross3(f, [0, 0, 1]));
@@ -923,8 +930,7 @@ async function main() {
   function setLook(l: Look) {
     look = l;
     markersOn = { ...l.markers };
-    const p = new URLSearchParams(location.search); p.set("variant", l.key);
-    history.replaceState(null, "", "?" + p.toString());
+    urlSetting("variant", l.key, "D");
     document.body.className = l.key + (params.has("debug") ? " debug" : "");
     uploadColours();
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
@@ -933,8 +939,7 @@ async function main() {
   const CLOSE = [{ mode: 2, name: "Soft" }, { mode: 1, name: "Lens" }, { mode: 0, name: "Off" }];
   function setClose(mode: number) {
     closeMode = mode;
-    const p = new URLSearchParams(location.search); p.set("close", String(mode));
-    history.replaceState(null, "", "?" + p.toString());
+    urlSetting("close", String(mode), "2");
     // ticket #19: the bar shows the zone variant now; L still cycles the close-star looks
   }
   function switchClose(dir: number) { const i = CLOSE.findIndex((c) => c.mode === closeMode); setClose(CLOSE[(i + dir + CLOSE.length) % CLOSE.length].mode); }
@@ -1479,8 +1484,7 @@ async function main() {
 
   function setCardLook(c: CardLook) {
     cardLook = c;
-    const p = new URLSearchParams(location.search); p.set("card", c.key);
-    history.replaceState(null, "", "?" + p.toString());
+    urlSetting("card", c.key, "D");
     document.body.dataset.card = c.key;
     more = false;
     renderCard();

@@ -267,8 +267,10 @@ export function createStructures(ctx: Ctx) {
   // ---------- the switcher ----------
   function setZones(z: ZoneKey) {
     zones = z;
-    const p = new URLSearchParams(location.search); p.set("zones", z);
-    history.replaceState(null, "", "?" + p.toString());
+    const p = new URLSearchParams(location.search);
+    if (z === "A") p.delete("zones"); else p.set("zones", z);   // only a non-default goes into the address
+    const q = p.toString().replace(/=(&|$)/g, "$1");
+    history.replaceState(null, "", q ? "?" + q : location.pathname);
   }
   function switchZones(dir: number) {
     const i = ZONES.findIndex((z) => z.key === zones);
