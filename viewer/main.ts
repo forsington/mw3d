@@ -2046,34 +2046,45 @@ async function main() {
   try { firstVisit = !localStorage.getItem(CTL_SEEN); } catch { firstVisit = false; }
   if (firstVisit && !new URLSearchParams(location.search).has("nocontrols")) setTimeout(openControls, 1200);
 
-  // places to look at: a starting list until the real one (issue #45). Each goes through the search, structures
-  // first; an entry the search cannot find is left out of the list
-  const PLACES: [string, string][] = [
-    ["Sirius", "The brightest star in our sky, 8.6 light-years away"],
-    ["Proxima Centauri", "The nearest star to the Sun, 4.2 light-years"],
-    ["Betelgeuse", "The red supergiant at Orion's shoulder"],
-    ["Polaris", "The North Star"],
-    ["Pleiades", "The Seven Sisters, a young cluster 440 light-years away"],
-    ["Omega Centauri", "The biggest globular cluster, 17,000 light-years away"],
-    ["Galactic centre", "Where the galaxy turns round, 26,000 light-years away"],
+  // #45: places to look at. The owner cuts this draft on the issue. Stars go through the search, the rest are
+  // structures picked by name and kind (the Orion cloud, not the constellation). Each one flies there and shows its line.
+  type Place = { name: string; line: string; kind: "star" | Kind };
+  const PLACES: Place[] = [
+    { name: "Proxima Centauri", kind: "star", line: "The nearest star to the Sun, 4.2 light-years away" },
+    { name: "Sirius", kind: "star", line: "The brightest star in the night sky, 8.6 light-years away" },
+    { name: "Betelgeuse", kind: "star", line: "A red supergiant at Orion's shoulder, one of the largest stars known" },
+    { name: "Polaris", kind: "star", line: "The North Star, almost straight above Earth's north pole" },
+    { name: "Hyades", kind: "open", line: "The nearest open cluster, the V of Taurus behind Aldebaran" },
+    { name: "Pleiades", kind: "open", line: "The Seven Sisters, a cluster about 100 million years old" },
+    { name: "Praesepe", kind: "open", line: "The Beehive, a smudge to the eye in Cancer" },
+    { name: "Orion", kind: "cloud", line: "The nearest big star-forming region, home of the Orion Nebula" },
+    { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
+    { name: "Omega Centauri", kind: "glob", line: "The biggest globular cluster in the Milky Way, about 10 million stars" },
+    { name: "47 Tucanae", kind: "glob", line: "A globular cluster bright to the eye beside the Small Magellanic Cloud" },
+    { name: "M13", kind: "glob", line: "The great globular cluster in Hercules; the 1974 Arecibo message was aimed at it" },
+    { name: "Galactic centre", kind: "arms", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
   ];
-  async function findPlace(name: string): Promise<Rec | null> {
-    const st = structs?.search(name).find((x) => x.label.toLowerCase() === name.toLowerCase());
-    if (st) return { structure: st.id, label: st.label };
+  async function findPlace(p: Place): Promise<Rec | null> {
+    if (p.kind !== "star") {
+      const id = structs?.find(p.name, p.kind);
+      return id === null || id === undefined ? null : { structure: id, label: p.name };
+    }
     try {
-      const r = await (await fetch(`/api/search?q=${encodeURIComponent(name)}`)).json();
-      return Array.isArray(r) ? r.find((h: Rec) => h.row !== null && h.row !== undefined) ?? null : null;
+      const r = await (await fetch(`/api/search?q=${encodeURIComponent(p.name)}`)).json();
+      if (!Array.isArray(r)) return null;
+      const ok = (h: Rec) => h.row !== null && h.row !== undefined;
+      return r.find((h: Rec) => ok(h) && h.label.toLowerCase() === p.name.toLowerCase()) ?? r.find(ok) ?? null;
     } catch { return null; }
   }
   function buildPlaces() {
     placesEl.innerHTML = "";
-    for (const [name, line] of PLACES) {
+    for (const p of PLACES) {
       const b = document.createElement("button"); b.className = "place hidden";
-      b.innerHTML = `<b>${esc(name)}</b><span>${esc(line)}</span>`;
-      findPlace(name).then((h) => {
+      b.innerHTML = `<b>${esc(p.name)}</b><span>${esc(p.line)}</span>`;
+      findPlace(p).then((h) => {
         if (!h) return;
         b.classList.remove("hidden");
-        b.onclick = () => { closePanels(); choose(h); };
+        b.onclick = () => { closePanels(); choose(h); toast(`${p.name}: ${p.line}`); };
       });
       placesEl.append(b);
     }
