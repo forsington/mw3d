@@ -11,8 +11,8 @@
 //   S1-S3 A2 in three space themes, each with icons on the views and Places in the dock:
 //      S1 Star chart: an old printed atlas, serif, cream and brass on navy, graduated sliders
 //      S2 Red light: the red torch of an observatory: red on black, corner marks, the overlay drawn in red too
-//      S3 Deep field: no box at all; the controls float on a fade at the bottom; the certainty slider carries the
-//         certainty colours
+//      S3 Deep field, sci-fi (owner picked S3, more sci-fi, 2026-12-20): no box; the controls float on a fade with a
+//         ruled horizon; Futura (the Apollo plaque face); cyan; chamfered panels; the star filter spelled out in words
 // ?ctl shows the controls card at the start (the real one comes with issue #46). ?debug keeps the frame-rate readout.
 
 const TAKES = [
@@ -22,7 +22,7 @@ const TAKES = [
   { key: "A2", name: "Dock, reworked" },
   { key: "S1", name: "Star chart" },
   { key: "S2", name: "Red light" },
-  { key: "S3", name: "Deep field" },
+  { key: "S3", name: "Deep field, sci-fi" },
 ] as const;
 type Key = (typeof TAKES)[number]["key"];
 const params = new URLSearchParams(location.search);
@@ -224,22 +224,57 @@ body.dzS2 input[type=range] { -webkit-appearance: none; appearance: none; height
 body.dzS2 input[type=range]::-webkit-slider-runnable-track { height: 1px; background: var(--dim); }
 body.dzS2 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 11px; height: 11px; margin-top: -5px; border-radius: 50%; background: var(--bg); border: 1.5px solid var(--ink); }
 
-/* S3 Deep field: no box; the controls float on a fade at the bottom; the certainty slider carries the certainty colours */
-body.dzS3 { --ink: #e6ebf5; --dim: #7d889c; --acc: #ffffff; --bg: #05070c; --line: rgba(255,255,255,0.08); }
-#dzfade { position: fixed; left: 0; right: 0; bottom: 0; height: 190px; z-index: 2; pointer-events: none;
-  background: linear-gradient(rgba(2,3,6,0), rgba(2,3,6,0.75) 55%, rgba(2,3,6,0.95)); }
-body.dzS3 #dzdock { background: none; border: none; }
-body.dzS3 #dzdock .sep { background: rgba(255,255,255,0.12); }
-body.dzS3 #search input { border-bottom: 1px solid rgba(255,255,255,0.18); border-radius: 0; height: 34px; }
-body.dzS3 #views button, body.dzS3 .dzico { padding: 5px 12px 4px; }
-body.dzS3 #views button.on .ico { filter: drop-shadow(0 0 5px rgba(190,210,255,0.8)); }
-body.dzS3 #dzmenu, body.dzS3 #dzplaces { border-radius: 16px; }
-body.dzS3 input[type=range] { -webkit-appearance: none; appearance: none; height: 14px; background: none; }
-body.dzS3 input[type=range]::-webkit-slider-runnable-track { height: 2px; border-radius: 1px; background: rgba(255,255,255,0.25); }
-body.dzS3 #certainty input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #9cc7ff, #f4f1e8 35%, #ffb24a 70%, #ff5638); }
-body.dzS3 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; border-radius: 50%; background: #fff; border: none; }
+/* S3 Deep field, sci-fi: no box; a fade with a ruled horizon; Futura; cyan; chamfered panels */
+body.dzS3 { --ink: #e4eef6; --dim: #7c8a9c; --acc: #7fe3ff; --bg: rgba(3,7,12,0.97); --line: rgba(127,227,255,0.16); }
+body.dzS3 #dzdock, body.dzS3 #dzmenu, body.dzS3 #dzplaces, body.dzS3 #dzctl, body.dzS3 #search .list, body.dzS3 #where, body.dzS3 #tag, body.dzS3 #dzsw {
+  font-family: Futura, "Avenir Next", "Century Gothic", "Trebuchet MS", sans-serif; }
+#dzfade { position: fixed; left: 0; right: 0; bottom: 0; height: 200px; z-index: 2; pointer-events: none;
+  background: linear-gradient(rgba(1,3,6,0), rgba(1,3,6,0.78) 55%, rgba(1,3,6,0.96)); }
+/* the horizon: a hairline with a ruler on it, fading out at both ends, just above the controls */
+#dzhud { position: fixed; left: 0; right: 0; bottom: 106px; height: 7px; z-index: 2; pointer-events: none;
+  background: linear-gradient(var(--line), var(--line)) top / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 48px) top / 100% 5px no-repeat;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 25%, #000 75%, transparent); mask-image: linear-gradient(90deg, transparent, #000 25%, #000 75%, transparent); }
+body.dzS3 #dzdock { background: none; border: none; bottom: 38px; }
+body.dzS3 #dzdock .sep { background: var(--line); margin: 8px 6px; }
+body.dzS3 #views button, body.dzS3 .dzico { position: relative; padding: 7px 13px 4px; font-size: 11.5px; letter-spacing: 0.01em; }
+body.dzS3 #views button.on, body.dzS3 .dzico.on { color: var(--acc); }
+body.dzS3 #views button.on .ico, body.dzS3 .dzico.on .ico { filter: drop-shadow(0 0 5px rgba(127,227,255,0.75)); }
+body.dzS3 #views button.on::before { content: ""; position: absolute; left: 30%; right: 30%; top: -3px; height: 2px; background: var(--acc); box-shadow: 0 0 8px var(--acc); }
+body.dzS3 #search input { border-bottom: 1px solid var(--line); border-radius: 0; height: 34px; }
+body.dzS3 #search input:focus { outline: none; border-bottom-color: var(--acc); }
+body.dzS3 #where { left: 22px; top: 18px; font-size: 13px; color: var(--ink); padding: 2px 0 2px 10px !important; border-left: 2px solid var(--acc); border-radius: 0 !important; }
+/* panels: square, chamfered at two corners, a faint cyan edge */
+body.dzS3 #dzmenu, body.dzS3 #dzplaces, body.dzS3 #dzctl, body.dzS3 #tag, body.dzS3 #search .list {
+  border: none !important; border-radius: 0 !important; background: var(--bg) !important; backdrop-filter: none !important;
+  box-shadow: inset 0 0 0 1px var(--line) !important;
+  clip-path: polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 14px 100%, 0 calc(100% - 14px)); }
+body.dzS3 #dzmenu h4 { color: var(--acc); font-weight: 500; font-size: 12px; }
+body.dzS3 .dzplace { border-left: 2px solid transparent; border-radius: 0; }
+body.dzS3 .dzplace:hover { background: rgba(127,227,255,0.06); border-left-color: var(--acc); }
+body.dzS3 input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: none; }
+body.dzS3 input[type=range]::-webkit-slider-runnable-track { height: 1px; background: rgba(127,227,255,0.35); }
+body.dzS3 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 14px; margin-top: -7px; background: var(--acc); box-shadow: 0 0 6px var(--acc); border: none; }
+/* the star filter, in words: what it keeps, how many, then the slider */
+body.dzS #dzmenu #certainty { display: grid !important; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: baseline; }
+body.dzS #dzmenu #certainty .lab { display: block; grid-row: 1; grid-column: 1; color: var(--ink); font-size: 13px; }
+body.dzS #dzmenu #certainty .count { grid-row: 1; grid-column: 2; color: var(--dim); font-size: 12px; }
+body.dzS #dzmenu #certainty input { grid-row: 2; grid-column: 1 / 3; width: 100%; }
+body.dzS #dzmenu #certainty::before, body.dzS #dzmenu #certainty::after { grid-row: 3; font-size: 11px; color: var(--dim); }
+body.dzS #dzmenu #certainty::before { content: "Surest distances"; grid-column: 1; }
+body.dzS #dzmenu #certainty::after { content: "Every star"; grid-column: 2; text-align: right; }
+body.dzS #dzmenu .dzswitch { display: flex; align-items: center; gap: 10px; padding: 6px 0 0; margin-top: 4px; color: var(--ink); background: none; }
+body.dzS #dzmenu .dzswitch:hover { background: none; }
+.sw { width: 26px; height: 14px; border: 1px solid var(--dim); position: relative; flex: none; border-radius: 8px; }
+.sw::after { content: ""; position: absolute; left: 2px; top: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+.sw.on { border-color: var(--acc); } .sw.on::after { left: 14px; background: var(--acc); box-shadow: 0 0 6px var(--acc); }
+body.dzS #dzmenu #legend { margin-top: 8px; }
+body.dzS #dzmenu #legend .bar { width: 100%; height: 4px; border-radius: 0; }
+body.dzS #dzmenu #legend > div[style] { width: 100% !important; }
 @media (max-width: 700px) {
-  body.dzS3 #dzdock { background: none; border: none; }
+  body.dzS3 #dzdock { background: none; border: none; bottom: 30px; }
+  #dzhud { bottom: 118px; }
+  body.dzS3 #search { border-bottom: none; }
 }
 
 /* ---------- B: Top bar ---------- */
@@ -336,7 +371,7 @@ function buildA2Menu(menu: HTMLElement, sec: (t: string, ...k: (Node | string)[]
   const more = el("details", { class: "dzmore" }, "<summary>More</summary>");
   more.append(list(MORE));
   const show = sec("Show", list(MAIN), more);
-  const stars = sec("Stars", $("certainty"), colour);
+  const stars = sec("Stars", $("certainty"), colour, $("legend"));
   const cam = el("details", { class: "dzcam" }, "<summary>Camera</summary>");
   cam.append($("speed"), $("exposure"));
   const foot = sec("", el("div", { class: "row" }));
@@ -367,7 +402,10 @@ function build(k: Key) {
   document.body.append(menu); // attached first: the atlas finds its controls by id
   const sec = (title: string, ...kids: (Node | string)[]) => { const s = el("section", {}, title ? `<h4>${title}</h4>` : ""); s.append(...kids); return s; };
   const colour = el("button", { class: "dzbtn" }); colour.onclick = () => ($("certainty").querySelector("button") as HTMLButtonElement)?.click();
-  const syncColour = () => { colour.textContent = ($("certainty").querySelector("button")?.textContent ?? "Colour").replace("Colour: true", "Star colours: real").replace("Colour: certainty", "Star colours: by certainty"); };
+  const syncColour = () => {
+    const on = ($("certainty").querySelector("button")?.textContent ?? "").includes("certainty");
+    colour.innerHTML = `<span class="sw${on ? " on" : ""}"></span>Colour stars by distance error`; colour.classList.add("dzswitch");
+  };
   new MutationObserver(syncColour).observe($("certainty"), { childList: true }); syncColour();
   const about = el("button", { class: "dzbtn" }, "About this atlas"); about.onclick = () => { menu.classList.remove("open"); $("infobtn").click(); };
   const ctlBtn = el("button", { class: "dzbtn" }, "Controls"); ctlBtn.onclick = () => { menu.classList.remove("open"); openCtl(); };
@@ -412,7 +450,7 @@ function build(k: Key) {
       }
       const ic = el("span", { class: "sico" }, svg('<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>'));
       $("search").prepend(ic);
-      if (k === "S3") document.body.append(el("div", { id: "dzfade" }));
+      if (k === "S3") document.body.append(el("div", { id: "dzfade" }), el("div", { id: "dzhud" }));
     }
     // which view is showing: the last one picked, the sky at the start
     const vb = [...document.querySelectorAll<HTMLButtonElement>("#views button[data-view]")];

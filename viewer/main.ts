@@ -1041,7 +1041,7 @@ async function main() {
     const el = document.getElementById("legend")!;
     if (look.key === "D") {
       el.classList.toggle("hidden", !certaintyColour);
-      el.innerHTML = `How sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
+      el.innerHTML = `Distance error<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
         `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
       return;
     }
