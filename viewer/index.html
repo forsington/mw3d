@@ -123,7 +123,7 @@
   #speed button, #exposure button { font-size: 12px; padding: 2px 8px; }
   #speed button { grid-column: 2 / 4; justify-self: start; opacity: 0.55; }
   #speed button.on { opacity: 1; }
-  #menu .row { display: flex; gap: 6px; flex-wrap: wrap; }
+  #menu .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   #menu .row button, #menu .row a { font-size: 13px; color: var(--ink); background: none; border: none; padding: 6px 8px; border-radius: 8px; text-decoration: none; }
   #menu .row button:hover, #menu .row a:hover { background: rgba(255,255,255,0.08); }
   #places { padding: 6px; width: 360px; }
@@ -136,6 +136,15 @@
   #controls dt { color: var(--ink); white-space: nowrap; }
   #controls dd { margin: 0; color: var(--dim); }
   #controls .x { position: absolute; right: 8px; top: 6px; border: none; background: none; font-size: 18px; padding: 0 6px; }
+  #controls h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--ink); }
+  #controls kbd { font: inherit; font-size: 12px; border: 1px solid rgba(255,255,255,0.3); border-radius: 4px; padding: 0 5px; }
+  #controls .again { margin: 12px 0 0; font-size: 12px; color: var(--dim); }
+  #controls .again b { color: var(--ink); font-weight: 600; }
+  #controls { width: 330px; }
+  /* #46: the ? that opens the controls card, at the end of the menu's last row */
+  #menu .row .qbtn { margin-left: auto; width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,0.3);
+    background: none; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+  #menu .row .qbtn:hover { border-color: #fff; }
 
   /* ticket #19: structures */
   .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
@@ -222,6 +231,12 @@
   #info kbd { font: inherit; font-size: 12px; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; padding: 0 4px; color: #ddd; }
   #info a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
   #info .x { position: absolute; right: 8px; top: 6px; border: none; background: none; font-size: 18px; padding: 0 6px; }
+  #info section + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+  #info section h3 { margin-top: 0; }
+  #info figure { margin: 6px 0 10px; }
+  #info figure canvas, #info figure svg { position: static; inset: auto; display: block; width: 100%; height: auto; border-radius: 8px; background: #000; cursor: default; }
+  #info figcaption { font-size: 12px; color: var(--dim); margin-top: 4px; }
+  #info svg text { font-family: inherit; font-size: 10.5px; fill: #8c8c8c; }
 
   /* ---------- phones: search on top, a tab bar under it, the panels above both ---------- */
   @media (max-width: 700px) {
@@ -298,8 +313,8 @@
   </section>
   <section class="row">
     <button id="infobtn" title="About this atlas (I)">About this atlas</button>
-    <button id="ctlbtn">Controls</button>
     <a href="/credits.html">Credits</a>
+    <button id="ctlbtn" class="qbtn" title="Controls (?)" aria-label="Controls">?</button>
   </section>
 </div>
 <div id="places" class="ui panel hidden"></div>
@@ -316,73 +331,56 @@
 <div id="info" class="ui hidden">
   <button class="x" title="Close (Esc)">×</button>
   <h2>A map of real stars</h2>
-  <p>Every point is a measured star, placed by its own parallax. Nothing is modelled or filled in.
-    The only exception is the Sun, drawn at the centre so you can find it and click it.</p>
 
-  <h3>The numbers</h3>
-  <p><span class="n">16,712,768</span> stars are loaded: every star brighter than Gaia magnitude 14 with a positive
-    parallax. Of those, <span class="n">15,716,933</span> have a measured placement, which is what “Measured only” shows.
-    Right now <span class="n" id="info-drawn">…</span> are drawn.</p>
-  <p>A slower computer draws fewer stars, the brightest first, so that moving stays smooth.
-    This one draws <span class="n" id="info-limit">…</span>.</p>
-  <p>Left out: <span class="n">43,353</span> stars whose parallax is zero or negative, so they have no distance at all,
-    and <span class="n">10,560</span> whose parallax would put them more than 25 kpc from the galactic centre, outside the galaxy.</p>
+  <section>
+    <h3>What you are looking at</h3>
+    <figure><canvas id="fig-map" width="384" height="384"></canvas>
+      <figcaption>Every loaded star seen from galactic north, <span id="fig-map-span">26,000</span> light-years across.
+        The Sun is at the centre; the galactic centre is off to the right.</figcaption></figure>
+    <p>Each point is a measured star, placed by its own parallax. Nothing is modelled or filled in.
+      The Sun is the one exception, drawn so you can find it.</p>
+    <p>The cloud is the part of the galaxy Gaia sees brighter than magnitude 14, cut short by dust.
+      It is not the shape of the Milky Way.</p>
+  </section>
 
-  <h3>Where the stars come from</h3>
-  <p>Almost all from ESA’s Gaia DR4. Gaia cannot measure the brightest stars well, so those come from Hipparcos.
-    Each star has one record, and for stars in both catalogues the one with the smaller error wins.
-    Click a star to see its catalogue, record id, the published values with their errors, and a link to the official record.</p>
+  <section>
+    <h3>Where the stars come from</h3>
+    <figure><svg id="fig-dist" viewBox="0 0 384 150"></svg>
+      <figcaption>Loaded stars by distance from the Sun.</figcaption></figure>
+    <p><span class="n">16,711,976</span> stars come from ESA’s Gaia DR4. The <span class="n">792</span> brightest come from
+      Hipparcos, because Gaia cannot measure them well.</p>
+    <p>Distance is one over the parallax, after Gaia’s correction for its zero-point bias. Distances are in light-years;
+      a parsec is 3.26 light-years. Nothing is corrected for dust.</p>
+  </section>
 
-  <h3>How sure each distance is</h3>
-  <p>Distance is one over the parallax, after Gaia’s own correction for its zero-point bias.
-    A placement counts as measured when the parallax is at least 13 times its error (26 times if the fit is poor),
-    and at least 10 times its error once the 7 microarcseconds the bias correction is itself unsure by are added in.</p>
-  <p>The Stars slider in the menu sets how large a distance error you accept. It starts at “Measured only”, an error of up to 10 percent.
-    Moving it right adds stars with larger errors, up to every star with a positive parallax.
-    Those stars are still placed by their measurement alone, so far ones can be far off.
-    Bright stars such as Betelgeuse, Rigel and Orion’s belt only appear when you move it: their distances are 18 to 55 percent uncertain.</p>
-  <p>“Colour stars by distance error” (<kbd>C</kbd>) colours every star by its error instead: blue-white is sure, amber is a 10 percent error, red is worse.</p>
+  <section>
+    <h3>How sure each distance is</h3>
+    <figure><svg id="fig-err" viewBox="0 0 384 150"></svg>
+      <figcaption>Loaded stars by distance error. White bars are drawn at the slider’s setting now.</figcaption></figure>
+    <p>The Stars slider in the menu starts at “Measured only”: <span class="n">15,716,933</span> stars whose distance error
+      is at most 10 percent. Moving it right adds stars with larger errors. Bright stars such as Betelgeuse and Rigel appear
+      only then, because their distances are 18 to 55 percent uncertain.</p>
+    <p>Right now <span class="n" id="info-drawn">…</span> stars are drawn. A slower computer draws fewer, the brightest first;
+      this one draws <span class="n" id="info-limit">…</span>.</p>
+  </section>
 
-  <h3>Colour and brightness</h3>
-  <p>A star’s colour comes from its Gaia colour index (BP−RP) through a temperature, shown as the colour of a hot body
-    under a daylight white. Brightness is in the band the eye sees, on a logarithmic curve so that faint far stars stay readable.
-    Very bright stars stop brightening and grow a small glow instead.</p>
-  <p>Exposure follows the camera: the farther you are from the Sun, the more it opens up. Drag the exposure slider to fix it yourself.</p>
+  <section>
+    <h3>Markers and structures</h3>
+    <figure><svg id="fig-layers" viewBox="0 0 384 150"></svg>
+      <figcaption>What the layers draw, in their own colours.</figcaption></figure>
+    <p>Everything that is not a star is schematic and can be switched off under Show in the menu.
+      The Radcliffe Wave and the Local Bubble are published curves and surfaces. The spiral arms and the bar are models:
+      solid where measured, dashed where carried on.</p>
+    <p>Close up, a star’s dot becomes a globe of its real size. The surface is an impression, not a measurement.</p>
+  </section>
 
-  <h3>Dust</h3>
-  <p>Nothing is corrected for interstellar dust. From the Sun no correction is needed: the dust is part of the sky we see.
-    Dust hides most of the galaxy behind the Milky Way’s dark lanes, which is one reason the cloud of stars ends a few
-    thousand light-years out in most directions.</p>
-  <p>Far stars look yellow mostly because they are giants: beyond 3 kpc, 89 percent of the stars drawn are giants,
-    with a median BP−RP of 1.75. Dust adds the rest: there, the median reddening is 0.38 in BP−RP and the median dimming 0.75 magnitudes.</p>
-
-  <h3>Why the cloud has this shape</h3>
-  <p>It is the part of the galaxy Gaia can see brighter than magnitude 14, around the Sun, cut by dust.
-    The farthest measured placement is 10.8 kpc away (35,000 light-years). It is not the shape of the Milky Way.</p>
-
-  <h3>Close up</h3>
-  <p>Near a star, its dot turns into a globe of its real size, worked out from its luminosity and temperature.
-    The globe’s surface is an impression in the star’s own colour, not a measurement.</p>
-
-  <h3>Markers and structures</h3>
-  <p>Everything that is not a star is schematic and can be switched off. Constellation figures are Stellarium’s,
-    attached to the atlas’s own stars. Globular clusters come from Baumgardt’s database, open clusters from Hunt and Reffert (2024),
-    young associations from BANYAN Σ. The Radcliffe Wave and the Local Bubble are published curves and surfaces.
-    The spiral arms (Reid et al. 2019) and the bar (Wegg et al. 2015) are models: solid where measured, dashed where carried on.</p>
-
-  <h3>Units</h3>
-  <p>Distances on screen are in light-years. The card also gives parsecs: one parsec is 3.26 light-years, and a kiloparsec (kpc) is 3,260.</p>
-
-  <h3>Moving around</h3>
-  <p><kbd>1</kbd> the sky from the Sun, <kbd>2</kbd> the neighbourhood, <kbd>3</kbd> the galaxy,
-    <kbd>4</kbd> top down onto the disc from galactic north, <kbd>5</kbd> side on along the disc toward the galactic centre. Drag to look or orbit,
-    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly, <kbd>Q</kbd> <kbd>E</kbd> down and up, the wheel to move toward the selected star.
-    Click a star to select it, double-click or <kbd>G</kbd> to fly to it, <kbd>/</kbd> to search, <kbd>Esc</kbd> to let go.
-    <kbd>M</kbd> markers, <kbd>K</kbd> structures, <kbd>C</kbd> colour by distance error, <kbd>I</kbd> this panel.</p>
-
-  <h3>Credits</h3>
-  <p>The stars come from ESA's Gaia and Hipparcos missions, and every name, figure and structure from published work.
-    <a href="/credits.html">Credits</a> lists each catalogue with its authors and licence.</p>
+  <section>
+    <h3>Credits</h3>
+    <figure><svg id="fig-time" viewBox="0 0 384 110"></svg>
+      <figcaption>The two missions behind the stars.</figcaption></figure>
+    <p>Every name, figure and structure comes from published work. <a href="/credits.html">Credits</a> lists each
+      catalogue with its authors and licence.</p>
+  </section>
 </div>
 <script type="module" src="./main.ts"></script>
 </body>
