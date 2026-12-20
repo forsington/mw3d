@@ -1756,11 +1756,11 @@ async function main() {
         cardEl.className = "ui sheet"; cardEl.innerHTML = starSheet.html(r);
         if (sheetRow !== selected.row) { cardEl.scrollTop = 0; sheetRow = selected.row; }   // a new star opens at its top
       }
-      else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
+      else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
     } else if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
     else if (cardLook.key === "B") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, true); }
-      else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
+      else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
     } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
     cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
     tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected);
@@ -1831,7 +1831,31 @@ async function main() {
 
 
   // ---------- the jump ----------
-  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean } = null;
+  // lift: how far above the centre the target ends, as a share of half the screen's height (a phone's low panel)
+  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean; lift?: number } = null;
+  // on a phone a structure's panel or a star's sheet takes the bottom of the screen: what it describes is framed in
+  // the middle of the part above it (owner, 2026-12-20)
+  function lowPanelTop(): number | null {
+    if (!matchMedia("(max-width: 700px)").matches) return null;
+    const el = [document.getElementById("sinfo")!, cardEl].find((e) => !e.classList.contains("hidden") && (e !== cardEl || e.classList.contains("sheet")));
+    const top = el?.getBoundingClientRect().top ?? 0;
+    return top > 56 && top < canvas.clientHeight ? top : null;
+  }
+  function liftFor(): number {
+    const top = lowPanelTop(), H = canvas.clientHeight;
+    return top === null ? 0 : Math.max(0, (H / 2 - (56 + top) / 2) / (H / 2));
+  }
+  // turn so a target the panel would cover sits in the part above it; nothing when it is already there
+  function nudgeIntoView(target: V3) {
+    const lift = liftFor(), panelTop = lowPanelTop(); if (!lift || panelTop === null) return;
+    const { f, u } = basis(), d = sub3(target, cam.pos), z = dot3(d, f);
+    if (z > 0) {
+      const y = canvas.clientHeight / 2 * (1 - dot3(d, u) / z / Math.tan(cam.fov / 2));
+      if (y > 56 && y < panelTop - 24) return;
+    }
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-6, len3(d))));
+    flight = { t0: performance.now(), dur: 700, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false, lift };
+  }
   function stopPoint(target: V3, at?: number): V3 {
     // stop on the Sun's side, close enough that the star dominates, never past the Sun
     const d = len3(target);
@@ -1856,7 +1880,7 @@ async function main() {
     }
     const toPos = stopPoint(target, at);
     const far = len3(sub3(target, cam.pos));
-    flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true };
+    flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true, lift: liftFor() };
   }
   // a constellation (double-click or search): fly back to the Sun, turn toward the figure and narrow the view to fit it
   function frameSky(dir: V3, halfAngle: number) {
@@ -1868,7 +1892,7 @@ async function main() {
     const fov1 = Math.max(10 * Math.PI / 180, Math.min(100 * Math.PI / 180, 2 * vHalf));
     const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
     const far = len3(cam.pos);
-    flight = { t0: performance.now(), dur: 1400 + Math.min(2600, 600 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1, move: true };
+    flight = { t0: performance.now(), dur: 1400 + Math.min(2600, 600 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1, move: true, lift: liftFor() };
   }
   function stepFlight(now: number) {
     if (!flight) return;
@@ -1885,9 +1909,11 @@ async function main() {
       cam.pos = add3(F.target, mul3(dir, r));
     }
     const L = add3(mul3(F.fromLook, 1 - et), mul3(F.target, et));
-    if (len3(sub3(L, cam.pos)) > 1e-9) lookAt(L);
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
-    if (t >= 1) { lookAt(F.target); flight = null; }
+    // a lift tips the view down, so the target ends above the centre
+    const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
+    if (len3(sub3(L, cam.pos)) > 1e-9) { lookAt(L); tip(et); }
+    if (t >= 1) { lookAt(F.target); tip(1); flight = null; }
   }
 
   // ---------- clicking a star ----------
@@ -1952,7 +1978,7 @@ async function main() {
     const touch = e.pointerType === "touch", slop = touch ? 12 : 5;
     if (touch) touchedAt = performance.now();
     if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < slop && performance.now() - downAt.t < 400) {
-      if (structs!.click()) closeCard();   // a structure or a star is selected, never both
+      if (structs!.click()) { closeCard(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
       else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
       if (touch) {
         const now = performance.now();

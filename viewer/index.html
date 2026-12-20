@@ -299,8 +299,12 @@
     .panel, #controls { left: 8px !important; right: 8px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); transform: none !important;
       width: auto; max-height: calc(100dvh - 170px); }
     #info { left: 8px; right: 8px; top: 8px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); width: auto; }
-    #sinfo { left: 8px; right: 8px; top: 8px; width: auto; }
-    #card.sheet { left: 0; width: auto; padding-top: max(18px, env(safe-area-inset-top)); }
+    /* a structure's panel and a star's sheet sit low and short on a phone, so what they describe stays in view
+       above them (owner, 2026-12-20: the panel covered its object). They scroll inside. */
+    #sinfo { left: 8px; right: 8px; top: auto; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); width: auto;
+      max-height: 38dvh; overflow-y: auto; box-sizing: border-box; }
+    #card.sheet { left: 0; width: auto; top: 42dvh; border-width: 1px 0 0; border-radius: 14px 14px 0 0;
+      padding-bottom: max(18px, env(safe-area-inset-bottom)); }
     #fade { height: 220px; }
   }
   /* #41: a phone on its side keeps the one-row dock, lower, and the panels fit the short screen */
