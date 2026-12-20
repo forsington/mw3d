@@ -11,6 +11,8 @@ import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
+import { createSolar } from "./solar";
+import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 
 type Meta = {
   count: number;
@@ -604,6 +606,7 @@ const cameraExposureD = () => Math.min(Math.pow(10, 2.96), 100 * Math.pow(1 + le
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
+let solar: ReturnType<typeof createSolar> | undefined;
 
 function relFromSlider(s: number) {
   return s <= 90 ? 0.01 * Math.pow(10, s / 90) : 0.1 * Math.pow(31, (s - 90) / 10);
@@ -755,7 +758,9 @@ async function main() {
   }, IN_FILE * 16);
 
   // ---------- views ----------
-  let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3 } = null;
+  // aim: the view turns by direction, not by sliding a look point (the solar system view, where the look point would
+  // sit parsecs ahead of a camera a few dozen AU from the Sun); k: the radius is interpolated in log of r + k
+  let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3; aim?: V3; k?: number } = null;
   function go(view: string) {
     document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     const from = [...cam.pos] as V3;
@@ -778,6 +783,13 @@ async function main() {
       // issue #27: 50,000 ly from the Sun on the anticentre side, in the plane, looking past the Sun at the galactic
       // centre, north up: the disc reads as a thin band
       to = [-15330, 0, 0]; lookTo = [0, 0, 0];
+    } else if (view === "solar") {
+      // 1.2 (#58): above the planets' plane, out far enough to frame Neptune's orbit; the probes show on zooming out
+      const v = solar!.view(canvas.clientWidth / Math.max(1, canvas.clientHeight));
+      to = v.to; lookTo = v.lookTo;
+      flight = null; cam.fov = 60 * Math.PI / 180;
+      anim = { t0: performance.now(), dur: len3(cam.pos) > 10000 ? 3600 : 2600, from, to, lookFrom, lookTo, centre: [0, 0, 0], aim: forward(), k: 1e-5 };
+      return;
     } else {
       // owner 2026-12-19: about 50,000 ly from the Sun (was 98,000), same viewing angle
       to = [1500, -13215, 7624]; lookTo = [1500, 0, 0];
@@ -790,12 +802,13 @@ async function main() {
     let t = Math.min(1, (now - anim.t0) / anim.dur);
     const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
     // position: radius from the Sun interpolated in log, direction interpolated linearly
-    const r0 = len3(anim.from) + 1, r1 = len3(anim.to) + 1;
-    const r = Math.exp(Math.log(r0) + (Math.log(r1) - Math.log(r0)) * e) - 1;
+    const k = anim.k ?? 1, r0 = len3(anim.from) + k, r1 = len3(anim.to) + k;
+    const r = Math.exp(Math.log(r0) + (Math.log(r1) - Math.log(r0)) * e) - k;
     const dir = norm3(add3(mul3(norm3(anim.from.some((v) => v) ? anim.from : anim.to), 1 - e), mul3(norm3(anim.to.some((v) => v) ? anim.to : anim.from), e)));
     cam.pos = mul3(dir, r);
-    const L = add3(mul3(anim.lookFrom, 1 - e), mul3(anim.lookTo, e));
-    if (len3(sub3(L, cam.pos)) > 1e-9) lookAt(L);
+    const L = anim.aim ? add3(cam.pos, add3(mul3(anim.aim, 1 - e), mul3(norm3(sub3(anim.lookTo, cam.pos)), e)))
+      : add3(mul3(anim.lookFrom, 1 - e), mul3(anim.lookTo, e));
+    if (len3(sub3(L, cam.pos)) > 1e-12) lookAt(L);
     if (t >= 1) { cam.pos = [...anim.to] as V3; lookAt(anim.lookTo); anim = null; }
   }
 
@@ -809,12 +822,13 @@ async function main() {
     if (e.key === "k") { structs!.toggleAll(); return; }
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
-    if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (unplacedOpen()) hideUnplaced(); else if (!structs!.escape()) closeCard(); return; }
+    if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (unplacedOpen()) hideUnplaced(); else if (!solar?.escape() && !structs!.escape()) closeCard(); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("near");
     if (e.key === "3") go("out");
     if (e.key === "4") go("top");
     if (e.key === "5") go("side");
+    if (e.key === "6") go("solar");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
     if (e.key === "c" && look.key === "D") { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); }
@@ -873,7 +887,7 @@ async function main() {
     const k = cam.fov / canvas.clientHeight;
     // the selection is the pivot only while it is on screen: after a view change it can sit behind the camera or far
     // outside the frame, and orbiting round it then swung the view about an unseen point (owner, 2026-12-20)
-    const T0 = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const T0 = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
     const T = T0 && onScreen(T0, canvas.clientWidth / Math.max(1, canvas.clientHeight)) ? T0 : null;
     const v = T ? sub3(cam.pos, T) : null;
     if (T && v && len3(v) > 1e-9) {
@@ -901,7 +915,7 @@ async function main() {
     {
       anim = null; flight = null;
       // a picked structure counts as the selection too
-      const sp = structs?.pivot() ?? null;
+      const so = solar?.pivot() ?? null, sp = so ?? structs?.pivot() ?? null;
       const T = sp ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
       // toward the selected star whenever it is roughly ahead, by a share of the distance left, so a fast scroll can
       // never carry the camera past it (moving straight ahead at flight speed did)
@@ -909,20 +923,20 @@ async function main() {
       if (T && toT && len3(toT) > 1e-12 && dot3(norm3(toT), forward()) > Math.cos(30 * Math.PI / 180)) {
         // never into the star: stop at 1.5 radii
         const d = len3(sub3(cam.pos, T)), R = !sp && selected?.rec ? radiusPc(selected.rec) : NaN;
-        const dMin = sp ? structs!.stopDist() : Number.isFinite(R) ? 1.5 * R : 0;
+        const dMin = so ? solar!.stopDist() : sp ? structs!.stopDist() : Number.isFinite(R) ? 1.5 * R : 0;
         const d1 = step > 0 ? Math.max(Math.min(d, dMin), d * Math.exp(-step * 0.5)) : d * Math.exp(-step * 0.5);
         cam.pos = add3(T, mul3(sub3(cam.pos, T), d1 / d));
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
   }
-  // two fingers sliding together move the camera sideways: the plane at the selection's distance (else the Sun's,
-  // at least 1 pc) follows the fingers
+  // two fingers sliding together move the camera sideways: the plane at the selection's distance (else the nearest
+  // body's: the Sun's, a planet's, at least 1 pc once past 1 pc) follows the fingers
   function slide(dx: number, dy: number) {
     if (!dx && !dy) return;
     anim = null; flight = null;
     const { r, u } = basis();
-    const T = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
-    const ref = T ? len3(sub3(cam.pos, T)) : Math.max(len3(cam.pos), 1);
+    const T = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const ref = T ? len3(sub3(cam.pos, T)) : len3(cam.pos) >= 1 ? len3(cam.pos) : Math.max(nearestBody(), 1e-12);
     const s = ref * cam.fov / canvas.clientHeight;
     cam.pos = add3(cam.pos, add3(mul3(r, -dx * s), mul3(u, dy * s)));
   }
@@ -1138,10 +1152,13 @@ async function main() {
   function moveSpeed() {
     // parsecs a second: a multiplier on the distance-based speed, or a fixed speed
     if (!speedScaled) return absSpeed;
-    let near = Math.max(2, len3(cam.pos));
-    if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.max(ds, 1e-8); }
+    // 1.2 (#58): no floor at 2 pc any more. Near the Sun the speed follows the nearest body (the Sun, a planet's
+    // surface, a probe), so one wheel notch or a second of W is the same share of the way from 1 AU to 1 kpc
+    let near = nearestBody();
+    if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.min(near, Math.max(ds, 1e-8)); }
     return cam.speed * near * 0.25;
   }
+  function nearestBody() { return solar ? solar.nearest(cam.pos) : len3(cam.pos); }
   function speedText() {
     if (speedScaled) return `× ${sig(cam.speed, 2)}`;
     const pc = absSpeed, au = pc / 4.8481e-6;
@@ -1250,6 +1267,13 @@ async function main() {
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
     onLayers: () => buildMarkers(),
   });
+  solar = createSolar({
+    device, format, camPos: () => cam.pos, basis, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
+    pixels: () => [W, H],
+    fly: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; },
+    face: (t) => { faceTo(t); nudgeIntoView(t); },
+    onPick: () => { structs?.escape(); closeCard(); },
+  });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
     const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
@@ -1323,6 +1347,7 @@ async function main() {
     }
     if (markersOn.labels) Object.entries(meta.named).forEach(([name, s], i) => label(s.pos, name, 8, -6, 250 - i * 0.01));   // brightest first
     const tS = performance.now();
+    out.push(...solar!.ops((p) => project(p, m), (pts) => polyline(pts, m), mlabels));   // before the structures: they place every label
     out.push(...structs!.draw((p) => project(p, m), mlabels));
     ovlMs.build = ovlMs.build * 0.95 + (performance.now() - tS) * 0.05;
     // ticket #10: the selected star, always marked, whatever the markers say
@@ -1339,7 +1364,7 @@ async function main() {
       }
     }
     const tP = performance.now();
-    overlay.draw(out);
+    overlay.draw(out, solar!.holes());
     ovlMs.paint = ovlMs.paint * 0.95 + (performance.now() - tP) * 0.05; ovlMs.ops = out.length;
   }
 
@@ -1426,6 +1451,7 @@ async function main() {
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
+    solar!.update();
     const enc = device.createCommandEncoder();
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
@@ -1440,6 +1466,7 @@ async function main() {
     });
     rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3);
     if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
+    solar!.draw(rp);
     rp.end();
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
@@ -1472,13 +1499,23 @@ async function main() {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
-      const dly = len3(cam.pos) * PC_IN_LY;
-      where.textContent = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
+      where.textContent = whereText(len3(cam.pos));
     }
     frameN++;
     requestAnimationFrame(frame);
   }
 
+  // 1.2 (#58): near the Sun the distance is in AU and the time light takes. "At the Sun" only within 0.05 AU (ten of
+  // its radii): Mercury, the nearest planet, is never closer than 0.31 AU
+  function whereText(pc: number) {
+    const ly = pc * PC_IN_LY, au = pc / AU_PC;
+    if (au < 0.05) return "At the Sun";
+    if (ly < 0.05) {
+      const h = au / LIGHT_HOUR_AU, lt = h < 1 ? `${(h * 60).toFixed(1)} light-minutes` : `${h < 100 ? h.toFixed(1) : Math.round(h).toLocaleString("en")} light-hours`;
+      return `${au < 10 ? au.toFixed(2) : au < 1000 ? au.toFixed(1) : Math.round(au).toLocaleString("en")} AU from the Sun, ${lt}`;
+    }
+    return `${ly < 100 ? ly.toFixed(1) : Math.round(ly).toLocaleString("en")} light-years from the Sun`;
+  }
   // exposure that follows the camera: the brightest 0.2 % of the screen lands near white
   function autoExpose(h: Uint32Array) {
     if (look.exposureMode !== "meter") return;
@@ -1771,6 +1808,7 @@ async function main() {
     document.getElementById("tip")?.classList.add("hidden");
     document.body.classList.toggle("sheet-open", false);
     if (!selected) return;
+    solar?.release();
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
@@ -1803,9 +1841,14 @@ async function main() {
   }
   function faceSelected() {
     // selecting turns the view to the star, which becomes the pivot for dragging
-    if (!selected || len3(sub3(selected.pos, cam.pos)) < 1e-9) return;
-    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(selected.pos, cam.pos)))));
-    flight = { t0: performance.now(), dur: 600, target: selected.pos, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false };
+    if (selected) faceTo(selected.pos);
+  }
+  function faceTo(target: V3) {
+    const d = len3(sub3(target, cam.pos));
+    if (d < 1e-12) return;
+    // within 0.05 pc (a planet, a probe) the look point starts at the target's own distance, not a parsec ahead
+    const fromLook = add3(cam.pos, mul3(forward(), d < 0.05 ? d : Math.max(1, d)));
+    flight = { t0: performance.now(), dur: 600, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false };
   }
   function radiusPc(r: Rec): number {
     // the same size the sprite pass draws: luminance from brightness, temperature from colour
@@ -1883,7 +1926,8 @@ async function main() {
   function stopPoint(target: V3, at?: number): V3 {
     // stop on the Sun's side, close enough that the star dominates, never past the Sun
     const d = len3(target);
-    if (d < 1e-9) { const k = at ?? 1.0; return len3(cam.pos) > 1e-9 ? mul3(norm3(cam.pos), k) : mul3(forward(), -k); } // the Sun: 1 pc off
+    // the Sun: 1 pc off; from inside 0.05 pc (the solar system) 1 AU off, where the Earth is
+    if (d < 1e-9) { const k = at ?? (len3(cam.pos) < 0.05 ? AU_PC : 1.0); return len3(cam.pos) > 1e-9 ? mul3(norm3(cam.pos), k) : mul3(forward(), -k); }
     const s = at ?? Math.min(Math.max(d * 0.02, 0.5), 3, d * 0.5);
     const back = len3(sub3(cam.pos, target)) > 1e-6 ? norm3(sub3(cam.pos, target)) : norm3(mul3(target, -1));
     // lean toward the Sun's side so the way home stays behind you
@@ -1891,7 +1935,8 @@ async function main() {
   }
   function jumpTo(target: V3, at?: number) {
     anim = null;
-    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
+    const dT = len3(sub3(target, cam.pos));
+    const fromLook = add3(cam.pos, mul3(forward(), dT < 0.05 ? Math.max(dT, 1e-12) : Math.max(1, dT)));
     if (cardLook.jump === "cut") {
       cam.pos = stopPoint(target); lookAt(target); flight = null; return;
     }
@@ -1983,7 +2028,8 @@ async function main() {
   }
   let flyWhenReady = false;
   // a pick still on the GPU belongs to this double-click: wait for it, or the flight goes to the previous selection
-  const double = () => {
+  const double = (x: number, y: number, touch: boolean) => {
+    if (solar?.dblclick(x, y, touch ? 24 : 12)) return;
     if (structs!.dblclick()) return;
     flyWhenReady = true;
     if (pendingPick || pickBusy) return;
@@ -1991,7 +2037,7 @@ async function main() {
   };
   // #41: a double-tap is detected here; the browser's own dblclick after a touch is ignored, so it never counts twice
   let lastTap: null | { x: number; y: number; t: number } = null, touchedAt = -1e9;
-  canvas.addEventListener("dblclick", () => { if (performance.now() - touchedAt < 700) return; double(); });
+  canvas.addEventListener("dblclick", (e) => { if (performance.now() - touchedAt < 700) return; double(e.clientX, e.clientY, false); });
   let downAt: null | { x: number; y: number; t: number } = null;
   canvas.addEventListener("pointerdown", (e) => {
     flight = null;
@@ -2002,11 +2048,12 @@ async function main() {
     const touch = e.pointerType === "touch", slop = touch ? 12 : 5;
     if (touch) touchedAt = performance.now();
     if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < slop && performance.now() - downAt.t < 400) {
-      if (structs!.click()) { closeCard(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
+      if (solar?.click(e.clientX, e.clientY, touch ? 24 : 12)) { /* a planet, a probe or a heliopause crossing */ }
+      else if (structs!.click()) { solar?.release(); closeCard(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
       else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
       if (touch) {
         const now = performance.now();
-        if (lastTap && now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) { lastTap = null; double(); }
+        if (lastTap && now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) { lastTap = null; double(e.clientX, e.clientY, true); }
         else lastTap = { x: e.clientX, y: e.clientY, t: now };
       }
     }
@@ -2105,7 +2152,7 @@ async function main() {
     const rows: [string, string][] = touch
       ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"]]
       : [["Drag", "Look around, or circle the picked star"], ["Wheel", "Move toward the picked star"], [k("W", "A", "S", "D"), "Fly, with Shift for faster"],
-        [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("5"), "The five views"],
+        [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("6"), "The six views"],
         [k("/"), "Search"], [k("Esc"), "Let go"]];
     ctlEl.innerHTML = `<button class="x" title="Close">×</button><h4>Controls</h4>` +
       `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>` +
@@ -2172,7 +2219,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; } }; // for headless checks
+  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; } }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

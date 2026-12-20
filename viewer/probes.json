@@ -1,0 +1,26 @@
+{
+  "source": "JPL Horizons API, https://ssd.jpl.nasa.gov/api/horizons.api, fetched 2026-12-20",
+  "query": "format=json COMMAND='<id>' CENTER='500@10' EPHEM_TYPE=VECTORS REF_PLANE=ECLIPTIC REF_SYSTEM=ICRF OUT_UNITS=AU-D VEC_TABLE=2 CSV_FORMAT=YES START_TIME='<date>' STOP_TIME='<date + 1 d>' STEP_SIZE='1 d'",
+  "frame": "heliocentric, ecliptic and mean equinox of J2000 (ICRF), au and au/day, TDB",
+  "epoch_jd": 2461394.5,
+  "epoch": "2026-12-20 00:00 TDB",
+  "probes": [
+    { "name": "Voyager 1", "id": "-31", "launched": "5 September 1977",
+      "pos": [-32.25864133500262, -137.4534951538843, 99.44948873928534],
+      "vel": [-1.194929994889688e-3, -7.861262054338632e-3, 5.677974500546044e-3] },
+    { "name": "Voyager 2", "id": "-32", "launched": "20 August 1977",
+      "pos": [40.08448631434112, -105.8959016737210, -90.22616407417171],
+      "vel": [2.427738327258998e-3, -5.394369497607036e-3, -6.535297158929102e-3] },
+    { "name": "New Horizons", "id": "-98", "launched": "19 January 2006",
+      "pos": [21.09235428638712, -62.85272885691508, 2.313222000257206],
+      "vel": [3.064148421510720e-3, -7.208786809528676e-3, 2.836788867113099e-4] }
+  ],
+  "crossings": [
+    { "probe": "Voyager 1", "id": "-31", "date": "25 August 2012", "jd": 2456164.5,
+      "pos": [-26.00241375675000, -96.22264322683775, 69.65805007736833],
+      "ref": "Stone et al. 2013, Science 341, 150", "bibcode": "2013Sci...341..150S" },
+    { "probe": "Voyager 2", "id": "-32", "date": "5 November 2018", "jd": 2458427.5,
+      "pos": [32.84406348757506, -89.86010721456468, -70.79240760844591],
+      "ref": "Stone et al. 2019, Nature Astronomy 3, 1013", "bibcode": "2019NatAs...3.1013S" }
+  ]
+}
