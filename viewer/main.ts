@@ -11,6 +11,7 @@ import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
+import { createSpeed } from "./speed-prototype";   // PROTOTYPE #60
 
 type Meta = {
   count: number;
@@ -1376,6 +1377,7 @@ async function main() {
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   const t0 = performance.now();
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
+  const speedo = createSpeed(where); let whereText = "";   // PROTOTYPE #60
 
   function frame(now: number) {
     resize();
@@ -1397,6 +1399,7 @@ async function main() {
     // a drag round a star, a flight, a view) ends here before the frame is drawn, so the camera stops at the limit:
     // a step outward there comes back to the same place, and a step along it slides round the Sun
     { const d = len3(cam.pos); if (d > MAX_FROM_SUN) cam.pos = mul3(cam.pos, MAX_FROM_SUN / d); }
+    speedo.tick(cam.pos, dt, whereText);   // PROTOTYPE #60
 
     const high: V3 = [f32(cam.pos[0]), f32(cam.pos[1]), f32(cam.pos[2])];
     const m = viewProj(high, W / H);
@@ -1473,7 +1476,7 @@ async function main() {
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
       const dly = len3(cam.pos) * PC_IN_LY;
-      where.textContent = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
+      whereText = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }
     frameN++;
     requestAnimationFrame(frame);
