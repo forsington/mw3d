@@ -28,7 +28,12 @@
   button:hover { background: rgba(40,40,40,0.95); }
   button.on { background: rgba(70,70,70,0.95); border-color: rgba(255,255,255,0.4); }
   label { cursor: pointer; user-select: none; }
-  input[type=checkbox] { accent-color: #fff; }
+  /* checked = solid white with a black tick; unchecked = an empty outline (the native white-on-grey was too alike) */
+  input[type=checkbox] { -webkit-appearance: none; appearance: none; width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer;
+    border: 1.5px solid rgba(255,255,255,0.45); border-radius: 4px; background: transparent; }
+  input[type=checkbox]:hover { border-color: rgba(255,255,255,0.8); }
+  input[type=checkbox]:checked { border-color: #fff; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat; }
+  input[type=checkbox]:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: none; margin: 0; }
   input[type=range]::-webkit-slider-runnable-track { height: 2px; border-radius: 1px; background: rgba(255,255,255,0.3); }
   input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; border-radius: 50%; background: #fff; border: none; }
