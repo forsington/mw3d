@@ -97,7 +97,7 @@ wheels = [
 ]
 
 [[package]]
-name = "mw3d-server"
+name = "milkywayatlas-server"
 version = "1.0.0"
 source = { virtual = "." }
 dependencies = [

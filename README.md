@@ -1,6 +1,6 @@
-# mw3d
+# Milky Way Atlas
 
-A 3D atlas of the Milky Way drawn from real star measurements only. It holds 16.7 million stars: every star brighter than Gaia magnitude 14 with a positive parallax, each placed by its own parallax. Hipparcos fills in the brightest stars, which Gaia cannot measure well. It runs in the browser on WebGPU at <https://mw3d.space>.
+A 3D atlas of the Milky Way drawn from real star measurements only. It holds 16.7 million stars: every star brighter than Gaia magnitude 14 with a positive parallax, each placed by its own parallax. Hipparcos fills in the brightest stars, which Gaia cannot measure well. It runs in the browser on WebGPU at <https://milkywayatlas.space>.
 
 Words follow [`GLOSSARY.md`](GLOSSARY.md). Release plans are in [`releases/`](releases/).
 
@@ -20,7 +20,7 @@ Needs [uv](https://docs.astral.sh/uv/), [pnpm](https://pnpm.io/), `make`, and a 
 
 The first `make atlas` builds the viewer's files under `data/look/` (`make files` rebuilds them). It then starts the card server on port 5178 and the viewer on port 5177. The card server fetches the star-name lists itself the first time.
 
-The structure markers read `data/structures/`, which the [structure-markers research](https://github.com/forsington/mw3d/blob/research/structure-markers/docs/research/structure-markers.md) fetched. The scripts that fetch it are not in the repo yet.
+The structure markers read `data/structures/`, which the [structure-markers research](https://github.com/forsington/milkywayatlas/blob/research/structure-markers/docs/research/structure-markers.md) fetched. The scripts that fetch it are not in the repo yet.
 
 `make check` runs the type check and the recipe tests.
 
@@ -38,7 +38,7 @@ The code is under the [MIT licence](LICENSE). It covers the code only. Each cata
 
 ## Credits
 
-The [credits page](https://mw3d.space/credits.html) ([`viewer/credits.html`](viewer/credits.html)) lists every catalogue and dataset, with its authors, a link and its licence.
+The [credits page](https://milkywayatlas.space/credits.html) ([`viewer/credits.html`](viewer/credits.html)) lists every catalogue and dataset, with its authors, a link and its licence.
 
 ## History
 

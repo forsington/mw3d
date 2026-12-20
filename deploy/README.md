@@ -1,13 +1,13 @@
-# Deploying mw3d
+# Deploying the Milky Way Atlas
 
-One container, `mw3d`, runs `server/serve.py`: the built viewer, the data files and `/api`, on one address and port. A Caddy in front of it terminates TLS for the domain.
+One container, `milkywayatlas`, runs `server/serve.py`: the built viewer, the data files and `/api`, on one address and port. A Caddy in front of it terminates TLS for the domain.
 
 ## Once
 
 1. Copy `deploy/.env.example` to `deploy/.env` (ignored by git) and fill it in.
 2. Have the data on disk (`make files`), plus ssh access to the server, docker there, and `pnpm` and `rsync` here.
 3. `make deploy`.
-4. On the server, put the site behind Caddy: `sudo ~/mw3d/install-caddy.sh`. It backs up the Caddyfile next to itself with a timestamp, appends the site block, validates it, reloads Caddy gracefully, and puts the backup back if validation or the reload fails. Running it again changes nothing.
+4. On the server, put the site behind Caddy: `sudo ~/milkywayatlas/install-caddy.sh`. It backs up the Caddyfile next to itself with a timestamp, takes out any block an earlier run added, appends the site block (with redirects from `ATLAS_OLD_DOMAINS`, the site's earlier names), validates it, reloads Caddy gracefully, and puts the backup back if validation or the reload fails. Running it again changes nothing.
 
 ## Deploy
 
@@ -18,7 +18,7 @@ deploy/deploy.sh --no-data     # only the viewer or the server changed
 
 It builds the viewer (`viewer/dist`, without the data), sends the changed data files and a new release to the server, builds the image, restarts the container and checks `/healthz` on the bind address and from inside the Caddy container. If the new release does not come up healthy, the last one is started again and the deploy fails.
 
-Data files go to `~/mw3d/data` on the server and are shared by all releases: `look/stars.bin`, `meta.json`, `names.json`, `cards/`, `sources/ident2.doc.gz`, `structures/look_structures.json`, `stars/summary.json`, `stars/naked_eye_unmeasured.parquet`. They are sent only when changed.
+Data files go to `~/milkywayatlas/data` on the server and are shared by all releases: `look/stars.bin`, `meta.json`, `names.json`, `cards/`, `sources/ident2.doc.gz`, `structures/look_structures.json`, `stars/summary.json`, `stars/naked_eye_unmeasured.parquet`. They are sent only when changed.
 
 ## Roll back
 
@@ -32,10 +32,10 @@ A rollback restarts the container with that release's image and viewer. It does 
 
 ## On the server
 
-- `~/mw3d/logs/access-YYYY-MM-DD.log`: the access log, one JSON line a request. Addresses are cut to /24 (IPv4) or /48 (IPv6); `v` is a hash keyed by a random key that lives in memory for one day, so it links a visitor's requests within that day only. Delete old files when they are no longer wanted.
-- `~/mw3d/logs/error.log`: server errors. `docker logs mw3d` shows the same.
-- `~/mw3d/stats-password`: the password for `/stats` (user `mw3d`), made on the first deploy, mode 600. It never leaves the server.
-- `~/mw3d/releases/<release>/`: the viewer (`www`) and the image's source (`src`) of each release kept.
+- `~/milkywayatlas/logs/access-YYYY-MM-DD.log`: the access log, one JSON line a request. Addresses are cut to /24 (IPv4) or /48 (IPv6); `v` is a hash keyed by a random key that lives in memory for one day, so it links a visitor's requests within that day only. Delete old files when they are no longer wanted.
+- `~/milkywayatlas/logs/error.log`: server errors. `docker logs milkywayatlas` shows the same.
+- `~/milkywayatlas/stats-password`: the password for `/stats` (user `atlas`), made on the first deploy, mode 600. It never leaves the server.
+- `~/milkywayatlas/releases/<release>/`: the viewer (`www`) and the image's source (`src`) of each release kept.
 
 The container restarts by itself (`--restart unless-stopped`), also after a reboot. It runs as the deploying user with a read-only file system, no capabilities and 2 GB of memory, and listens only on the bind address.
 

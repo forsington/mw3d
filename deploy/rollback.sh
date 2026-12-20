@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; . deploy/.env; set +a
-: "${MW3D_SSH:?}" "${MW3D_REMOTE_DIR:?}" "${MW3D_BIND:?}"
+: "${ATLAS_SSH:?}" "${ATLAS_REMOTE_DIR:?}" "${ATLAS_BIND:?}"
 cmd="rollback ${1:-}"
 [ "${1:-}" = "--status" ] && cmd=status
-ssh "$MW3D_SSH" "MW3D_BIND='$MW3D_BIND' MW3D_PROXY_CONTAINER='${MW3D_PROXY_CONTAINER:-}' bash $MW3D_REMOTE_DIR/remote.sh $cmd"
+ssh "$ATLAS_SSH" "ATLAS_BIND='$ATLAS_BIND' ATLAS_PROXY_CONTAINER='${ATLAS_PROXY_CONTAINER:-}' bash $ATLAS_REMOTE_DIR/remote.sh $cmd"

@@ -85,7 +85,7 @@ def render(days) -> str:
     tot = {k: sum(d[k] for d in days) for k in ("landing", "entered")}
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex">
-<title>mw3d visits</title>
+<title>Milky Way Atlas visits</title>
 <style>
 body {{ background: #0b0c10; color: #d8dce4; font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
   max-width: 640px; margin: 40px auto; padding: 0 16px; }}

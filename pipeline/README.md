@@ -1,6 +1,6 @@
 # Pipeline: catalogue rows to the atlas's stars
 
-The data side of mw3d. It fetches rows from the catalogues, decides which stars have a measured placement and how certain every other star's distance is, and works out each star's placement, colour and brightness. The viewer reads what this writes.
+The data side of the Milky Way Atlas. It fetches rows from the catalogues, decides which stars have a measured placement and how certain every other star's distance is, and works out each star's placement, colour and brightness. The viewer reads what this writes.
 
 Words follow [`GLOSSARY.md`](../GLOSSARY.md). Catalogue data never enters git: everything here writes under `data/`, which is ignored.
 
@@ -34,7 +34,7 @@ In `data/stars/`:
 | --- | --- |
 | `stars.parquet` | One row per star drawn, brightest first: every star brighter than G 14 with a positive corrected parallax, measured or uncertain. |
 | `hipparcos_objects.parquet` | Every Hipparcos star: its Gaia record if it has one, and which of the two is drawn. |
-| `naked_eye_unmeasured.parquet` | Naked-eye stars that pass neither catalogue's bar ([#13](https://github.com/forsington/mw3d/issues/13)). Drawn at their certainty since [#15](https://github.com/forsington/mw3d/issues/15): each has its row from `stars.parquet` and `drawn` true. The few with no positive parallax in any record have only their Hipparcos values and `drawn` false. |
+| `naked_eye_unmeasured.parquet` | Naked-eye stars that pass neither catalogue's bar ([#13](https://github.com/forsington/milkywayatlas/issues/13)). Drawn at their certainty since [#15](https://github.com/forsington/milkywayatlas/issues/15): each has its row from `stars.parquet` and `drawn` true. The few with no positive parallax in any record have only their Hipparcos values and `drawn` false. |
 | `summary.json` | The counts. |
 | `checks.md` | The check table from the last run of `checks.py`. |
 
@@ -50,14 +50,14 @@ Columns of `stars.parquet`:
 
 | Step | What | Decided in |
 | --- | --- | --- |
-| Fetch | ESA's bulk Parquet files, read column by column with DuckDB. A superset of the cut is kept so the cut can move without a second fetch. A second pass keeps every other row brighter than G 14. | [#2](https://github.com/forsington/mw3d/issues/2), [#8](https://github.com/forsington/mw3d/issues/8), [#15](https://github.com/forsington/mw3d/issues/15) |
-| Repair | Binaries that DR4 left without a parallax take theirs from the binary-star tables. | [#3](https://github.com/forsington/mw3d/issues/3) |
-| Bias | `tentative_parallax_bias` from `gaia_source`; where that is empty, the same star's value in `all_source_astrometry`. | [#4](https://github.com/forsington/mw3d/issues/4), [#8](https://github.com/forsington/mw3d/issues/8) |
-| Cut | Two tests. Corrected parallax at least 13 times its stated error, 26 times if the single-star fit was poor, not flagged unreliable, G < 14. And the parallax the star is placed with at least 10 times its allowed error: the stated error times 1.3 (or 2.6), with 7 microarcseconds added in quadrature because the bias correction is itself uncertain. | [#3](https://github.com/forsington/mw3d/issues/3), [#14](https://github.com/forsington/mw3d/issues/14) |
-| Certainty | Every star with a positive corrected parallax is drawn, with its allowed error over that parallax. The allowed error is the one above, with the factor 2.6 also for rows Gaia flags `unreliable_astrometry` (Hipparcos: twice the stated error). Stars with a measured placement are the slider's default. Stars at 10 percent or less that fail the first test (flagged rows, and rows whose bias comes from `all_source_astrometry` and which fail it on the uncorrected parallax) are not measured placements, so the default set stays the one of [#14](https://github.com/forsington/mw3d/issues/14). Stars placed more than 25 kpc from the galactic centre are left out. | [#13](https://github.com/forsington/mw3d/issues/13), [#15](https://github.com/forsington/mw3d/issues/15) |
-| Duplicates | Rows within 120 mas of each other are one object; a row with a measured placement stays over one without, then the smaller parallax error. | [#8](https://github.com/forsington/mw3d/issues/8) |
-| Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. A measured record wins over an uncertain one; then the smaller allowed error wins. | [#5](https://github.com/forsington/mw3d/issues/5), [#15](https://github.com/forsington/mw3d/issues/15) |
-| Recipe | `recipe.py`: distance, placement, colour, brightness. | [#4](https://github.com/forsington/mw3d/issues/4) |
+| Fetch | ESA's bulk Parquet files, read column by column with DuckDB. A superset of the cut is kept so the cut can move without a second fetch. A second pass keeps every other row brighter than G 14. | [#2](https://github.com/forsington/milkywayatlas/issues/2), [#8](https://github.com/forsington/milkywayatlas/issues/8), [#15](https://github.com/forsington/milkywayatlas/issues/15) |
+| Repair | Binaries that DR4 left without a parallax take theirs from the binary-star tables. | [#3](https://github.com/forsington/milkywayatlas/issues/3) |
+| Bias | `tentative_parallax_bias` from `gaia_source`; where that is empty, the same star's value in `all_source_astrometry`. | [#4](https://github.com/forsington/milkywayatlas/issues/4), [#8](https://github.com/forsington/milkywayatlas/issues/8) |
+| Cut | Two tests. Corrected parallax at least 13 times its stated error, 26 times if the single-star fit was poor, not flagged unreliable, G < 14. And the parallax the star is placed with at least 10 times its allowed error: the stated error times 1.3 (or 2.6), with 7 microarcseconds added in quadrature because the bias correction is itself uncertain. | [#3](https://github.com/forsington/milkywayatlas/issues/3), [#14](https://github.com/forsington/milkywayatlas/issues/14) |
+| Certainty | Every star with a positive corrected parallax is drawn, with its allowed error over that parallax. The allowed error is the one above, with the factor 2.6 also for rows Gaia flags `unreliable_astrometry` (Hipparcos: twice the stated error). Stars with a measured placement are the slider's default. Stars at 10 percent or less that fail the first test (flagged rows, and rows whose bias comes from `all_source_astrometry` and which fail it on the uncorrected parallax) are not measured placements, so the default set stays the one of [#14](https://github.com/forsington/milkywayatlas/issues/14). Stars placed more than 25 kpc from the galactic centre are left out. | [#13](https://github.com/forsington/milkywayatlas/issues/13), [#15](https://github.com/forsington/milkywayatlas/issues/15) |
+| Duplicates | Rows within 120 mas of each other are one object; a row with a measured placement stays over one without, then the smaller parallax error. | [#8](https://github.com/forsington/milkywayatlas/issues/8) |
+| Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. A measured record wins over an uncertain one; then the smaller allowed error wins. | [#5](https://github.com/forsington/milkywayatlas/issues/5), [#15](https://github.com/forsington/milkywayatlas/issues/15) |
+| Recipe | `recipe.py`: distance, placement, colour, brightness. | [#4](https://github.com/forsington/milkywayatlas/issues/4) |
 
 ## Two things to know before changing the fetch
 

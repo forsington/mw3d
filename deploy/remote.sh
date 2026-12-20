@@ -1,27 +1,28 @@
 #!/usr/bin/env bash
-# Runs on the server, from the mw3d folder, called by deploy.sh and rollback.sh over ssh.
+# Runs on the server, from the milkywayatlas folder, called by deploy.sh and rollback.sh over ssh.
 #   remote.sh start <release>   build the image if needed, (re)start the container, check health
 #   remote.sh rollback [release] start the release before the current one (or the one named)
 #   remote.sh status            container state, health, releases
-# Needs MW3D_BIND (address:port to listen on); MW3D_PROXY_CONTAINER is optional (health from inside it).
-# Only ever touches the container named mw3d and images named mw3d.
+# Needs ATLAS_BIND (address:port to listen on); ATLAS_PROXY_CONTAINER is optional (health from inside it).
+# Only ever touches the container named milkywayatlas and images named milkywayatlas
+# (and, once, the container of the old name, mw3d, which it replaces).
 set -euo pipefail
 cd "$(dirname "$0")"
-NAME=mw3d
+NAME=milkywayatlas
 # docker's own settings folder, so a root-owned file in ~/.docker cannot stop a build
 export DOCKER_CONFIG="$PWD/.docker"
 mkdir -p "$DOCKER_CONFIG"
-: "${MW3D_BIND:?MW3D_BIND not set}"
+: "${ATLAS_BIND:?ATLAS_BIND not set}"
 
 health() {  # wait for /healthz on the bind address, up to 90 s
   for _ in $(seq 1 45); do
-    if curl -fsS --max-time 3 "http://$MW3D_BIND/healthz" >/dev/null 2>&1; then
+    if curl -fsS --max-time 3 "http://$ATLAS_BIND/healthz" >/dev/null 2>&1; then
       echo "healthy on the bind address"
       return 0
     fi
     sleep 2
   done
-  echo "no health on http://$MW3D_BIND/healthz" >&2
+  echo "no health on http://$ATLAS_BIND/healthz" >&2
   docker logs --tail 30 "$NAME" >&2 || true
   return 1
 }
@@ -39,17 +40,18 @@ run() {  # run <release>
   fi
   chmod 600 stats-password || return 1
   docker rm -f "$NAME" >/dev/null 2>&1 || true
+  docker rm -f mw3d >/dev/null 2>&1 || true  # the old name: it holds the same address and port
   docker run -d --name "$NAME" --restart unless-stopped \
     --user "$(id -u):$(id -g)" --read-only --tmpfs /tmp:size=256m \
     --cap-drop ALL --security-opt no-new-privileges \
     --memory 2g --pids-limit 256 \
     --log-opt max-size=10m --log-opt max-file=3 \
-    -p "$MW3D_BIND:8000" \
+    -p "$ATLAS_BIND:8000" \
     -v "$PWD/data:/data:ro" \
     -v "$PWD/releases/$id/www:/www:ro" \
     -v "$PWD/logs:/logs" \
     -v "$PWD/stats-password:/run/stats-password:ro" \
-    -e MW3D_STATS_PASSWORD_FILE=/run/stats-password \
+    -e ATLAS_STATS_PASSWORD_FILE=/run/stats-password \
     "$NAME:$id" >/dev/null || { echo "container did not start" >&2; return 1; }
   health
 }
@@ -88,7 +90,7 @@ case "${1:-}" in
     docker ps -a --filter "name=^/$NAME$" --format '{{.Names}} {{.Status}} {{.Image}}'
     echo "current: $(cat current 2>/dev/null || echo none), previous: $(cat previous 2>/dev/null || echo none)"
     echo "releases: $(ls -1 releases 2>/dev/null | tr '\n' ' ')"
-    curl -fsS --max-time 3 "http://$MW3D_BIND/healthz" || echo "no health"
+    curl -fsS --max-time 3 "http://$ATLAS_BIND/healthz" || echo "no health"
     ;;
   *)
     echo "usage: remote.sh start <release> | rollback [release] | status" >&2
@@ -96,10 +98,10 @@ case "${1:-}" in
     ;;
 esac
 
-if [ -n "${MW3D_PROXY_CONTAINER:-}" ] && [ "${1:-}" != status ]; then
-  if docker exec "$MW3D_PROXY_CONTAINER" wget -qO- "http://$MW3D_BIND/healthz" >/dev/null 2>&1; then
-    echo "healthy from inside $MW3D_PROXY_CONTAINER"
+if [ -n "${ATLAS_PROXY_CONTAINER:-}" ] && [ "${1:-}" != status ]; then
+  if docker exec "$ATLAS_PROXY_CONTAINER" wget -qO- "http://$ATLAS_BIND/healthz" >/dev/null 2>&1; then
+    echo "healthy from inside $ATLAS_PROXY_CONTAINER"
   else
-    echo "warning: $MW3D_PROXY_CONTAINER cannot reach http://$MW3D_BIND/healthz" >&2
+    echo "warning: $ATLAS_PROXY_CONTAINER cannot reach http://$ATLAS_BIND/healthz" >&2
   fi
 fi

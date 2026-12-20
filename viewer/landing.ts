@@ -2,7 +2,7 @@
 // The atlas waits on enter(); ?enter skips the page on a browser that can run the atlas (for tests and development).
 import { beginLoading } from "./loading";
 
-const MESSAGE = "mw3d needs WebGPU on a desktop computer. It works in Chrome and Edge on Windows and macOS, " +
+const MESSAGE = "The Milky Way Atlas needs WebGPU on a desktop computer. It works in Chrome and Edge on Windows and macOS, " +
   "Safari 26, and Firefox on Windows and on Apple Silicon Macs.";
 
 function phoneOrTablet(): boolean {

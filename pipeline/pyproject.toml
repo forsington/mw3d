@@ -1,5 +1,5 @@
 [project]
-name = "mw3d-pipeline"
+name = "milkywayatlas-pipeline"
 version = "0.1.0"
 description = "Catalogue rows to atlas objects: fetch, cut, recipe, checks"
 requires-python = ">=3.11"

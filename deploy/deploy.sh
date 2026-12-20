@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy mw3d: build the viewer, send it and the data to the server, (re)start the container, check health.
+# Deploy the Milky Way Atlas: build the viewer, send it and the data to the server, (re)start the container, check health.
 #   deploy/deploy.sh          (or: make deploy)
 #   deploy/deploy.sh --no-data   skip the data files (only the viewer and server changed)
 # Settings come from deploy/.env (see deploy/.env.example). See deploy/README.md.
@@ -8,11 +8,11 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 [ -f deploy/.env ] || { echo "deploy/.env missing: copy deploy/.env.example and fill it in" >&2; exit 1; }
 set -a; . deploy/.env; set +a
-: "${MW3D_SSH:?}" "${MW3D_REMOTE_DIR:?}" "${MW3D_BIND:?}"
+: "${ATLAS_SSH:?}" "${ATLAS_REMOTE_DIR:?}" "${ATLAS_BIND:?}"
 DATA=yes
 [ "${1:-}" = "--no-data" ] && DATA=no
 
-REMOTE="$MW3D_SSH:$MW3D_REMOTE_DIR"
+REMOTE="$ATLAS_SSH:$ATLAS_REMOTE_DIR"
 ID="$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 [ -z "$(git status --porcelain)" ] || ID="$ID-dirty"
 echo "release $ID"
@@ -27,7 +27,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "$STAGE/src"
 cp deploy/Dockerfile server/serve.py server/stats.py server/pyproject.toml server/uv.lock viewer/cards.py "$STAGE/src/"
 
-ssh "$MW3D_SSH" "mkdir -p $MW3D_REMOTE_DIR/releases/$ID $MW3D_REMOTE_DIR/logs $MW3D_REMOTE_DIR/data/look/cards $MW3D_REMOTE_DIR/data/look/sources $MW3D_REMOTE_DIR/data/structures $MW3D_REMOTE_DIR/data/stars"
+ssh "$ATLAS_SSH" "mkdir -p $ATLAS_REMOTE_DIR/releases/$ID $ATLAS_REMOTE_DIR/logs $ATLAS_REMOTE_DIR/data/look/cards $ATLAS_REMOTE_DIR/data/look/sources $ATLAS_REMOTE_DIR/data/structures $ATLAS_REMOTE_DIR/data/stars"
 
 if [ "$DATA" = yes ]; then
   echo "3/5 send the data (only what changed)"
@@ -50,14 +50,15 @@ rsync -a viewer/dist/ "$REMOTE/releases/$ID/www/"
 rsync -a "$STAGE/src/" "$REMOTE/releases/$ID/src/"
 rsync -a deploy/remote.sh deploy/install-caddy.sh "$REMOTE/"
 # settings for install-caddy.sh, which the owner runs on the server with sudo
-ssh "$MW3D_SSH" "cat > $MW3D_REMOTE_DIR/caddy.env" <<EOF
-MW3D_DOMAIN=${MW3D_DOMAIN:-mw3d.space}
-MW3D_BIND=$MW3D_BIND
-MW3D_PROXY_CONTAINER=${MW3D_PROXY_CONTAINER:-}
-MW3D_CADDYFILE=${MW3D_CADDYFILE:-}
-MW3D_CADDYFILE_IN_CONTAINER=${MW3D_CADDYFILE_IN_CONTAINER:-/etc/caddy/Caddyfile}
+ssh "$ATLAS_SSH" "cat > $ATLAS_REMOTE_DIR/caddy.env" <<EOF
+ATLAS_DOMAIN=${ATLAS_DOMAIN:-milkywayatlas.space}
+ATLAS_OLD_DOMAINS="${ATLAS_OLD_DOMAINS:-}"
+ATLAS_BIND=$ATLAS_BIND
+ATLAS_PROXY_CONTAINER=${ATLAS_PROXY_CONTAINER:-}
+ATLAS_CADDYFILE=${ATLAS_CADDYFILE:-}
+ATLAS_CADDYFILE_IN_CONTAINER=${ATLAS_CADDYFILE_IN_CONTAINER:-/etc/caddy/Caddyfile}
 EOF
 
 echo "5/5 start the container"
-ssh "$MW3D_SSH" "MW3D_BIND='$MW3D_BIND' MW3D_PROXY_CONTAINER='${MW3D_PROXY_CONTAINER:-}' bash $MW3D_REMOTE_DIR/remote.sh start $ID"
+ssh "$ATLAS_SSH" "ATLAS_BIND='$ATLAS_BIND' ATLAS_PROXY_CONTAINER='${ATLAS_PROXY_CONTAINER:-}' bash $ATLAS_REMOTE_DIR/remote.sh start $ID"
 echo "deployed $ID"

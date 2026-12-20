@@ -1,7 +1,7 @@
 [project]
-name = "mw3d-server"
+name = "milkywayatlas-server"
 version = "1.0.0"
-description = "The production server for mw3d: static viewer, data files, card and search API, visit counts"
+description = "The production server for the Milky Way Atlas: static viewer, data files, card and search API, visit counts"
 requires-python = ">=3.12"
 dependencies = [
     "brotli>=1.1",

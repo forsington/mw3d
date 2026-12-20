@@ -1,4 +1,4 @@
-# mw3d
+# Milky Way Atlas
 
 An atlas of the Milky Way in three dimensions, drawn from what has actually been observed. It exists to show which stars and other objects we have found, and where they are.
 
@@ -7,7 +7,7 @@ An atlas of the Milky Way in three dimensions, drawn from what has actually been
 ### What is drawn
 
 **Atlas**:
-The whole of mw3d: every observed object, drawn where it is. Nothing in it is invented.
+The whole of the Milky Way Atlas: every observed object, drawn where it is. Nothing in it is invented.
 _Avoid_: Simulator, simulation, model
 
 **Object**:

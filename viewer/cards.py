@@ -2,8 +2,8 @@
 
 Run from pipeline/:  uv run ../viewer/cards.py      (port 5178; Vite proxies /api to it)
                      uv run ../viewer/cards.py --build   (build the files, then exit)
-MW3D_DATA sets the data folder (default data/), MW3D_LOOK the look folder (default <data>/look),
-MW3D_CARDS_PORT the port. server/serve.py, the production server, imports open_atlas() from here.
+ATLAS_DATA sets the data folder (default data/), ATLAS_LOOK the look folder (default <data>/look),
+ATLAS_CARDS_PORT the port. server/serve.py, the production server, imports open_atlas() from here.
 
   /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
   /api/search?q=...   up to 10 suggestions: names, Bayer and Flamsteed, HIP, HD, Gaia DR4 ids
@@ -32,8 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import duckdb
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-DATA = pathlib.Path(os.environ.get("MW3D_DATA") or ROOT / "data").resolve()
-LOOK = pathlib.Path(os.environ.get("MW3D_LOOK") or DATA / "look").resolve()
+DATA = pathlib.Path(os.environ.get("ATLAS_DATA") or ROOT / "data").resolve()
+LOOK = pathlib.Path(os.environ.get("ATLAS_LOOK") or DATA / "look").resolve()
 SRC = LOOK / "sources"
 STARS = DATA / "stars" / "stars.parquet"
 EXTRA = DATA / "stars" / "naked_eye_unmeasured.parquet"  # only for why a naked-eye star is not drawn
@@ -41,7 +41,7 @@ SUMMARY = DATA / "stars" / "summary.json"
 QUERY_MAX = 100  # characters of a search; longer is refused
 CARDS = LOOK / "cards"  # a folder of parquet files
 NAMES = LOOK / "names.json"
-PORT = int(os.environ.get("MW3D_CARDS_PORT") or 5178)
+PORT = int(os.environ.get("ATLAS_CARDS_PORT") or 5178)
 
 URLS = {
     "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
@@ -112,7 +112,7 @@ def fetch_sources():
     for f, url in URLS.items():
         if not (SRC / f).exists():
             print("fetching", url)
-            req = urllib.request.Request(url, headers={"User-Agent": "mw3d-prototype"})
+            req = urllib.request.Request(url, headers={"User-Agent": "milkywayatlas"})
             (SRC / f).write_bytes(urllib.request.urlopen(req, timeout=60).read())
 
 

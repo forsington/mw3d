@@ -1,8 +1,8 @@
-# mw3d after 1.0
+# Milky Way Atlas after 1.0
 
 Ideas for after the launch. Each one gets grilled, assigned to a release, then split into issues with `/to-issues`.
 
-Sources: the owner's notes (2026-12-19) and the [prototype map](https://github.com/forsington/mw3d/issues/1)'s out-of-scope list. The public address and the production setup moved from that list to [1.0](1.0.md).
+Sources: the owner's notes (2026-12-19) and the [prototype map](https://github.com/forsington/milkywayatlas/issues/1)'s out-of-scope list. The public address and the production setup moved from that list to [1.0](1.0.md).
 
 ## 1.1
 

@@ -1,15 +1,15 @@
-"""The production server for mw3d: one process serves the built viewer, the data files and /api.
+"""The production server for the Milky Way Atlas: one process serves the built viewer, the data files and /api.
 
 Run locally from server/:  uv run serve.py        (http://127.0.0.1:5185, viewer from ../viewer/dist)
 In the image the paths come from the environment, see deploy/Dockerfile.
 
-  MW3D_DATA     data folder: look/{stars.bin,meta.json,names.json,cards/,sources/},
+  ATLAS_DATA     data folder: look/{stars.bin,meta.json,names.json,cards/,sources/},
                 structures/look_structures.json, stars/{summary.json,naked_eye_unmeasured.parquet}
-  MW3D_WWW      the built viewer (vite build output)
-  MW3D_LOGS     where access-YYYY-MM-DD.log and error.log go (unset: no access log)
-  MW3D_HOST, MW3D_PORT          where to listen (default 127.0.0.1:5185)
-  MW3D_STATS_PASSWORD_FILE      password for /stats (user "mw3d"); unset or missing: /stats is off
-  MW3D_DUCKDB_MEMORY, MW3D_DUCKDB_THREADS   DuckDB limits (default 1GB, 4)
+  ATLAS_WWW      the built viewer (vite build output)
+  ATLAS_LOGS     where access-YYYY-MM-DD.log and error.log go (unset: no access log)
+  ATLAS_HOST, ATLAS_PORT          where to listen (default 127.0.0.1:5185)
+  ATLAS_STATS_PASSWORD_FILE      password for /stats (user "atlas"); unset or missing: /stats is off
+  ATLAS_DUCKDB_MEMORY, ATLAS_DUCKDB_THREADS   DuckDB limits (default 1GB, 4)
 
 Routes: /healthz, /api/card?row=N, /api/search?q=..., /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder,
@@ -45,15 +45,15 @@ except ImportError:  # gzip only
 
 import stats
 
-DATA = pathlib.Path(os.environ.get("MW3D_DATA") or HERE.parent / "data").resolve()
-os.environ.setdefault("MW3D_DATA", str(DATA))  # before cards reads it
-WWW = pathlib.Path(os.environ.get("MW3D_WWW") or HERE.parent / "viewer" / "dist").resolve()
-LOGS = pathlib.Path(os.environ["MW3D_LOGS"]).resolve() if os.environ.get("MW3D_LOGS") else None
-HOST = os.environ.get("MW3D_HOST") or "127.0.0.1"
-PORT = int(os.environ.get("MW3D_PORT") or 5185)
-PASSWORD_FILE = os.environ.get("MW3D_STATS_PASSWORD_FILE")
-DUCK_MEMORY = os.environ.get("MW3D_DUCKDB_MEMORY") or "1GB"
-DUCK_THREADS = int(os.environ.get("MW3D_DUCKDB_THREADS") or 4)
+DATA = pathlib.Path(os.environ.get("ATLAS_DATA") or HERE.parent / "data").resolve()
+os.environ.setdefault("ATLAS_DATA", str(DATA))  # before cards reads it
+WWW = pathlib.Path(os.environ.get("ATLAS_WWW") or HERE.parent / "viewer" / "dist").resolve()
+LOGS = pathlib.Path(os.environ["ATLAS_LOGS"]).resolve() if os.environ.get("ATLAS_LOGS") else None
+HOST = os.environ.get("ATLAS_HOST") or "127.0.0.1"
+PORT = int(os.environ.get("ATLAS_PORT") or 5185)
+PASSWORD_FILE = os.environ.get("ATLAS_STATS_PASSWORD_FILE")
+DUCK_MEMORY = os.environ.get("ATLAS_DUCKDB_MEMORY") or "1GB"
+DUCK_THREADS = int(os.environ.get("ATLAS_DUCKDB_THREADS") or 4)
 
 DATA_FILES = {
     "/stars.bin": DATA / "look" / "stars.bin",
@@ -85,7 +85,7 @@ CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 
        "img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self'; "
        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 
-log = logging.getLogger("mw3d")
+log = logging.getLogger("milkywayatlas")
 
 
 # ---------- files ----------
@@ -262,7 +262,7 @@ def make_handler(atlas, password, access, visitors, api_slots):
         timeout = SOCKET_TIMEOUT
 
         def version_string(self):
-            return "mw3d"
+            return "milkywayatlas"
 
         # --- bookkeeping for the access log ---
 
@@ -525,12 +525,12 @@ def make_handler(atlas, password, access, visitors, api_slots):
             if auth[:6].lower() == "basic ":
                 try:
                     user, _, pw = base64.b64decode(auth[6:].strip(), validate=True).decode().partition(":")
-                    ok = hmac.compare_digest(user.encode(), b"mw3d") & hmac.compare_digest(pw.encode(), password.encode())
+                    ok = hmac.compare_digest(user.encode(), b"atlas") & hmac.compare_digest(pw.encode(), password.encode())
                 except (ValueError, UnicodeDecodeError):
                     ok = False
             if not ok:
                 return self.send_bytes(401, b"login needed\n", "text/plain; charset=utf-8",
-                                       headers=[("WWW-Authenticate", 'Basic realm="mw3d stats", charset="UTF-8"')])
+                                       headers=[("WWW-Authenticate", 'Basic realm="Milky Way Atlas stats", charset="UTF-8"')])
             days = stats.read_days(LOGS, 30) if LOGS else []
             self.send_bytes(200, stats.render(days).encode(), "text/html; charset=utf-8", "no-store",
                             [("X-Robots-Tag", "noindex, nofollow")])
@@ -573,7 +573,7 @@ def main():
         handlers.append(logging.FileHandler(LOGS / "error.log"))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=handlers)
     if not re.fullmatch(r"\d+(\.\d+)?\s*[KMGT]i?B", DUCK_MEMORY):
-        sys.exit(f"MW3D_DUCKDB_MEMORY {DUCK_MEMORY!r} is not like 1GB")
+        sys.exit(f"ATLAS_DUCKDB_MEMORY {DUCK_MEMORY!r} is not like 1GB")
     missing = [str(p) for p in [*DATA_FILES.values(), DATA / "look" / "cards", DATA / "stars" / "summary.json",
                                 DATA / "stars" / "naked_eye_unmeasured.parquet", DATA / "look" / "sources" / "ident2.doc.gz",
                                 WWW / "index.html"] if not p.exists()]
@@ -599,7 +599,7 @@ def main():
                 for enc in (["br"] if brotli else []) + ["gzip"]:
                     r.body(enc)
     threading.Thread(target=warm, daemon=True).start()
-    log.info("mw3d on http://%s:%d (%d stars, %d names, loaded in %.1f s)", HOST, PORT, atlas.count, atlas.names, time.time() - t)
+    log.info("milkywayatlas on http://%s:%d (%d stars, %d names, loaded in %.1f s)", HOST, PORT, atlas.count, atlas.names, time.time() - t)
     srv.serve_forever()
 
 

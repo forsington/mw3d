@@ -2,11 +2,12 @@
 // entries up to an eighth of its cache, Firefox up to 50 MB), so the file is kept in Cache Storage and
 // revalidated with its ETag: unchanged, the server answers 304 and nothing is downloaded again.
 // Any failure (no Cache Storage, quota, private mode) falls back to a plain fetch.
-const NAME = "mw3d-stars", URL_ = "/stars.bin";
+const NAME = "milkywayatlas-stars", URL_ = "/stars.bin";
 
 export async function openStars(): Promise<Response> {
   let cache: Cache | null = null, kept: Response | undefined;
   try {
+    caches.delete("mw3d-stars").catch(() => {}); // the site's old name: drop its 255 MB copy
     cache = await caches.open(NAME);
     kept = await cache.match(URL_);
   } catch { cache = null; }
