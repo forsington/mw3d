@@ -48,7 +48,7 @@ type Ctx = {
 
 const SHADER = /* wgsl */`
 struct Ball {
-  centre: vec3f, kind: f32,        // camera to the centre, in the ball's radii; kind 0 a sphere, 1 with Saturn's rings
+  centre: vec3f, kind: f32,        // camera to the centre, in the ball's radii; kind 0 a sphere, 1 with Saturn's rings, 2 the Earth
   bx: vec3f, layer: f32,           // the body's axes in the atlas frame; layer: its map, or -1 for a plain colour
   by: vec3f, sat: f32,             // sat: how much colour to keep from the map (Saturn's is toned down)
   bz: vec3f, pad0: f32,
@@ -105,19 +105,21 @@ fn lin(c: vec3f) -> vec3f { return pow(c, vec3f(2.2)); }
       let lit = max(dot(n, b.sun), 0.0);
       // the shadow of Saturn's rings on the planet, roughly: light reaching this point through the ring plane
       var through = 1.0;
-      if (b.kind > 0.5) {
+      if (b.kind > 0.5 && b.kind < 1.5) {
         let s = dot(b.sun, b.bz);
         if (abs(s) > 1e-4) {
           let k = -dot(n, b.bz) / s;
           if (k > 0.0) { let q = n + b.sun * k; through = 1.0 - ringAlpha(length(q)); }
         }
       }
-      let lc = lin(albedo) * (lit * through * 1.15 + 0.0015);
+      var lc = lin(albedo) * (lit * through * 1.15 + 0.0015);
+      // the Earth's air: the map's oceans are near black, seen from space they are blue, more so toward the limb
+      if (b.kind > 1.5) { lc += vec3f(0.012, 0.035, 0.11) * lit * (1.0 + 2.0 * pow(1.0 - max(dot(n, -d), 0.0), 2.0)); }
       col = vec4f(pow(lc, vec3f(1.0 / 2.2)), 1.0);
     }
   }
   // Saturn's rings, in front of or behind the planet
-  if (b.kind > 0.5) {
+  if (b.kind > 0.5 && b.kind < 1.5) {
     let dn = dot(d, b.bz);
     if (abs(dn) > 1e-6) {
       let t = dot(c, b.bz) / dn;
@@ -215,7 +217,7 @@ export function createSolar(ctx: Ctx) {
       }
       const o = n * BALL / 4, k = 1 / P.Rpc, sun = len3(P.pos) > 0 ? P.pos.map((v) => -v / len3(P.pos)) : [0, 0, 1];
       const layer = withMap.indexOf(P.p.name);
-      fl.set([rel[0] * k, rel[1] * k, rel[2] * k, P.p.name === "Saturn" ? 1 : 0], o);
+      fl.set([rel[0] * k, rel[1] * k, rel[2] * k, P.p.name === "Saturn" ? 1 : P.p.name === "Earth" ? 2 : 0], o);
       fl.set([...P.axes.x, layer >= 0 && loaded.has(P.p.name) ? layer : -1], o + 4);
       fl.set([...P.axes.y, P.p.name === "Saturn" ? 0.45 : 1], o + 8);
       fl.set([...P.axes.z, 0], o + 12);
@@ -269,9 +271,11 @@ export function createSolar(ctx: Ctx) {
     }
     // the probes and the heliopause crossings, once they stand clear of the Sun
     const sunQ = project([0, 0, 0]);
-    if (sunQ && dSun < 0.05 && dSun > 0.02 * AU_PC) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12 });
+    // out to 1,500 AU: the Sky view (2,000 AU behind the Sun) stays the sky
+    const inside = dSun < 1500 * AU_PC;
+    if (sunQ && inside && dSun > 0.02 * AU_PC) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12 });
     const clear = (q: [number, number]) => !sunQ || Math.hypot(q[0] - sunQ[0], q[1] - sunQ[1]) > 14;
-    if (dSun < 0.08) {
+    if (inside) {
       for (const [i, C] of crossings.entries()) {
         const q = project(C.pos); if (!q || !clear(q) || hidden(q, len3(sub3(C.pos, cam)))) continue;
         // the stretch of each Voyager's path since its crossing: dashed
