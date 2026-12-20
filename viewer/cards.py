@@ -294,7 +294,7 @@ def open_atlas(memory_limit="6GB", threads=None):
         out["also"] = others
         if row is None:
             out["why"] = ("not drawn: " + hip_why[hip]) if hip in hip_why else (
-                "not in the atlas: no Hipparcos number, and this prototype links names through it" if not hip else
+                "not in the atlas: no Hipparcos number to link the name" if not hip else
                 "not in the atlas: no record brighter than G 14 with a positive parallax")
         out["mag"] = vmag.get(row) if row is not None else None
         return out
@@ -328,7 +328,7 @@ def open_atlas(memory_limit="6GB", threads=None):
             if sid >= 2**63:  # no Gaia id is this long, and DuckDB's BIGINT would refuse it
                 return [{"label": t, "why": "no star in the atlas has this Gaia DR4 id"}]
             if rel != "dr4":
-                return [{"label": t, "why": f"a Gaia {rel.upper()} id: ids change between releases, and this prototype keeps only DR4 ids"}]
+                return [{"label": t, "why": f"a Gaia {rel.upper()} id: the atlas keeps only DR4 ids"}]
             rows, _ = q("select row, v_mag from cards where source_id = ?", sid)
             if rows:
                 return [{"label": f"Gaia DR4 {sid}", "source": "Gaia DR4 source id", "row": rows[0][0], "mag": rows[0][1], "also": []}]

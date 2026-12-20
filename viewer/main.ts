@@ -4,11 +4,13 @@
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
-import { createStructures, type MarkerLabel } from "./structures";
-import { enter } from "./landing";
-import { loadStars } from "./loading";
+import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
+import { enter, MESSAGE } from "./landing";
+import { createSheet, starSize, SIZE_T } from "./sheet";
+import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
+import { createOverlay, type Op } from "./overlay";
 
 type Meta = {
   count: number;
@@ -89,6 +91,20 @@ const f32 = Math.fround;
 const cam = { pos: [0, 0, 0] as V3, yaw: 0, pitch: 0, fov: 60 * Math.PI / 180, speed: 1 };
 function forward(): V3 {
   return [Math.cos(cam.pitch) * Math.cos(cam.yaw), Math.cos(cam.pitch) * Math.sin(cam.yaw), Math.sin(cam.pitch)];
+}
+// is a point inside the view (in front of the camera and within the frame)?
+function onScreen(p: V3, aspect: number): boolean {
+  const { f, r, u } = basis(), d = sub3(p, cam.pos), z = dot3(d, f);
+  if (z <= 1e-12) return false;
+  const t = Math.tan(cam.fov / 2);
+  return Math.abs(dot3(d, u) / z) <= t && Math.abs(dot3(d, r) / z) <= t * aspect;
+}
+// a setting goes into the address only when it differs from the default, so the public address stays clean
+function urlSetting(k: string, v: string, def: string) {
+  const p = new URLSearchParams(location.search);
+  if (v === def) p.delete(k); else p.set(k, v);
+  const q = p.toString().replace(/=(&|$)/g, "$1");   // ?enter, not ?enter=
+  history.replaceState(null, "", q ? "?" + q : location.pathname);
 }
 function basis() {
   const f = forward();
@@ -596,13 +612,18 @@ function qFromRel(rel: number) {
   return Math.max(0, Math.min(255, Math.round((Math.log10(rel) + 3) / 3.5 * 255)));
 }
 const STEPS = [1, 2, 5, 10, Infinity];
+// the Neighbourhood view (1.1): where the camera goes and what it looks at, in parsecs from the Sun
+const NEAR_FROM: V3 = [1221, -662, 576], NEAR_AT: V3 = [-250, 150, -40];
+// how far out the camera may go, in parsecs: 200,000 light-years from the Sun. The Galaxy, Top and Side views sit at
+// 50,000 light-years, well inside it
+const MAX_FROM_SUN = 200000 / PC_IN_LY;
 
 async function main() {
   const canvas = document.getElementById("gpu") as HTMLCanvasElement;
   const loading = document.getElementById("loading")!;
-  if (!navigator.gpu) { loading.textContent = "WebGPU is not available in this browser."; return; }
+  if (!navigator.gpu) { loading.textContent = MESSAGE; return; }
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) { loading.textContent = "No WebGPU adapter."; return; }
+  if (!adapter) { loading.textContent = MESSAGE; return; }
   const hasTs = adapter.features.has("timestamp-query");
   const device = await adapter.requestDevice({
     requiredLimits: {
@@ -619,7 +640,8 @@ async function main() {
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   meta = await (await fetch("/meta.json")).json();
-  const N = meta.count;
+  // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones)
+  const IN_FILE = meta.count, N = starsThatFit(device.limits, IN_FILE);
   const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
   const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
@@ -693,14 +715,16 @@ async function main() {
       t.set([c[0] / L2, c[1] / L2, c[2] / L2, 1], i * 4);
     });
     device.queue.writeBuffer(colourBuf, 0, t);
-    // certainty hues: sure = cool blue-white, 10 % = amber, beyond = red
+    // certainty hues: sure = green, 10 % = yellow, beyond = red. Never the star-colour blues and oranges, which read as
+    // temperature (owner, 2026-12-20)
     const h = new Float32Array(256 * 4);
     for (let q = 0; q < 256; q++) {
       const rel = Math.pow(10, q / 255 * 3.5 - 3);
       const k = Math.max(0, Math.min(1, (Math.log10(rel) + 3) / 2)); // 0.1 % .. 10 %
       const k2 = Math.max(0, Math.min(1, (Math.log10(rel) + 1) / 1.5)); // 10 % .. 300 %
-      let c = [0.55 + 0.45 * k, 0.75 + 0.05 * k, 1.0 - 0.75 * k];
-      c = [c[0], c[1] * (1 - 0.7 * k2), c[2] * (1 - k2)];
+      const G = [0.25, 0.81, 0.44], Y = [0.89, 0.85, 0.29], R = [1.0, 0.29, 0.23];   // #3fcf6f, #e3d94a, #ff4a3a
+      let c = G.map((g, i) => g + (Y[i] - g) * k);
+      c = c.map((y, i) => y + (R[i] - y) * k2);
       const L = lumOf(c);
       h.set([c[0] / L, c[1] / L, c[2] / L, 1], q * 4);
     }
@@ -709,18 +733,31 @@ async function main() {
 
   // ---------- load the stars, brightest first, drawn as they arrive ----------
   const qArr = new Uint8Array(N);
+  // #44: the info panel's charts come from the stars themselves, counted as they arrive: a top-down map
+  // (MAP_R pc each way from the Sun) and stars by distance (log10 of light-years, DIST_STEP wide bins)
+  const MAP_N = 384, MAP_R = 4000, DIST_LO = 0, DIST_STEP = 0.1, DIST_N = 47;
+  const mapBins = new Uint32Array(MAP_N * MAP_N), distBins = new Uint32Array(DIST_N);
   // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
   loadStars("/stars.bin", N * 16, (rec, off) => {
     device.queue.writeBuffer(starBuf, off, rec);
     const base = off / 16;
-    for (let i = 0; i < rec.length / 16; i++) { const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++; }
+    const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
+    for (let i = 0; i < rec.length / 16; i++) {
+      const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++;
+      const x = dv.getFloat32(i * 16, true), y = dv.getFloat32(i * 16 + 4, true), z = dv.getFloat32(i * 16 + 8, true);
+      const mx = Math.floor((x / MAP_R + 1) * 0.5 * MAP_N), my = Math.floor((1 - y / MAP_R) * 0.5 * MAP_N);
+      if (mx >= 0 && mx < MAP_N && my >= 0 && my < MAP_N) mapBins[my * MAP_N + mx]++;
+      const db = Math.floor((Math.log10(Math.hypot(x, y, z) * PC_IN_LY) - DIST_LO) / DIST_STEP);
+      if (db >= 0 && db < DIST_N) distBins[db]++;
+    }
     loaded = (off + rec.length) / 16;
     updateCertaintyCount();
-  });
+  }, IN_FILE * 16);
 
   // ---------- views ----------
   let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3 } = null;
   function go(view: string) {
+    document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     const from = [...cam.pos] as V3;
     const lookFrom = add3(cam.pos, mul3(forward(), Math.max(len3(sub3(cam.pos, [0, 0, 0])), 50)));
     let to: V3, lookTo: V3;
@@ -729,8 +766,10 @@ async function main() {
       lookTo = meta.named.Betelgeuse ? mul3(norm3(add3(meta.named.Betelgeuse.pos, meta.named.Rigel?.pos ?? [0, 0, 0])), 100) : [-100, -60, -20];
       const ahead = norm3(lookTo);
       to = mul3(ahead, -0.01);   // the Sun dead centre
-    } else if (view === "flight") {
-      to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
+    } else if (view === "near") {
+      // 1.1 (#38): the neighbourhood, NEAR_FROM looking at NEAR_AT: the Local Bubble, the Radcliffe Wave and the
+      // nearby clusters around the Sun
+      to = [...NEAR_FROM] as V3; lookTo = [...NEAR_AT] as V3;
     } else if (view === "top") {
       // issue #27: 50,000 ly above the Sun toward galactic north (+z), looking down at it, the galactic centre (+x)
       // up on screen. A hair toward the anticentre: straight down has no heading, and the camera needs one
@@ -772,7 +811,7 @@ async function main() {
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
     if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (!structs!.escape()) closeCard(); return; }
     if (e.key === "1") go("sun");
-    if (e.key === "2") go("flight");
+    if (e.key === "2") go("near");
     if (e.key === "3") go("out");
     if (e.key === "4") go("top");
     if (e.key === "5") go("side");
@@ -786,15 +825,56 @@ async function main() {
   addEventListener("keyup", (e) => { keys.delete(e.key.toLowerCase()); if (!e.shiftKey) keys.delete("shift"); });
   addEventListener("blur", () => keys.clear());
   let dragging = false, lx = 0, ly = 0;
-  canvas.addEventListener("pointerdown", (e) => { dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); anim = null; });
-  canvas.addEventListener("pointerup", () => { dragging = false; });
+  // #41: touch. One finger turns, like the mouse drag. Two fingers pinch to move forward and back, like the wheel,
+  // and slide together to move sideways. Once a second finger lands the gesture stays two-finger until every finger
+  // is up, so lifting one finger never turns the view.
+  const touches = new Map<number, { x: number; y: number }>();
+  // Safari zooms the page on a pinch whatever touch-action says, unless its own gesture event is refused
+  document.addEventListener("gesturestart", (e) => e.preventDefault());
+  let pinch: null | { d: number; mx: number; my: number } = null, multi = false;
+  const pinchState = () => {
+    const [a, b] = [...touches.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId); anim = null;
+    if (e.pointerType === "touch") {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size >= 2) { multi = true; dragging = false; pinch = touches.size === 2 ? pinchState() : null; return; }
+      if (multi) return;
+    }
+    dragging = true; lx = e.clientX; ly = e.clientY;
+  });
+  const lift = (e: PointerEvent) => {
+    dragging = false;
+    if (e.pointerType !== "touch") return;
+    touches.delete(e.pointerId);
+    pinch = touches.size === 2 ? pinchState() : null;
+    if (!touches.size) multi = false;
+  };
+  canvas.addEventListener("pointerup", lift);
+  canvas.addEventListener("pointercancel", lift);
   canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch" && touches.has(e.pointerId)) {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && touches.size === 2) {
+        const p = pinchState();
+        if (p.d > 0 && pinch.d > 0) moveStep(Math.log(p.d / pinch.d) * 2.5);
+        slide(p.mx - pinch.mx, p.my - pinch.my);
+        pinch = p;
+        return;
+      }
+      if (multi) return;
+    }
     if (!dragging) return;
     // a single jump of hundreds of pixels is a bogus event (seen on the click that focuses the window): skip it,
     // and the step back that follows it, or the view flicks away and back
     if (Math.abs(e.clientX - lx) > 200 || Math.abs(e.clientY - ly) > 200) { lx = e.clientX; ly = e.clientY; return; }
     const k = cam.fov / canvas.clientHeight;
-    const T = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    // the selection is the pivot only while it is on screen: after a view change it can sit behind the camera or far
+    // outside the frame, and orbiting round it then swung the view about an unseen point (owner, 2026-12-20)
+    const T0 = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const T = T0 && onScreen(T0, canvas.clientWidth / Math.max(1, canvas.clientHeight)) ? T0 : null;
     const v = T ? sub3(cam.pos, T) : null;
     if (T && v && len3(v) > 1e-9) {
       // a star is selected: dragging pivots the view round it, keeping the distance
@@ -813,10 +893,13 @@ async function main() {
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     if (e.altKey) cam.fov = Math.max(2 * Math.PI / 180, Math.min(110 * Math.PI / 180, cam.fov * Math.exp(e.deltaY * 0.001)));
-    else {
-      // the wheel moves like W and S: toward the selected star when there is one, else straight ahead
+    else moveStep(Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025))));
+  }, { passive: false });
+  // a step of the wheel or a pinch: forward (step > 0) or back. Moves like W and S: toward the selected star when
+  // there is one, else straight ahead
+  function moveStep(step: number) {
+    {
       anim = null; flight = null;
-      const step = Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
       // a picked structure counts as the selection too
       const sp = structs?.pivot() ?? null;
       const T = sp ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
@@ -831,7 +914,18 @@ async function main() {
         cam.pos = add3(T, mul3(sub3(cam.pos, T), d1 / d));
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
-  }, { passive: false });
+  }
+  // two fingers sliding together move the camera sideways: the plane at the selection's distance (else the Sun's,
+  // at least 1 pc) follows the fingers
+  function slide(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    anim = null; flight = null;
+    const { r, u } = basis();
+    const T = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const ref = T ? len3(sub3(cam.pos, T)) : Math.max(len3(cam.pos), 1);
+    const s = ref * cam.fov / canvas.clientHeight;
+    cam.pos = add3(cam.pos, add3(mul3(r, -dx * s), mul3(u, dy * s)));
+  }
   document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
   // ---------- chrome ----------
@@ -842,9 +936,8 @@ async function main() {
   function setLook(l: Look) {
     look = l;
     markersOn = { ...l.markers };
-    const p = new URLSearchParams(location.search); p.set("variant", l.key);
-    history.replaceState(null, "", "?" + p.toString());
-    document.body.className = l.key;
+    urlSetting("variant", l.key, "D");
+    document.body.className = l.key + (params.has("debug") ? " debug" : "");
     uploadColours();
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
   }
@@ -852,25 +945,100 @@ async function main() {
   const CLOSE = [{ mode: 2, name: "Soft" }, { mode: 1, name: "Lens" }, { mode: 0, name: "Off" }];
   function setClose(mode: number) {
     closeMode = mode;
-    const p = new URLSearchParams(location.search); p.set("close", String(mode));
-    history.replaceState(null, "", "?" + p.toString());
+    urlSetting("close", String(mode), "2");
     // ticket #19: the bar shows the zone variant now; L still cycles the close-star looks
   }
   function switchClose(dir: number) { const i = CLOSE.findIndex((c) => c.mode === closeMode); setClose(CLOSE[(i + dir + CLOSE.length) % CLOSE.length].mode); }
-  document.getElementById("prev")!.onclick = () => structs!.switchZones(-1);
-  document.getElementById("next")!.onclick = () => structs!.switchZones(1);
 
   // ticket #11: the info panel, the one place for explanations; minimal text everywhere else
   const infoEl = document.getElementById("info")!;
   const infoOpen = () => !infoEl.classList.contains("hidden");
-  function toggleInfo() { infoEl.classList.toggle("hidden"); document.getElementById("infobtn")!.classList.toggle("on", infoOpen()); updateCertaintyCount(); }
-  document.getElementById("infobtn")!.onclick = toggleInfo;
+  function toggleInfo() { infoEl.classList.toggle("hidden"); if (infoOpen()) { closePanels(); drawInfoCharts(); } updateCertaintyCount(); }
+  // #44: one chart per section, all from the atlas's own data
+  function drawInfoCharts() {
+    const W = 384, fmt = (n: number) => n.toLocaleString("en-US");
+    // the map: log density, white on black, the Sun ringed
+    {
+      const cv = document.getElementById("fig-map") as HTMLCanvasElement, g = cv.getContext("2d")!;
+      const img = g.createImageData(MAP_N, MAP_N);
+      // scaled to the 99.5th percentile, so the crowd near the Sun does not wash the rest out
+      const nz = [...mapBins].filter((v) => v > 0).sort((a, b) => a - b);
+      const lm = Math.log1p(nz[Math.floor(nz.length * 0.995)] ?? 1);
+      for (let i = 0; i < mapBins.length; i++) {
+        const v = mapBins[i] ? Math.round(255 * Math.min(1, Math.pow(Math.log1p(mapBins[i]) / lm, 2.2))) : 0;
+        img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v; img.data[i * 4 + 3] = 255;
+      }
+      g.putImageData(img, 0, 0);
+      g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.beginPath(); g.arc(MAP_N / 2, MAP_N / 2, 5, 0, Math.PI * 2); g.stroke();
+      g.font = "11px Oxanium, sans-serif"; g.lineWidth = 3; g.strokeStyle = "#000"; g.fillStyle = "#ddd"; g.lineJoin = "round";
+      const label = (t: string, x: number, y: number) => { g.strokeText(t, x, y); g.fillText(t, x, y); };
+      label("Sun", MAP_N / 2 + 8, MAP_N / 2 - 7);
+      g.textAlign = "right"; label("to the galactic centre \u2192", MAP_N - 8, MAP_N - 10); g.textAlign = "left";
+      document.getElementById("fig-map-span")!.textContent = fmt(Math.round(2 * MAP_R * PC_IN_LY / 1000) * 1000);
+    }
+    const bars = (id: string, vals: number[], labels: (i: number) => string, fill: (i: number) => string, H = 150) => {
+      const el = document.getElementById(id)!, n = vals.length, top = 8, bot = 22, bw = W / n;
+      const max = Math.max(1, ...vals);
+      let out = "";
+      vals.forEach((v, i) => {
+        const h = (H - top - bot) * v / max;
+        out += `<rect x="${(i * bw + 1).toFixed(1)}" y="${(H - bot - h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${fill(i)}"/>`;
+        const l = labels(i); if (l) out += `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle">${l}</text>`;
+      });
+      el.innerHTML = out;
+    };
+    // stars by distance, 1 to 50,000 light-years on a log axis: ticks at 10, 100, 1,000 and 10,000 at the bin edges
+    bars("fig-dist", [...distBins], () => "", () => "#e8e8e8");
+    {
+      const el = document.getElementById("fig-dist")!, bw = W / DIST_N;
+      for (let k = 1; k <= 4; k++) {
+        const x = ((k - DIST_LO) / DIST_STEP * bw).toFixed(1);
+        el.insertAdjacentHTML("beforeend", `<line x1="${x}" y1="128" x2="${x}" y2="132" stroke="#555"/><text x="${x}" y="143" text-anchor="middle">${fmt(10 ** k)} ly</text>`);
+      }
+    }
+    // stars by distance error, white where the slider draws them now
+    {
+      const edges = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, Infinity], names = ["1%", "2%", "5%", "10%", "20%", "50%", "100%", "more"];
+      const v = new Array(edges.length).fill(0);
+      for (let q = 0; q < 256; q++) { const rel = Math.pow(10, q / 255 * 3.5 - 3); v[edges.findIndex((e) => rel <= e)] += qHist[q]; }
+      const relCut = relFromSlider(sliderPos), all = sliderPos >= 100;
+      bars("fig-err", v, (i) => (i < 7 ? "≤ " : "") + names[i], (i) => all || edges[i] <= relCut * 1.001 ? "#e8e8e8" : "#444");
+    }
+    // the layers, in their own colours
+    {
+      const c = structs?.counts(); const el = document.getElementById("fig-layers")!;
+      if (c) {
+        const rows: [Kind, string][] = [["const", "Constellations"], ["glob", "Globular clusters"], ["open", "Open clusters"], ["assoc", "Young associations"], ["cloud", "Star-forming clouds"]];
+        const max = Math.max(...rows.map(([k]) => c[k])), x0 = 130, rh = 26;
+        el.innerHTML = rows.map(([k, name], i) => {
+          const y = 10 + i * rh, w = (W - x0 - 50) * c[k] / max;
+          return `<text x="0" y="${y + 12}" style="fill:#ccc;font-size:12px">${name}</text>` +
+            `<rect x="${x0}" y="${y + 2}" width="${w.toFixed(1)}" height="13" rx="2" fill="rgb(${KIND_COLOUR[k]})"/>` +
+            `<text x="${(x0 + w + 6).toFixed(1)}" y="${y + 12}" style="fill:#ccc;font-size:12px">${c[k]}</text>`;
+        }).join("");
+      }
+    }
+    // the two missions on a time line
+    {
+      const x = (yr: number) => 10 + (yr - 1985) / (2030 - 1985) * (W - 20);
+      let out = `<line x1="${x(1985)}" y1="86" x2="${x(2030)}" y2="86" stroke="#555"/>`;
+      for (const yr of [1990, 2000, 2010, 2020]) out += `<line x1="${x(yr)}" y1="83" x2="${x(yr)}" y2="89" stroke="#555"/><text x="${x(yr)}" y="103" text-anchor="middle">${yr}</text>`;
+      const span = (a: number, b: number, y: number, label: string, sub: string, anchor: "start" | "end") =>
+        `<rect x="${x(a)}" y="${y}" width="${x(b) - x(a)}" height="10" rx="3" fill="#e8e8e8"/>` +
+        `<text x="${anchor === "start" ? x(a) : x(b)}" y="${y - 18}" text-anchor="${anchor}" style="fill:#eee;font-size:12px">${label}</text>` +
+        `<text x="${anchor === "start" ? x(a) : x(b)}" y="${y - 5}" text-anchor="${anchor}">${sub}</text>`;
+      out += span(1989.6, 1993.6, 60, "Hipparcos, 1989 to 1993", "792 stars here", "start");
+      out += span(2013.97, 2025.04, 60, "Gaia, 2013 to 2025", "16,711,976 stars here", "end");
+      document.getElementById("fig-time")!.innerHTML = out;
+    }
+  }
+  document.getElementById("infobtn")!.onclick = () => { if (!infoOpen()) toggleInfo(); else closePanels(); };
   (infoEl.querySelector(".x") as HTMLButtonElement).onclick = toggleInfo;
 
   function certaintyLabel() {
     if (look.slider === "steps") return "";
     if (sliderPos >= 100) return "Every star with a positive parallax";
-    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only"; // owner's call 2026-12-19
+    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only: error up to 10%"; // owner's call 2026-12-19; the % since 1.1
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }
@@ -895,7 +1063,9 @@ async function main() {
     const infoDrawn = document.getElementById("info-drawn");
     if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
     const infoLimit = document.getElementById("info-limit");
-    if (infoLimit) infoLimit.textContent = budget.limit >= N ? `all ${N.toLocaleString("en-US")}` : `the brightest ${budget.limit.toLocaleString("en-US")}`;
+    if (infoLimit) infoLimit.textContent = budget.limit >= N
+      ? (N < IN_FILE ? `the brightest ${N.toLocaleString("en-US")}, all it can hold` : `all ${N.toLocaleString("en-US")}`)
+      : `the brightest ${budget.limit.toLocaleString("en-US")}`;
     structs?.refreshInfo();
   }
   function buildCertainty() {
@@ -916,17 +1086,16 @@ async function main() {
       const lab = document.createElement("span"); lab.className = "lab";
       const inp = document.createElement("input"); inp.type = "range"; inp.min = "0"; inp.max = "100"; inp.step = "0.5";
       inp.value = String(sliderPos);
-      inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); if (widened) { widened = null; showWidened(); renderCard(); } };
+      inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); };
       const c = document.createElement("span"); c.className = "count";
-      if (look.slider === "vertical") box.append(lab, inp, c); else box.append(inp, lab, c);
-      if (look.key === "D") {
-        const t = document.createElement("button");
-        t.textContent = certaintyColour ? "Colour: certainty" : "Colour: true";
-        t.title = "Switch between true colour and how sure the distance is (C)";
-        t.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
-        box.append(t);
-      }
+      // 1.1: what the slider keeps and how many, the slider, then its two ends
+      const e0 = document.createElement("span"); e0.className = "end"; e0.textContent = "Surest distances";
+      const e1 = document.createElement("span"); e1.className = "end"; e1.textContent = "Every star";
+      box.append(lab, c, inp, e0, e1);
+      // #42: a device that holds only the brightest part of the file says so on the landing page and when a search
+      // finds a star past it; the menu keeps no note (owner, 2026-12-20: no small print)
     }
+    document.getElementById("colourbtn")!.classList.toggle("on", certaintyColour);
     updateCertaintyCount();
   }
   function toggleAllMarkers() {
@@ -934,36 +1103,27 @@ async function main() {
     for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn && k !== "constellations"; // retired: Orion and Big Dipper
     buildMarkers();
   }
+  // 1.1 (#38): one Show list in the menu for the markers and the structure kinds; each carries a dot in the colour it
+  // is drawn in (markers are white). The everyday layers first, the rest under More.
+  type Layer = [kind: "m", key: MarkerKey, name: string] | [kind: "s", key: Kind, name: string];
+  const SHOW_MAIN: Layer[] = [["s", "const", "Constellations"], ["m", "labels", "Star names"], ["m", "rings", "Distance rings"],
+    ["s", "arms", "Spiral arms"], ["s", "bubble", "Local Bubble"], ["m", "centre", "Galactic centre"], ["m", "sun", "Sun"]];
+  const SHOW_MORE: Layer[] = [["s", "glob", "Globular clusters"], ["s", "open", "Open clusters"], ["s", "assoc", "Young associations"],
+    ["s", "cloud", "Star-forming clouds"], ["s", "wave", "Radcliffe Wave"], ["m", "grid", "Longitude lines"]];
   function buildMarkers() {
-    const box = document.getElementById("markers")!;
-    box.innerHTML = "";
-    if (look.key === "D") {
-      const row = document.createElement("div"); row.style.display = "flex"; row.style.gap = "6px";
-      const all = document.createElement("button"); all.textContent = "Markers";
-      if (Object.values(markersOn).some((v) => v)) all.classList.add("on");
-      all.title = "All markers on or off (M)";
-      all.onclick = toggleAllMarkers;
-      const more = document.createElement("button"); more.textContent = markersOpen ? "▾" : "▸";
-      more.onclick = () => { markersOpen = !markersOpen; buildMarkers(); };
-      row.append(all, more); box.append(row);
-      if (!markersOpen) return;
-      // the old Orion and Big Dipper figures are gone from the list: the constellations are a structure kind now
-      for (const k of ["sun", "centre", "rings", "grid", "labels"] as MarkerKey[]) {
+    for (const [id, list] of [["show", SHOW_MAIN], ["showmore", SHOW_MORE]] as const) {
+      const box = document.getElementById(id)!;
+      box.innerHTML = "";
+      for (const [kind, key, name] of list) {
         const l = document.createElement("label");
-        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
-        cb.onchange = () => { markersOn[k] = cb.checked; buildMarkers(); };
-        l.append(cb, " " + MARKER_NAMES[k]);
+        const cb = document.createElement("input"); cb.type = "checkbox";
+        cb.checked = kind === "m" ? markersOn[key as MarkerKey] : !!structs?.layerOn(key as Kind);
+        cb.onchange = () => { if (kind === "m") markersOn[key as MarkerKey] = cb.checked; else structs?.setLayer(key as Kind, cb.checked); };
+        const dot = document.createElement("span"); dot.className = "dot" + (kind === "s" ? " k" : "");
+        dot.style.background = kind === "s" ? `rgb(${KIND_COLOUR[key as Kind]})` : "#fff";
+        l.append(cb, dot, name);
         box.append(l);
       }
-      return;
-    }
-    const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "labels"] : ["sun", "centre", "rings", "labels"];
-    for (const k of keysShown) {
-      const l = document.createElement("label");
-      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
-      cb.onchange = () => { markersOn[k] = cb.checked; };
-      l.append(cb, " " + MARKER_NAMES[k]);
-      box.append(l);
     }
   }
   let expInput: HTMLInputElement | null = null, expAuto: HTMLButtonElement | null = null;
@@ -1039,15 +1199,13 @@ async function main() {
     const el = document.getElementById("legend")!;
     if (look.key === "D") {
       el.classList.toggle("hidden", !certaintyColour);
-      el.innerHTML = `How sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
-        `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
+      el.innerHTML = `Distance error<div class="bar"></div><div class="ends"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
       return;
     }
     if (look.key !== "C") { el.classList.add("hidden"); return; }
     el.classList.remove("hidden");
-    el.innerHTML = `Colour: how sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
-      `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>` +
-      `<div style="margin-top:8px">Stars keep the dust dimming seen from the Sun.</div>`;
+    el.innerHTML = `Colour: how sure the distance is<div class="bar" style="background:linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a)"></div>` +
+      `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
   }
   function buildDials() {
     const el = document.getElementById("dials")!;
@@ -1084,12 +1242,13 @@ async function main() {
     t.append(s2); el.append(t);
   }
 
-  // ---------- markers (SVG, projected on the CPU) ----------
-  const svg = document.getElementById("overlay") as unknown as SVGSVGElement;
+  // ---------- markers (drawn on the overlay canvas, projected on the CPU; issue #43) ----------
+  const overlay = createOverlay(document.getElementById("overlay") as HTMLCanvasElement);
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
-    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => N, forward,
+    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
+    onLayers: () => buildMarkers(),
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
@@ -1105,12 +1264,15 @@ async function main() {
   const circle = (c: V3, r: number, n = 128): V3[] => Array.from({ length: n + 1 }, (_, i) => {
     const a = i / n * 2 * Math.PI; return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a), c[2]] as V3;
   });
+  // ?debug: what the overlay costs, building the ops and painting them (smoothed), and how many ops
+  const ovlMs = { build: 0, paint: 0, ops: 0 };
+  (window as any).mwOverlay = ovlMs;
   function drawMarkers() {
     const m = viewProj(cam.pos, canvas.clientWidth / canvas.clientHeight);
     const C = look.key === "C";
     const stroke = C ? "rgba(150,180,255,0.35)" : "rgba(200,210,230,0.22)";
     const text = C ? "rgba(190,205,240,0.85)" : "rgba(210,215,225,0.6)";
-    let out = "";
+    const out: Op[] = [];
     // ticket #30: marker labels are placed with the structures' labels, so no two overlap; prio ranks them
     const mlabels: MarkerLabel[] = [];
     const label = (p: V3, s: string, dx = 8, dy = -6, prio = 150) => {
@@ -1121,7 +1283,7 @@ async function main() {
     if (markersOn.rings) {
       const radii = C ? [1000, 2000, 5000, 10000] : [1000, 5000, 10000];
       for (const r of radii) {
-        out += `<path d="${polyline(circle([0, 0, 0], r), m)}" stroke="${stroke}" fill="none" stroke-dasharray="${C ? "" : "3 5"}"/>`;
+        out.push({ t: "path", d: polyline(circle([0, 0, 0], r), m), stroke, dash: C ? undefined : [3, 5] });
         const ly = Math.round(r * PC_IN_LY / 1000) * 1000;
         label([0, -r, 0], `${ly.toLocaleString("en")} ly`, 4, 14, 140);
       }
@@ -1129,20 +1291,20 @@ async function main() {
     if (markersOn.grid) {
       for (let l = 0; l < 360; l += 30) {
         const a = l * Math.PI / 180;
-        out += `<path d="${polyline(Array.from({ length: 41 }, (_, i) => [Math.cos(a) * i * 250, Math.sin(a) * i * 250, 0] as V3), m)}" stroke="${stroke}" stroke-width="0.7" fill="none"/>`;
+        out.push({ t: "path", d: polyline(Array.from({ length: 41 }, (_, i) => [Math.cos(a) * i * 250, Math.sin(a) * i * 250, 0] as V3), m), stroke, width: 0.7 });
         label([Math.cos(a) * 10300, Math.sin(a) * 10300, 0], `l ${l}°`, 0, 0, 130);
       }
     }
     if (markersOn.centre) {
       const q = project(centre, m);
-      if (q) out += `<path d="M${q[0] - 9} ${q[1]}h18M${q[0]} ${q[1] - 9}v18" stroke="${C ? "rgba(255,190,120,0.8)" : "rgba(255,200,150,0.55)"}"/>`;
+      if (q) out.push({ t: "path", d: `M${q[0] - 9} ${q[1]}h18M${q[0]} ${q[1] - 9}v18`, stroke: C ? "rgba(255,190,120,0.8)" : "rgba(255,200,150,0.55)" });
       label(centre, "Galactic centre", 10, -8, 390);
     }
     if (markersOn.sun) {
       const q = project([0, 0, 0], m);
       if (q && len3(cam.pos) > 0.05) {
-        out += `<circle cx="${q[0]}" cy="${q[1]}" r="6" stroke="rgba(255,220,140,0.8)" fill="none"/>`;
-        if (C) out += `<circle cx="${q[0]}" cy="${q[1]}" r="1.5" fill="rgba(255,220,140,0.9)"/>`;
+        out.push({ t: "circle", x: q[0], y: q[1], r: 6, stroke: "rgba(255,220,140,0.8)" });
+        if (C) out.push({ t: "circle", x: q[0], y: q[1], r: 1.5, fill: "rgba(255,220,140,0.9)" });
         label([0, 0, 0], "Sun", 9, -8, 395);
       }
     }
@@ -1156,11 +1318,13 @@ async function main() {
         const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy);
         if (L < 20 || L > 4000) continue;
         const g = 7 / L;
-        out += `<line x1="${A[0] + dx * g}" y1="${A[1] + dy * g}" x2="${B[0] - dx * g}" y2="${B[1] - dy * g}" stroke="${C ? "rgba(150,180,255,0.45)" : "rgba(160,180,220,0.3)"}"/>`;
+        out.push({ t: "line", x1: A[0] + dx * g, y1: A[1] + dy * g, x2: B[0] - dx * g, y2: B[1] - dy * g, stroke: C ? "rgba(150,180,255,0.45)" : "rgba(160,180,220,0.3)" });
       }
     }
     if (markersOn.labels) Object.entries(meta.named).forEach(([name, s], i) => label(s.pos, name, 8, -6, 250 - i * 0.01));   // brightest first
-    out += structs!.draw((p) => project(p, m), mlabels);
+    const tS = performance.now();
+    out.push(...structs!.draw((p) => project(p, m), mlabels));
+    ovlMs.build = ovlMs.build * 0.95 + (performance.now() - tS) * 0.05;
     // ticket #10: the selected star, always marked, whatever the markers say
     if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
       const q = project(selected.pos, m);
@@ -1170,16 +1334,40 @@ async function main() {
         const sn = Math.min(Rpc / Math.max(len3(sub3(selected.pos, cam.pos)), 1e-30), 0.999);
         const disc = Number.isFinite(sn) ? sn / Math.sqrt(1 - sn * sn) / Math.tan(cam.fov / 2) * canvas.clientHeight / 2 : 0;
         const ring = Math.max(13, disc + 10);
-        out += `<circle cx="${q[0]}" cy="${q[1]}" r="${ring}" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
-        if (!tagEl.classList.contains("hidden")) {
-          // beside the star, but never off screen (a close disc would push it out)
-          const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
-          tagEl.style.left = `${Math.max(12, Math.min(q[0] + ring + 9, W0 - tw - 12))}px`;
-          tagEl.style.top = `${Math.max(56, Math.min(q[1] - 18, H0 - th - 110))}px`;
-        }
+        out.push({ t: "circle", x: q[0], y: q[1], r: ring, stroke: "rgba(255,255,255,0.7)", width: 1.2 });
+        if (!tagEl.classList.contains("hidden")) placeTag(q, ring);
       }
     }
-    svg.innerHTML = out;
+    const tP = performance.now();
+    overlay.draw(out);
+    ovlMs.paint = ovlMs.paint * 0.95 + (performance.now() - tP) * 0.05; ovlMs.ops = out.length;
+  }
+
+  // the tag never covers its star: beside it, right or left, else below or above, whichever fits on screen whole.
+  // Clamping a tag that did not fit pushed it over the star, on a phone after every fly-to (owner, 2026-12-20).
+  // The side it took last stays while it still fits, so the tag does not hop about as the view turns.
+  let tagSide = "R";
+  function placeTag(q: [number, number], ring: number) {
+    const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
+    const gap = ring + 9, x0 = 12, x1 = W0 - tw - 12, y0 = 56, y1 = H0 - th - 110;
+    const at: Record<string, [number, number]> = {
+      R: [q[0] + gap, q[1] - 18], L: [q[0] - gap - tw, q[1] - 18],
+      B: [q[0] - tw / 2, q[1] + gap], T: [q[0] - tw / 2, q[1] - gap - th],
+    };
+    const clampX = (x: number) => Math.max(x0, Math.min(x, x1)), clampY = (y: number) => Math.max(y0, Math.min(y, y1));
+    const fits = (k: string) => at[k][0] >= x0 && at[k][0] <= x1 && at[k][1] >= y0 && at[k][1] <= y1;
+    // beside the star the tag may slide up or down to stay on screen, and above or below it may slide sideways
+    const slides = (k: string) => (k === "R" || k === "L") ? at[k][0] >= x0 && at[k][0] <= x1 : at[k][1] >= y0 && at[k][1] <= y1;
+    const order = [tagSide, "R", "L", "B", "T"];
+    let side = order.find(fits) ?? order.find(slides);
+    if (!side) {
+      // nothing fits (a disc filling the screen): the spot on screen farthest from the star
+      const clear = (k: string) => { const cx = clampX(at[k][0]), cy = clampY(at[k][1]);
+        return Math.hypot(Math.max(cx - q[0], 0, q[0] - cx - tw), Math.max(cy - q[1], 0, q[1] - cy - th)); };
+      side = ["R", "L", "B", "T"].reduce((a, k) => clear(k) > clear(a) ? k : a);
+    }
+    tagSide = side;
+    tagEl.style.left = `${clampX(at[side][0])}px`; tagEl.style.top = `${clampY(at[side][1])}px`;
   }
 
   // ---------- frame ----------
@@ -1205,6 +1393,10 @@ async function main() {
     if (keys.has("d")) addv(r, v); if (keys.has("a")) addv(r, -v);
     if (keys.has("e") || keys.has("r")) addv(u, v); if (keys.has("q") || keys.has("f")) addv(u, -v);
     if (mv.some((x) => x)) { anim = null; cam.pos = add3(cam.pos, mv); }
+    // never farther than 200,000 light-years from the Sun (owner, 2026-12-20). Every way of moving (wheel, pinch, keys,
+    // a drag round a star, a flight, a view) ends here before the frame is drawn, so the camera stops at the limit:
+    // a step outward there comes back to the same place, and a step along it slides round the Sun
+    { const d = len3(cam.pos); if (d > MAX_FROM_SUN) cam.pos = mul3(cam.pos, MAX_FROM_SUN / d); }
 
     const high: V3 = [f32(cam.pos[0]), f32(cam.pos[1]), f32(cam.pos[2])];
     const m = viewProj(high, W / H);
@@ -1279,9 +1471,9 @@ async function main() {
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
-      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
+      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
       const dly = len3(cam.pos) * PC_IN_LY;
-      where.textContent = dly < 0.01 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
+      where.textContent = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }
     frameN++;
     requestAnimationFrame(frame);
@@ -1319,8 +1511,7 @@ async function main() {
 
   function setCardLook(c: CardLook) {
     cardLook = c;
-    const p = new URLSearchParams(location.search); p.set("card", c.key);
-    history.replaceState(null, "", "?" + p.toString());
+    urlSetting("card", c.key, "D");
     document.body.dataset.card = c.key;
     more = false;
     renderCard();
@@ -1335,8 +1526,8 @@ async function main() {
 
   // ---------- numbers in words ----------
   const esc = (s: unknown) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
-  const num = (v: number, d = 2) => Number.isFinite(v) ? v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "–";
-  const sig = (v: number, n = 3) => Number.isFinite(v) ? Number(v.toPrecision(n)).toLocaleString("en", { maximumFractionDigits: 12 }) : "–";
+  const num = (v: number, d = 2) => Number.isFinite(v) ? v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "";
+  const sig = (v: number, n = 3) => Number.isFinite(v) ? Number(v.toPrecision(n)).toLocaleString("en", { maximumFractionDigits: 12 }) : "";
   function lyOf(pc: number) {
     if (!Number.isFinite(pc)) return "no far limit";
     const l = pc * PC_IN_LY;
@@ -1425,9 +1616,15 @@ async function main() {
     if (r.distance_near_pc) out.push(["Range from the stated error alone", `${lyOf(r.distance_near_pc)} to ${lyOf(r.distance_far_pc)} ly`, `1000 ÷ (parallax ± stated error), one standard deviation.`]);
     out.push(["How sure", `within ${pctStr(f.rel)}`, `Allowed error ÷ parallax. Drawn at the default slider when 10% or less.`]);
     if (r.colour_index !== undefined) out.push(["Colour index", `${num(r.colour_index, 3)}`, `From ${esc(r.colour_from)}${r.colour_from === "bp_rp" ? " (Gaia BP − RP)" : ""}.`]);
-    if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index through the recipe's colour–temperature relation; the drawn colour is a black body at this temperature.`]);
+    if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
     if (r.v_mag !== undefined) out.push(["Brightness seen from the Sun", `V ${num(r.v_mag, 2)}`, `From ${esc(r.v_from)}${r.v_from === "g_and_colour" ? " (G converted with the colour)" : ""}. No dust correction.`]);
     if (r.abs_mag_v !== undefined) out.push(["Brightness at 10 pc", `V ${num(r.abs_mag_v, 2)}`, `V − 5 log₁₀(distance ÷ 10 pc).`]);
+    const sz = starSize(r, T_of, f.rel);
+    if (sz.total) out.push(["Light it gives out", lumStr(sz.L), `All wavelengths: brightness at 10 pc plus the bolometric correction for its temperature (Torres 2010, from Flower 1996), against the Sun's 4.83.`]);
+    out.push(["Size", sz.R === null ? "N/A" : `${sig(sz.R, 2)} × Sun`, sz.R === null
+      ? `${sz.why}. Sized only between ${SIZE_T[0].toLocaleString("en")} and ${SIZE_T[1].toLocaleString("en")} K, within 20% distance error and 1,000 light-years, or from a published size.`
+      : sz.pub ? `${esc(sz.why)}, so the size is ${esc(sz.pub.note[0].toLowerCase() + sz.pub.note.slice(1))}. ${esc(sz.pub.ref)}`
+      : `√(light) ÷ (temperature ÷ 5,772 K)², the radius a ball that hot needs to give out that much light.`]);
     out.push(["Placement", `x ${sig(r.x, 5)}, y ${sig(r.y, 5)}, z ${sig(r.z, 5)} pc`, `Sun-centred galactic: x toward the galaxy's centre, z toward its north pole. From position and distance.`]);
     return out;
   }
@@ -1461,7 +1658,7 @@ async function main() {
         ? der.map(([l, v, how]) => `<p><b>${l}: ${v}.</b> <span class="how">${how}</span></p>`).join("")
         : `<table class="der">${der.map(([l, v, how]) => `<tr><td>${l}</td><td class="n">${v}</td></tr><tr class="how"><td colspan="2">${how}</td></tr>`).join("")}</table>`}
       <h3>Published values</h3>${table3(published(r))}
-      <h3>Provenance</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <h3>Source</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
       <div class="links">${linksHtml(f)}</div>`;
   }
   function tag(r: Rec) {
@@ -1492,153 +1689,37 @@ async function main() {
   const T_of = (bprp: number) => { const c = Math.min(5, Math.max(-0.6, bprp)); return 5040 / (0.4929 + 0.5092 * c - 0.0353 * c * c); };
   const lumOf = (absV: number) => Math.pow(10, -0.4 * (absV - 4.83));
   const lumStr = (L: number) => L >= 100 ? `${sig(L, 2)} × Sun` : L >= 1 ? `${L.toFixed(1)} × Sun` : `${sig(L, 2)} × Sun`;
-  function hows(r: Rec, f: ReturnType<typeof facts>) { const m: Record<string, string> = {}; for (const [l, , h] of derived(r, f)) m[l] = h.replace(/<[^>]+>/g, ""); return m; }
-  let widened: null | { row: number; from: number; to: number; name: string } = null;
 
   function tagD(r: Rec) {
-    const f = facts(r), h = hows(r, f);
-    const L = lumOf(r.abs_mag_v);
+    const f = facts(r);
+    const L = starSize(r, T_of, f.rel).L;
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
-    const w = widened && selected && widened.row === selected.row
-      ? `<div class="t3"${tip("The certainty slider was widened to show this star.")}>Hidden at ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))}: sure only within ${pctStr(f.rel)}</div>` : "";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2"${tip(h["Distance range the atlas vouches for"] ?? "")}>${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
-      <div class="t2"${tip(h["How sure"] ?? "")}>${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
-      <div class="t2"${tip(h["Brightness seen from the Sun"] ?? "")}>V ${num(r.v_mag, 1)}, ${eye}</div>
-      <div class="t2"${tip(h["Temperature"] ?? "")}>${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(r.hip_sptype)}` : ""}</div>
-      <div class="t2"${tip("Light in the V band compared with the Sun's, from the brightness at 10 pc.")}>${lumStr(L)}</div>
-      <div class="t2 dimmer">${esc(r.catalogue)}</div>${w}
+      <div class="t2">${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
+      <div class="t2">${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
+      <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
+      <div class="t2">${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
+      <div class="t2">${lumStr(L)}</div>
+      <div class="t2 dimmer">${esc(r.catalogue)}</div>
       <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
-  // small pictures, all SVG, 160 wide unless said
-  function rangeViz(f: ReturnType<typeof facts>, r: Rec, h: Record<string, string>) {
-    const W = 340, far = Number.isFinite(f.far) ? f.far : f.d * 4;
-    const lo = f.near * 0.85, hi = far * 1.08;
-    const X = (pc: number) => 10 + (Math.min(pc, hi) - lo) / (hi - lo) * (W - 20);
-    const sn = r.distance_near_pc, sf = r.distance_far_pc ?? Infinity;   // null: no far limit
-    return `<svg class="viz" width="${W}" height="46" viewBox="0 0 ${W} 46">
-      <line x1="10" y1="20" x2="${W - 10}" y2="20" stroke="#3a4150"/>
-      <g${tip(h["Distance range the atlas vouches for"] ?? "")}><rect x="${X(f.near)}" y="13" width="${X(far) - X(f.near)}" height="14" rx="3" fill="rgba(140,190,255,0.22)"/>
-      ${Number.isFinite(f.far) ? "" : `<text x="${W - 12}" y="24" fill="#8b94a3" font-size="10" text-anchor="end">no far limit</text>`}</g>
-      ${sn ? `<g${tip(h["Range from the stated error alone"] ?? "")}><rect x="${X(sn)}" y="16" width="${Math.max(1, X(sf) - X(sn))}" height="8" rx="2" fill="rgba(140,190,255,0.55)"/></g>` : ""}
-      <g${tip(h["Distance"] ?? "")}><line x1="${X(f.d)}" y1="8" x2="${X(f.d)}" y2="32" stroke="#fff" stroke-width="2"/></g>
-      <text x="${X(f.near)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(f.near)}</text>
-      <text x="${X(f.d)}" y="44" fill="#d8dce4" font-size="10" text-anchor="middle">${lyOf(f.d)}</text>
-      ${Number.isFinite(f.far) ? `<text x="${X(far)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(far)} ly</text>` : ""}
-    </svg>`;
-  }
-  function skyViz(r: Rec) {
-    const l = Math.atan2(r.y, r.x), b = Math.atan2(r.z, Math.hypot(r.x, r.y));
-    const lam = ((l + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
-    const ham = (lm: number, bb: number) => { const d = Math.sqrt(1 + Math.cos(bb) * Math.cos(lm / 2)); return [-2 * Math.SQRT2 * Math.cos(bb) * Math.sin(lm / 2) / d, Math.SQRT2 * Math.sin(bb) / d]; };
-    const [hx, hy] = ham(lam, b);
-    const sx = (v: number) => 80 + v * 26, sy = (v: number) => 42 - v * 26;
-    return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(`In the sky, in galactic coordinates: longitude ${num((l * 180 / Math.PI + 360) % 360, 1)}°, latitude ${num(b * 180 / Math.PI, 1)}°. The line is the Milky Way's plane; the galaxy's centre is in the middle.`)}>
-      <ellipse cx="80" cy="42" rx="${2 * Math.SQRT2 * 26}" ry="${Math.SQRT2 * 26}" fill="rgba(255,255,255,0.03)" stroke="#3a4150"/>
-      <line x1="${80 - 2 * Math.SQRT2 * 26}" y1="42" x2="${80 + 2 * Math.SQRT2 * 26}" y2="42" stroke="#5a6478" stroke-dasharray="2 3"/>
-      <circle cx="80" cy="42" r="1.5" fill="#ffc890"/>
-      <circle cx="${sx(hx)}" cy="${sy(hy)}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-    </svg>`;
-  }
-  function galaxyViz(r: Rec) {
-    // seen from the galaxy's north pole; the Sun at the middle when the star is near, else the whole disc
-    const d = Math.hypot(r.x, r.y);
-    const local = d < 1500;
-    const ext = local ? Math.max(50, d * 1.6) : 16000;
-    const cx = local ? 0 : R0, cy = 0;
-    const S = (x: number, y: number) => [80 + (y - cy) / ext * 70 * -1 * -1, 42 - (x - cx) / ext * 38 * 1];
-    // x toward the centre points up
-    const P = (x: number, y: number) => [80 - (y - cy) / ext * 70, 42 - (x - cx) / ext * 38];
-    void S;
-    const [ux, uy] = P(0, 0), [gx, gy] = P(R0, 0), [stx, sty] = P(r.x, r.y);
-    const scaleLy = local ? ext * PC_IN_LY : 50000;
-    return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(local
-      ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up. The box is ${lyOf(ext * 2)} light-years wide.`
-      : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(Math.hypot(r.x - R0, r.y))} light-years from the centre.`)}>
-      ${local ? `<line x1="80" y1="42" x2="80" y2="6" stroke="#5a6478" stroke-dasharray="2 3"/><text x="84" y="12" fill="#8b94a3" font-size="9">to the centre</text>`
-              : `<circle cx="${gx}" cy="${gy}" r="34" fill="rgba(255,220,180,0.04)" stroke="#3a4150"/><circle cx="${gx}" cy="${gy}" r="2" fill="#ffc890"/>`}
-      <circle cx="${ux}" cy="${uy}" r="2.5" fill="none" stroke="#ffdc8c"/>
-      <circle cx="${stx}" cy="${sty}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-      <text x="4" y="80" fill="#6c7484" font-size="9">${local ? "" : `${scaleLy.toLocaleString("en")} ly across`}</text>
-    </svg>`;
-  }
-  function tempViz(r: Rec, h: Record<string, string>) {
-    const W = 160, stops = [];
-    for (let k = 0; k <= 16; k++) { const ci = -0.6 + (k / 16) * 5.6; stops.push(`<stop offset="${(k / 16) * 100}%" stop-color="${swatch({ colour_index: ci })}"/>`); }
-    const pos = (ci: number) => 6 + (1 - (Math.min(5, Math.max(-0.6, ci)) + 0.6) / 5.6) * (W - 12);
-    return `<svg class="viz" width="${W}" height="40" viewBox="0 0 ${W} 40"${tip(h["Temperature"] ?? "")}>
-      <defs><linearGradient id="tg">${stops.join("")}</linearGradient></defs>
-      <rect x="6" y="8" width="${W - 12}" height="8" rx="4" fill="url(#tg)"/>
-      <line x1="${pos(0.82)}" y1="5" x2="${pos(0.82)}" y2="19" stroke="#ffdc8c" stroke-width="1"/><text x="${pos(0.82) + 3}" y="4" fill="#8b94a3" font-size="9">Sun</text>
-      <path d="M${pos(r.colour_index ?? 0.8)} 20l-4 7h8z" fill="#fff"/>
-      <text x="6" y="38" fill="#6c7484" font-size="9">${Math.round(T_of(-0.6) / 1000)}k K</text><text x="${W - 6}" y="38" fill="#6c7484" font-size="9" text-anchor="end">${Math.round(T_of(5) / 100) * 100} K</text>
-    </svg>`;
-  }
-  function brightViz(r: Rec, h: Record<string, string>) {
-    const W = 160;
-    const mx = (m: number) => 6 + (Math.min(14, Math.max(-2, m)) + 2) / 16 * (W - 12);
-    const L = lumOf(r.abs_mag_v);
-    const lx = (v: number) => 6 + (Math.min(6, Math.max(-3, Math.log10(v))) + 3) / 9 * (W - 12);
-    return `<svg class="viz" width="${W}" height="64" viewBox="0 0 ${W} 64">
-      <g${tip(h["Brightness seen from the Sun"] ?? "")}><line x1="6" y1="12" x2="${W - 6}" y2="12" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
-      <line x1="6" y1="12" x2="${mx(6.5)}" y2="12" stroke="#5a6478" stroke-width="4" stroke-linecap="round"/>
-      <text x="${mx(6.5) + 3}" y="5" fill="#6c7484" font-size="9">eye limit</text>
-      <circle cx="${mx(r.v_mag)}" cy="12" r="4" fill="#fff"/><text x="6" y="25" fill="#6c7484" font-size="9">seen from the Sun</text></g>
-      <g${tip(`${h["Brightness at 10 pc"] ?? ""} Compared with the Sun's ${num(4.83, 2)}: ${lumStr(L)}.`)}><line x1="6" y1="42" x2="${W - 6}" y2="42" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
-      <line x1="${lx(1)}" y1="36" x2="${lx(1)}" y2="48" stroke="#ffdc8c"/><text x="${lx(1) + 3}" y="35" fill="#8b94a3" font-size="9">Sun</text>
-      <circle cx="${lx(L)}" cy="42" r="4" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-      <text x="6" y="58" fill="#6c7484" font-size="9">light given off</text><text x="${W - 6}" y="58" fill="#8b94a3" font-size="9" text-anchor="end">${lumStr(L)}</text></g>
-    </svg>`;
-  }
-  function plxViz(r: Rec, f: ReturnType<typeof facts>, h: Record<string, string>) {
-    const W = 340;
-    const pub = r.parallax ?? r.hip_plx ?? f.plx, perr = r.parallax_error ?? r.hip_e_plx ?? 0;
-    const lo = Math.min(pub - perr, f.plx - f.allowed), hi = Math.max(pub + perr, f.plx + f.allowed);
-    const pad = (hi - lo) * 0.12 || 0.1;
-    const X = (v: number) => 10 + (v - (lo - pad)) / (hi - lo + 2 * pad) * (W - 20);
-    return `<svg class="viz" width="${W}" height="62" viewBox="0 0 ${W} 62">
-      <g${tip(`Published parallax ${num(pub, 4)} ± ${num(perr, 4)} mas (one standard deviation).`)}><line x1="${X(pub - perr)}" y1="14" x2="${X(pub + perr)}" y2="14" stroke="#9aa3b3" stroke-width="2"/>
-      <circle cx="${X(pub)}" cy="14" r="3" fill="#9aa3b3"/><text x="10" y="9" fill="#6c7484" font-size="9">published</text></g>
-      <g${tip(`${h["Corrected parallax"] ?? h["Parallax used"] ?? ""} ${h["Allowed parallax error"] ?? ""}`)}><rect x="${X(f.plx - f.allowed)}" y="30" width="${X(f.plx + f.allowed) - X(f.plx - f.allowed)}" height="8" rx="3" fill="rgba(140,190,255,0.3)"/>
-      <circle cx="${X(f.plx)}" cy="34" r="3.5" fill="#fff"/><text x="10" y="27" fill="#6c7484" font-size="9">${f.gaia ? "corrected, with the error the atlas allows" : "used, with the error the atlas allows"}</text></g>
-      <text x="${X(lo - pad * 0.8)}" y="56" fill="#6c7484" font-size="9">${num(lo, 3)}</text><text x="${X(hi + pad * 0.8)}" y="56" fill="#6c7484" font-size="9" text-anchor="end">${num(hi, 3)} mas</text>
-    </svg>`;
-  }
-
-  function sheetD(r: Rec) {
-    const f = facts(r), h = hows(r, f);
-    const pub = published(r);
-    return `<button class="x" title="Close (Esc)">×</button>
-      <div class="head"><span class="dot" style="background:${swatch(r)}"></span><div><h2>${esc(f.title)}</h2>
-      <div class="sub">${f.others.map(esc).join(", ")}</div></div></div>
-      <div class="big"${tip(h["Distance"] ?? "")}>${lyOf(f.d)} light-years <span class="pcs">${sig(f.d, 4)} pc</span></div>
-      ${rangeViz(f, r, h)}
-      <div class="range"${tip(h["How sure"] ?? "")}>sure within ${pctStr(f.rel)}${certBar(f.rel)}</div>
-      <div class="vgrid">
-        <div><h3>In the sky</h3>${skyViz(r)}</div>
-        <div><h3>In the galaxy</h3>${galaxyViz(r)}</div>
-        <div><h3>Temperature</h3><div class="vn">${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K</div>${tempViz(r, h)}</div>
-        <div><h3>Brightness</h3><div class="vn">V ${num(r.v_mag, 2)}</div>${brightViz(r, h)}</div>
-      </div>
-      <h3>Parallax</h3>${plxViz(r, f, h)}
-      <h3>Published values</h3><table class="pub">${pub.map(([l, v, e, u]) => `<tr${tip(u ? `Unit: ${u}` : l)}><td>${l}</td><td class="n">${v}</td><td class="n">${e ? "± " + e : ""}</td></tr>`).join("")}</table>
-      <h3>Provenance</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
-      <div class="links">${linksHtml(f)}</div>`;
-  }
+  let sheetRow = -1;
+  const starSheet = createSheet({ facts, published, provenance, derived, esc, num, sig, lyOf, pctStr, swatch, T_of, R0 });
   const SUN_REC = { sun: true };
   function sunTag() {
     return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
-      <div class="t2">The atlas's origin: every distance is measured from here.</div>
       <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
       <div class="t2">5,772 K, absolute V 4.83</div>
-      <div class="t2 dimmer">Not a catalogued star; drawn so it can be found.</div><div class="tagbtns"><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
+      <div class="tagbtns"><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
   // one tooltip for everything that carries data-tip, SVG parts included
   const tipEl = document.getElementById("tip")!;
   addEventListener("pointermove", (e) => {
+    // a finger only moves to drag or scroll: no tips along the way
+    if (e.pointerType === "touch") { tipEl.classList.add("hidden"); return; }
     const t = (e.target as Element | null)?.closest?.("[data-tip]");
     const text = t?.getAttribute("data-tip");
     if (!text) { tipEl.classList.add("hidden"); return; }
@@ -1647,8 +1728,8 @@ async function main() {
     tipEl.style.left = `${Math.min(innerWidth - w - 8, e.clientX + 12)}px`;
     tipEl.style.top = `${e.clientY + 16 + hh > innerHeight ? e.clientY - hh - 8 : e.clientY + 16}px`;
   });
-  // the widened slider: animated, and a note by the slider until dismissed
-  const noteEl = document.getElementById("widened")!;
+  // a searched star past the slider: the slider moves, animated, until the star is drawn. No note: the slider shows
+  // where it is (owner, 2026-12-20)
   function animateSlider(to: number, done?: () => void) {
     const from = sliderPos, t0 = performance.now();
     const step = (now: number) => {
@@ -1659,15 +1740,6 @@ async function main() {
       if (t < 1) requestAnimationFrame(step); else done?.();
     };
     requestAnimationFrame(step);
-  }
-  function showWidened() {
-    document.body.classList.toggle("widened", !!widened);
-    if (!widened) { noteEl.classList.add("hidden"); return; }
-    noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<span>Widened from ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))} to ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
-      <button class="back">Put back</button><button class="ok" title="Keep it">×</button>`;
-    noteEl.querySelector<HTMLButtonElement>(".back")!.onclick = () => { const f = widened!.from; widened = null; showWidened(); animateSlider(f); renderCard(); };
-    noteEl.querySelector<HTMLButtonElement>(".ok")!.onclick = () => { widened = null; showWidened(); renderCard(); };
   }
 
   function renderCard() {
@@ -1680,12 +1752,15 @@ async function main() {
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
     if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard); return; }
     if (cardLook.key === "D") {
-      if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
-      else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
+      if (more) {
+        cardEl.className = "ui sheet"; cardEl.innerHTML = starSheet.html(r);
+        if (sheetRow !== selected.row) { cardEl.scrollTop = 0; sheetRow = selected.row; }   // a new star opens at its top
+      }
+      else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
     } else if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
     else if (cardLook.key === "B") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, true); }
-      else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
+      else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
     } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
     cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
     tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected);
@@ -1733,7 +1808,8 @@ async function main() {
     catch (e) {
       // a record that cannot be read must say so, not hang on "Reading the record"
       if (selected?.row !== row) return;
-      selected.rec = { catalogue: "?", error: `The record for row ${row} could not be read (${(e as Error).message}).` };
+      console.error(e);
+      selected.rec = { catalogue: "?", error: "This star's record could not be loaded." };
       renderCard(); return;
     }
     if (selected?.row !== row) return;
@@ -1741,7 +1817,8 @@ async function main() {
     if (res.ok) selected.pos = [rec.x, rec.y, rec.z];
     renderCard();
     if ((then === "jump" || flyWhenReady) && res.ok) flyToSelected();
-    else if (res.ok) faceSelected();
+    // a late record (the second click of a double-click asks again) must not swap a flight already under way for a turn
+    else if (res.ok && !flight?.move) faceSelected();
   }
 
   function widenTarget(row: number): number | null {
@@ -1754,7 +1831,31 @@ async function main() {
 
 
   // ---------- the jump ----------
-  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean } = null;
+  // lift: how far above the centre the target ends, as a share of half the screen's height (a phone's low panel)
+  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean; lift?: number } = null;
+  // on a phone a structure's panel or a star's sheet takes the bottom of the screen: what it describes is framed in
+  // the middle of the part above it (owner, 2026-12-20)
+  function lowPanelTop(): number | null {
+    if (!matchMedia("(max-width: 700px)").matches) return null;
+    const el = [document.getElementById("sinfo")!, cardEl].find((e) => !e.classList.contains("hidden") && (e !== cardEl || e.classList.contains("sheet")));
+    const top = el?.getBoundingClientRect().top ?? 0;
+    return top > 56 && top < canvas.clientHeight ? top : null;
+  }
+  function liftFor(): number {
+    const top = lowPanelTop(), H = canvas.clientHeight;
+    return top === null ? 0 : Math.max(0, (H / 2 - (56 + top) / 2) / (H / 2));
+  }
+  // turn so a target the panel would cover sits in the part above it; nothing when it is already there
+  function nudgeIntoView(target: V3) {
+    const lift = liftFor(), panelTop = lowPanelTop(); if (!lift || panelTop === null) return;
+    const { f, u } = basis(), d = sub3(target, cam.pos), z = dot3(d, f);
+    if (z > 0) {
+      const y = canvas.clientHeight / 2 * (1 - dot3(d, u) / z / Math.tan(cam.fov / 2));
+      if (y > 56 && y < panelTop - 24) return;
+    }
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-6, len3(d))));
+    flight = { t0: performance.now(), dur: 700, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false, lift };
+  }
   function stopPoint(target: V3, at?: number): V3 {
     // stop on the Sun's side, close enough that the star dominates, never past the Sun
     const d = len3(target);
@@ -1779,7 +1880,7 @@ async function main() {
     }
     const toPos = stopPoint(target, at);
     const far = len3(sub3(target, cam.pos));
-    flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true };
+    flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true, lift: liftFor() };
   }
   // a constellation (double-click or search): fly back to the Sun, turn toward the figure and narrow the view to fit it
   function frameSky(dir: V3, halfAngle: number) {
@@ -1791,7 +1892,7 @@ async function main() {
     const fov1 = Math.max(10 * Math.PI / 180, Math.min(100 * Math.PI / 180, 2 * vHalf));
     const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
     const far = len3(cam.pos);
-    flight = { t0: performance.now(), dur: 1400 + Math.min(2600, 600 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1, move: true };
+    flight = { t0: performance.now(), dur: 1400 + Math.min(2600, 600 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1, move: true, lift: liftFor() };
   }
   function stepFlight(now: number) {
     if (!flight) return;
@@ -1808,9 +1909,11 @@ async function main() {
       cam.pos = add3(F.target, mul3(dir, r));
     }
     const L = add3(mul3(F.fromLook, 1 - et), mul3(F.target, et));
-    if (len3(sub3(L, cam.pos)) > 1e-9) lookAt(L);
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
-    if (t >= 1) { lookAt(F.target); flight = null; }
+    // a lift tips the view down, so the target ends above the centre
+    const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
+    if (len3(sub3(L, cam.pos)) > 1e-9) { lookAt(L); tip(et); }
+    if (t >= 1) { lookAt(F.target); tip(1); flight = null; }
   }
 
   // ---------- clicking a star ----------
@@ -1829,11 +1932,11 @@ async function main() {
   const pickBG = device.createBindGroup({ layout: pickBGL, entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
     { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
-  let pendingPick: null | { x: number; y: number } = null, pickBusy = false;
+  let pendingPick: null | { x: number; y: number; r?: number } = null, pickBusy = false;
   function encodePick(enc: GPUCommandEncoder, gx: number, gy: number) {
     if (!pendingPick || pickBusy) return false;
     const dpr = window.devicePixelRatio || 1;
-    device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, 12 * dpr, 0]));
+    device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, (pendingPick.r ?? 12) * dpr, 0]));
     device.queue.writeBuffer(pickRes, 0, new Uint32Array([0, 0xffffffff]));
     const cp = enc.beginComputePass();
     cp.setBindGroup(0, pickBG);
@@ -1849,19 +1952,39 @@ async function main() {
     pickRead.mapAsync(GPUMapMode.READ).then(() => {
       const r = new Uint32Array(pickRead.getMappedRange().slice(0));
       pickRead.unmap(); pickBusy = false;
-      if (r[0] === 0 || r[1] === 0xffffffff) return;
-      if (selected?.row === r[1]) { if (flyWhenReady) flyToSelected(); return; }
+      if (r[0] === 0 || r[1] === 0xffffffff) { flyWhenReady = false; return; }   // a double-click on empty sky flies nowhere
+      if (selected?.row === r[1]) { if (flyWhenReady && selected.rec && Number.isFinite(selected.pos[0])) flyToSelected(); return; }
       if (r[1] === SUN_ROW) selectSun(false); else openRow(r[1]);
     });
   }
   let flyWhenReady = false;
-  canvas.addEventListener("dblclick", () => { if (structs!.dblclick()) return; flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); });
+  // a pick still on the GPU belongs to this double-click: wait for it, or the flight goes to the previous selection
+  const double = () => {
+    if (structs!.dblclick()) return;
+    flyWhenReady = true;
+    if (pendingPick || pickBusy) return;
+    if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected();
+  };
+  // #41: a double-tap is detected here; the browser's own dblclick after a touch is ignored, so it never counts twice
+  let lastTap: null | { x: number; y: number; t: number } = null, touchedAt = -1e9;
+  canvas.addEventListener("dblclick", () => { if (performance.now() - touchedAt < 700) return; double(); });
   let downAt: null | { x: number; y: number; t: number } = null;
-  canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; flight = null; });
+  canvas.addEventListener("pointerdown", (e) => {
+    flight = null;
+    // a second finger: a pinch or a slide, never a tap
+    downAt = e.pointerType === "touch" && touches.size >= 2 ? null : { x: e.clientX, y: e.clientY, t: performance.now() };
+  });
   canvas.addEventListener("pointerup", (e) => {
-    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400) {
-      if (structs!.click()) closeCard();   // a structure or a star is selected, never both
-      else pendingPick = { x: e.clientX, y: e.clientY };
+    const touch = e.pointerType === "touch", slop = touch ? 12 : 5;
+    if (touch) touchedAt = performance.now();
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < slop && performance.now() - downAt.t < 400) {
+      if (structs!.click()) { closeCard(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
+      else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
+      if (touch) {
+        const now = performance.now();
+        if (lastTap && now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) { lastTap = null; double(); }
+        else lastTap = { x: e.clientX, y: e.clientY, t: now };
+      }
     }
     downAt = null;
   });
@@ -1889,7 +2012,9 @@ async function main() {
       // structures are searchable too, listed first
       // structures whose name starts with the query come first, then stars, then looser structure matches
       const st = structs?.search(q) ?? [], as = (x: typeof st[number]) => ({ structure: x.id, label: x.label, long: x.kind });
-      hits = [...st.filter((x) => x.strong).map(as), ...(Array.isArray(r) ? r : []), ...st.filter((x) => !x.strong).map(as)].slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
+      // a star named exactly as typed comes first: "Polaris" is the star, not the Polaris cloud
+      const stars = Array.isArray(r) ? r : [], exact = stars.some((h: Rec) => h.label?.toLowerCase() === q.trim().toLowerCase());
+      hits = (exact ? [...stars, ...st.map(as)] : [...st.filter((x) => x.strong).map(as), ...stars, ...st.filter((x) => !x.strong).map(as)]).slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
     }, 80);
   });
   sInput.addEventListener("keydown", (e) => {
@@ -1909,10 +2034,115 @@ async function main() {
     }
     if (h.row === null || h.row === undefined) { toast(`${h.label}: ${h.why}`); return; }
     sInput.value = ""; hits = []; renderHits(); sInput.blur();
+    // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
+    if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
     const to = widenTarget(h.row);
-    if (to !== null) { widened = { row: h.row, from: sliderPos, to, name: h.label }; animateSlider(to); showWidened(); }
+    if (to !== null) animateSlider(to);
     openRow(h.row, "jump");
   }
+
+  // ---------- the dock (1.1, #38): the menu and places open above their buttons; one open at a time ----------
+  const menuEl = document.getElementById("menu")!, placesEl = document.getElementById("places")!, ctlEl = document.getElementById("controls")!;
+  const menuBtn = document.getElementById("menubtn")!, placesBtn = document.getElementById("placesbtn")!;
+  function anchor(panel: HTMLElement, btn: HTMLElement) {
+    if (matchMedia("(max-width: 700px)").matches) { panel.style.left = ""; panel.style.transform = ""; return; }
+    const r = btn.getBoundingClientRect(), w = panel.offsetWidth;
+    panel.style.left = `${Math.max(12, Math.min(innerWidth - 12 - w, r.left + r.width / 2 - w / 2))}px`;
+  }
+  // the controls card is not one of these: it stays until its X (owner, 2026-12-20)
+  function closePanels() {
+    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
+  }
+  function togglePanel(panel: HTMLElement, btn: HTMLElement) {
+    const open = panel.classList.contains("hidden");
+    closePanels();
+    if (!open) return;
+    if (infoOpen()) toggleInfo();
+    panel.classList.remove("hidden"); btn.classList.add("on"); anchor(panel, btn);
+  }
+  menuBtn.onclick = (e) => { e.stopPropagation(); togglePanel(menuEl, menuBtn); };
+  placesBtn.onclick = (e) => { e.stopPropagation(); togglePanel(placesEl, placesBtn); };
+  document.addEventListener("pointerdown", (e) => {
+    const t = e.target as Node;
+    if (![menuEl, placesEl, ctlEl, menuBtn, placesBtn].some((x) => x.contains(t))) closePanels();
+  });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") closePanels(); });
+  document.getElementById("colourbtn")!.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
+  // #46: the controls card, shown once on a first visit and again from ? in the menu (or the ? key).
+  // Touch screens get the gestures, everything else the mouse and keys.
+  const CTL_SEEN = "milkywayatlas-controls-seen";
+  function openControls() {
+    const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+    const k = (...ks: string[]) => ks.map((x) => `<kbd>${x}</kbd>`).join(" ");
+    const rows: [string, string][] = touch
+      ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"]]
+      : [["Drag", "Look around, or circle the picked star"], ["Wheel", "Move toward the picked star"], [k("W", "A", "S", "D"), "Fly, with Shift for faster"],
+        [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("5"), "The five views"],
+        [k("/"), "Search"], [k("Esc"), "Let go"]];
+    ctlEl.innerHTML = `<button class="x" title="Close">×</button><h4>Controls</h4>` +
+      `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>` +
+      `<p class="again">Open this again with <b>?</b> in the menu.</p>`;
+    closePanels(); ctlEl.classList.remove("hidden");
+    // only the X closes it, and only the X counts it as seen: a first visit that never closes it sees it again
+    ctlEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => {
+      ctlEl.classList.add("hidden");
+      try { localStorage.setItem(CTL_SEEN, "1"); } catch { /* private mode: shown again next time */ }
+    };
+  }
+  document.getElementById("ctlbtn")!.onclick = () => openControls();
+  addEventListener("keydown", (e) => {
+    const t = e.target as HTMLElement;
+    if (e.key === "?" && !(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"))) { e.preventDefault(); openControls(); }
+  });
+  let firstVisit = false;
+  try { firstVisit = !localStorage.getItem(CTL_SEEN); } catch { firstVisit = false; }
+  if (firstVisit && !new URLSearchParams(location.search).has("nocontrols")) setTimeout(openControls, 1200);
+
+  // #45: places to look at. The owner cuts this draft on the issue. Stars go through the search, the rest are
+  // structures picked by name and kind (the Orion cloud, not the constellation). Each one flies there and shows its line.
+  type Place = { name: string; line: string; kind: "star" | Kind };
+  const PLACES: Place[] = [
+    { name: "Proxima Centauri", kind: "star", line: "The nearest star to the Sun, 4.2 light-years away" },
+    { name: "Sirius", kind: "star", line: "The brightest star in the night sky, 8.6 light-years away" },
+    { name: "Betelgeuse", kind: "star", line: "A red supergiant at Orion's shoulder, one of the largest stars known" },
+    { name: "Polaris", kind: "star", line: "The North Star, almost straight above Earth's north pole" },
+    { name: "Hyades", kind: "open", line: "The nearest open cluster, the V of Taurus behind Aldebaran" },
+    { name: "Pleiades", kind: "open", line: "The Seven Sisters, a cluster about 100 million years old" },
+    { name: "Praesepe", kind: "open", line: "The Beehive, a smudge to the eye in Cancer" },
+    { name: "Orion", kind: "cloud", line: "The nearest big star-forming region, home of the Orion Nebula" },
+    { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
+    { name: "Omega Centauri", kind: "glob", line: "The most massive globular cluster in the Milky Way, about 3.6 million times the Sun's mass" },
+    { name: "47 Tucanae", kind: "glob", line: "A globular cluster bright to the eye beside the Small Magellanic Cloud" },
+    { name: "M13", kind: "glob", line: "The great globular cluster in Hercules; the 1974 Arecibo message was aimed at it" },
+    { name: "Galactic centre", kind: "arms", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
+  ];
+  async function findPlace(p: Place): Promise<Rec | null> {
+    if (p.kind !== "star") {
+      const id = structs?.find(p.name, p.kind);
+      return id === null || id === undefined ? null : { structure: id, label: p.name };
+    }
+    try {
+      const r = await (await fetch(`/api/search?q=${encodeURIComponent(p.name)}`)).json();
+      if (!Array.isArray(r)) return null;
+      const ok = (h: Rec) => h.row !== null && h.row !== undefined;
+      return r.find((h: Rec) => ok(h) && h.label.toLowerCase() === p.name.toLowerCase()) ?? r.find(ok) ?? null;
+    } catch { return null; }
+  }
+  function buildPlaces() {
+    placesEl.innerHTML = "";
+    for (const p of PLACES) {
+      const b = document.createElement("button"); b.className = "place hidden";
+      b.innerHTML = `<b>${esc(p.name)}</b><span>${esc(p.line)}</span>`;
+      findPlace(p).then((h) => {
+        if (!h) return;
+        b.classList.remove("hidden");
+        b.onclick = () => { closePanels(); choose(h); toast(`${p.name}: ${p.line}`); };
+      });
+      placesEl.append(b);
+    }
+  }
+  // the structures arrive after the first frame: build the list once they can be searched
+  setTimeout(buildPlaces, 1500);
 
   (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; } }; // for headless checks
   setLook(look);

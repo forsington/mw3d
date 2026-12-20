@@ -1,203 +1,324 @@
 <!DOCTYPE html>
-<!-- The atlas viewer, kept (map ticket #11; no longer throwaway, owner 2026-12-19): look D (#9), card (#10), close stars Soft (#16), structure zones A (#19), info panel (#11). Variant URL parameters still work for comparison. -->
+<!-- The atlas viewer: look D (#9), card (#10), close stars Soft (#16), structure zones A (#19), info panel (#11);
+     the 1.1 screen (#38, take S3): the dock, the menu and places. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <title>Milky Way Atlas</title>
 <link rel="icon" href="data:,">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="description" content="A map of 16.7 million measured stars, each placed by its own parallax.">
 <link rel="stylesheet" href="./landing.css">
 <style>
+  /* 1.1 design (#38, take S3): black and white; colour only on what is drawn in space, each layer in its own colour.
+     Oxanium (landing.css), rounded panels, no blur. The dock at the bottom holds search, the views, Places and the menu. */
+  :root { --ink: #f2f2f2; --dim: #8c8c8c; --line: rgba(255,255,255,0.12); --panel: rgba(6,6,6,0.96); }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #d8dce4;
-    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
-  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: grab; }
+    font: 13px/1.4 Oxanium, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  /* #41: the canvas takes every touch (turn, pinch, slide, tap); the page itself never scrolls, bounces or zooms on a
+     double-tap or a pinch over a panel. dvh: the height between a phone browser's bars */
+  html, body { overscroll-behavior: none; touch-action: pan-x pan-y; }   /* panels still scroll; no pinch or double-tap zoom */
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; cursor: grab;
+    touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
   canvas:active { cursor: grabbing; }
-  svg#overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none;
+  /* issue #43: the overlay is a 2D canvas (overlay.ts), no longer an SVG */
+  canvas#overlay { pointer-events: none; cursor: default;
     filter: drop-shadow(0 0 1px rgba(0,0,0,0.7)); }   /* lines and names stay readable over a bright sky */
-  svg#overlay text { paint-order: stroke; stroke-width: 2.5px; stroke-linejoin: round; }
   .ui { position: fixed; z-index: 2; }
   .hidden { display: none !important; }
-  /* everything on screen sits on a dark glass, so it reads over a bright sky */
-  button { font: inherit; color: inherit; background: rgba(12,14,20,0.6); border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 6px; padding: 4px 10px; cursor: pointer; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-  button:hover { background: rgba(40,44,54,0.75); }
-  button.on { background: rgba(70,76,90,0.8); border-color: rgba(255,255,255,0.4); }
-  .ui { text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); }
-  #where, #speed, body.D #exposure, body.D #certainty { background: rgba(12,14,20,0.5); border-radius: 6px;
-    padding: 2px 8px; backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+  button { font: inherit; color: inherit; background: rgba(12,12,12,0.9); border: 1px solid rgba(255,255,255,0.16);
+    border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+  button:hover { background: rgba(40,40,40,0.95); }
+  button.on { background: rgba(70,70,70,0.95); border-color: rgba(255,255,255,0.4); }
   label { cursor: pointer; user-select: none; }
-  input[type=range] { accent-color: #c9d2e3; }
+  /* a phone has no use for selecting the page's text: a drag that began on a name or a panel selected everything it
+     passed (owner, 2026-12-20). The search box still takes text. */
+  @media (hover: none) and (pointer: coarse) {
+    body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    input { -webkit-user-select: text; user-select: text; }
+  }
+  /* checked = solid white with a black tick; unchecked = an empty outline (the native white-on-grey was too alike) */
+  input[type=checkbox] { -webkit-appearance: none; appearance: none; width: 15px; height: 15px; margin: 0; flex: none; cursor: pointer;
+    border: 1.5px solid rgba(255,255,255,0.45); border-radius: 4px; background: transparent; }
+  input[type=checkbox]:hover { border-color: rgba(255,255,255,0.8); }
+  input[type=checkbox]:checked { border-color: #fff; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat; }
+  input[type=checkbox]:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: none; margin: 0; }
+  input[type=range]::-webkit-slider-runnable-track { height: 2px; border-radius: 1px; background: rgba(255,255,255,0.3); }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; border-radius: 50%; background: #fff; border: none; }
+  input[type=range]::-moz-range-track { height: 2px; border-radius: 1px; background: rgba(255,255,255,0.3); }
+  input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 50%; background: #fff; border: none; }
 
   #loading { position: fixed; inset: 0; display: grid; place-items: center; z-index: 5; pointer-events: none;
     font-size: 15px; color: #9aa3b3; }
-  #perf { right: 14px; bottom: 12px; font-variant-numeric: tabular-nums; color: #7c8594; font-size: 12px; text-align: right; }
-  #where { left: 14px; top: 12px; font-variant-numeric: tabular-nums; color: #aab2c0; }
-  #views { display: flex; gap: 6px; }
-  #markers { display: flex; flex-direction: column; gap: 3px; }
-  #dials { right: 14px; top: 50px; width: 240px; background: rgba(10,12,18,0.85); border: 1px solid rgba(255,255,255,0.1);
-    border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+  /* the frame-rate readout is for development: only with ?debug */
+  #perf { display: none; right: 14px; top: 12px; font-variant-numeric: tabular-nums; color: #7c8594; font-size: 12px; text-align: right; }
+  body.debug #perf { display: block; }
+  #where { left: max(22px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums;
+    text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); }   /* drawn straight on the sky */
+  #dials { right: 14px; top: 50px; width: 240px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
   #dials .row { display: grid; grid-template-columns: 92px 1fr 38px; align-items: center; gap: 6px; font-size: 12px; }
   #dials .val { text-align: right; font-variant-numeric: tabular-nums; color: #8b94a3; }
-  #certainty { display: flex; gap: 8px; align-items: center; }
-  #certainty .count { color: #8b94a3; font-variant-numeric: tabular-nums; font-size: 12px; }
-  #legend { color: #8b94a3; font-size: 12px; }
-  #legend .bar { width: 180px; height: 8px; border-radius: 4px; margin: 4px 0 2px; }
 
-  /* Variant D, Chosen: minimal HUD */
-  body.D #views { position: fixed; right: 14px; top: 12px; }
-  body.D #certainty { position: fixed; left: 14px; bottom: 14px; }
-  body.D #certainty input { width: 180px; }
-  body.D #exposure { position: fixed; left: 14px; bottom: 44px; display: flex; gap: 8px; align-items: center; }
-  body.D #exposure input { width: 180px; }
-  #speed { position: fixed; left: 14px; bottom: 74px; display: flex; gap: 8px; align-items: center; }
-  #speed input { width: 180px; }
-  #speed .val { min-width: 64px; color: #8b94a3; font-variant-numeric: tabular-nums; }
-  #speed button { opacity: 0.55; }
+  /* ---------- the dock: no box, on a fade at the bottom of the screen ---------- */
+  #fade { position: fixed; left: 0; right: 0; bottom: 0; height: 190px; z-index: 1; pointer-events: none;
+    background: linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0.78) 55%, rgba(0,0,0,0.95)); }
+  #dock { left: 50%; bottom: 38px; transform: translateX(-50%); display: flex; align-items: center; gap: 2px; white-space: nowrap; }
+  #dock .sep { width: 1px; align-self: stretch; margin: 8px 6px; background: var(--line); }
+  .ico { width: 20px; height: 20px; display: block; }
+  #views { display: flex; }
+  #views button, #dock .dbtn { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 7px 13px 4px; font-size: 12px; color: var(--dim); background: none; border: none; border-radius: 8px; }
+  #views button:hover, #dock .dbtn:hover { color: var(--ink); background: none; }
+  #views button.on, #dock .dbtn.on { color: #fff; background: none; }
+  #views button.on .ico, #dock .dbtn.on .ico { filter: drop-shadow(0 0 5px rgba(255,255,255,0.7)); }
+  #views button.on::before { content: ""; position: absolute; left: 32%; right: 32%; top: -3px; height: 2px; border-radius: 1px;
+    background: #fff; box-shadow: 0 0 8px rgba(255,255,255,0.8); }
+  #views .vtiny { display: none; }
+  #search { position: relative; width: 210px; }
+  #search .sico { position: absolute; left: 9px; top: 9px; color: var(--dim); pointer-events: none; }
+  #search .sico .ico { width: 16px; height: 16px; }
+  #search input { width: 100%; box-sizing: border-box; height: 34px; padding: 0 10px 0 32px; font: inherit; font-size: 14px; color: var(--ink);
+    background: none; border: 1px solid rgba(255,255,255,0.22); border-radius: 10px; outline: none; }
+  #search input::placeholder { color: var(--dim); }
+  #search input:focus { border-color: rgba(255,255,255,0.6); }
+  #search .list { position: absolute; bottom: 100%; left: 0; width: 280px; margin-bottom: 10px; padding: 4px; overflow: hidden;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  #search .hit { padding: 6px 10px; cursor: pointer; border-radius: 8px; white-space: normal; }
+  #search .hit.on { background: rgba(255,255,255,0.1); }
+  #search .hit.dim { color: #777; }
+  #search .hs { font-size: 11px; color: var(--dim); }
+
+  /* ---------- panels that open above their button: the menu and places ---------- */
+  .panel { z-index: 6; bottom: 100px; width: 380px; max-height: calc(100vh - 140px); overflow-y: auto; color: var(--ink);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
+  #menu { padding: 6px 0; }
+  #menu section { padding: 8px 16px 10px; }
+  #menu section + section { border-top: 1px solid var(--line); }
+  #menu h4 { margin: 0 0 6px; font-size: 12px; font-weight: 500; color: var(--dim); }
+  .show { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; }
+  .show label { display: flex; align-items: center; gap: 6px; }
+  .show .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-left: -2px; }
+  .show .dot.k { filter: saturate(2.4) brightness(1.15); }   /* the drawn colours are pale; the dots say which is which */
+  #menu details summary { cursor: pointer; color: var(--dim); font-size: 12px; margin-top: 8px; list-style: none; }
+  #menu details summary::-webkit-details-marker { display: none; }
+  #menu details summary::before { content: "▸ "; }
+  #menu details[open] summary::before { content: "▾ "; }
+  #menu details[open] > .show { margin-top: 6px; }
+  #menu #camera summary { margin-top: 0; font-size: 13px; color: var(--ink); }
+  #certainty { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: baseline; }
+  #certainty .lab { grid-row: 1; grid-column: 1; font-size: 13px; }
+  #certainty .count { grid-row: 1; grid-column: 2; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #certainty input { grid-row: 2; grid-column: 1 / 3; width: 100%; }
+  #certainty .end { grid-row: 3; font-size: 11px; color: var(--dim); }
+  #certainty .end + .end { grid-column: 2; text-align: right; }
+  .switch { display: flex; align-items: center; gap: 10px; padding: 8px 0 0; color: var(--ink); background: none; border: none; }
+  .switch:hover, .switch.on { background: none; border-color: transparent; }
+  .tg { width: 26px; height: 14px; border: 1px solid var(--dim); border-radius: 8px; position: relative; flex: none; }
+  .tg::after { content: ""; position: absolute; left: 2px; top: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .switch.on .tg { border-color: #fff; } .switch.on .tg::after { left: 14px; background: #fff; }
+  #legend { margin-top: 8px; color: var(--dim); font-size: 12px; }
+  #legend .bar { height: 4px; border-radius: 2px; margin: 4px 0 2px; background: linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a); }
+  #legend .ends { display: flex; justify-content: space-between; }
+  #speed, #exposure { display: grid; grid-template-columns: 64px 1fr auto; gap: 8px; align-items: center; margin-top: 8px; }
+  #speed > span:first-child, #exposure > span:first-child { color: var(--dim); }
+  #speed .val { min-width: 54px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #speed button, #exposure button { font-size: 12px; padding: 2px 8px; }
+  #speed button { grid-column: 2 / 4; justify-self: start; opacity: 0.55; }
   #speed button.on { opacity: 1; }
-  body.D #markers { position: fixed; left: 14px; top: 40px; }
-  body.D #legend { position: fixed; left: 14px; bottom: 76px; }
-  body.D #perf { opacity: 0.6; }
+  #menu .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  #menu .row button, #menu .row a { font-size: 13px; color: var(--ink); background: none; border: none; padding: 6px 8px; border-radius: 8px; text-decoration: none; }
+  #menu .row button:hover, #menu .row a:hover { background: rgba(255,255,255,0.08); }
+  #places { padding: 6px; width: 360px; }
+  .place { display: block; width: 100%; text-align: left; color: inherit; background: none; border: none; border-radius: 8px; padding: 7px 10px; }
+  .place:hover { background: rgba(255,255,255,0.06); }
+  .place b { display: block; font-weight: 500; }
+  .place span { display: block; font-size: 12px; color: var(--dim); margin-top: 1px; }
+  /* the controls card stays until its X, so it sits off the dock's panels (left on a desktop) and under them */
+  #controls { z-index: 5; left: 24px; bottom: 100px; width: 300px; padding: 14px 18px; }
+  #controls dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 14px; margin: 0; }
+  #controls dt { color: var(--ink); white-space: nowrap; }
+  #controls dd { margin: 0; color: var(--dim); }
+  #controls .x { position: absolute; right: 8px; top: 6px; border: none; background: none; font-size: 18px; padding: 0 6px; }
+  #controls h4 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--ink); }
+  #controls kbd { font: inherit; font-size: 12px; border: 1px solid rgba(255,255,255,0.3); border-radius: 4px; padding: 0 5px; }
+  #controls .again { margin: 12px 0 0; font-size: 12px; color: var(--dim); }
+  #controls .again b { color: var(--ink); font-weight: 600; }
+  #controls { width: 330px; }
+  /* #46: the ? that opens the controls card, at the end of the menu's last row */
+  #menu .row .qbtn { margin-left: auto; width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,0.3);
+    background: none; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
+  #menu .row .qbtn:hover { border-color: #fff; }
 
   /* ticket #19: structures */
-  #structures { left: 14px; top: 72px; display: flex; flex-direction: column; gap: 3px; }
-  #structures label { display: flex; align-items: center; gap: 5px; }
   .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
-  #stip { position: fixed; z-index: 30; max-width: 280px; background: #1b1f29; color: #c9d0db; border: 1px solid rgba(255,255,255,0.16);
-    border-radius: 6px; padding: 5px 8px; font-size: 11px; line-height: 1.4; pointer-events: none; }
-  #sinfo { right: 14px; top: 50px; width: 270px; background: rgba(10,12,18,0.9); border: 1px solid rgba(255,255,255,0.12);
-    border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.45; color: #c9d0db; }
+  #stip { position: fixed; z-index: 30; max-width: 280px; background: #141414; color: #d0d0d0; border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 8px; font-size: 11px; line-height: 1.4; pointer-events: none; }
+  #sinfo { right: 14px; top: 14px; width: 270px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 10px 12px; font-size: 12px; line-height: 1.45; color: #d0d0d0; }
   #sinfo .h { display: flex; align-items: center; gap: 7px; font-size: 14px; padding-right: 18px; }
-  #sinfo .k { color: #8b94a3; margin-bottom: 6px; }
-  #sinfo .how { color: #8b94a3; margin-top: 8px; }
-  #sinfo .src { color: #6f7785; font-size: 11px; margin-top: 6px; }
+  #sinfo .k { color: var(--dim); margin-bottom: 6px; }
+  #sinfo .how { color: var(--dim); margin-top: 8px; }
+  #sinfo .src { color: #707070; font-size: 11px; margin-top: 6px; }
   #sinfo .x { position: absolute; right: 6px; top: 4px; border: none; background: none; font-size: 18px; padding: 0 6px; }
   #sinfo .btns { margin-top: 8px; }
 
-  /* switcher: deliberately not part of the design */
-  #switcher { left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 4px;
-    background: #fff; color: #111; border-radius: 999px; padding: 4px 6px; box-shadow: 0 2px 14px rgba(0,0,0,0.6); font-weight: 600; }
-  #switcher button { background: none; border: none; color: #111; font-size: 16px; padding: 2px 10px; }
-  #switcher button:hover { background: #eee; border-radius: 999px; }
-
-  /* Variant A, Photograph: almost no chrome */
-  body.A #views { position: fixed; right: 14px; top: 12px; }
-  body.A #certainty { position: fixed; left: 14px; bottom: 14px; }
-  body.A #certainty input { width: 180px; }
-  body.A #markers { position: fixed; left: 14px; top: 40px; opacity: 0.7; }
-
-  /* Variant B, Vivid: Gaia Sky-like, vertical slider on the right edge */
-  body.B #views { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); }
-  body.B #certainty { position: fixed; right: 18px; top: 50%; transform: translateY(-50%); flex-direction: column; }
-  body.B #certainty input { writing-mode: vertical-lr; direction: rtl; height: 260px; }
-  body.B #exposure { position: fixed; left: 50%; top: 50px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; }
-  body.B #exposure input { width: 260px; }
-  body.B #markers { position: fixed; left: 14px; bottom: 14px; }
-
-  /* Variant C, Chart: schematic, legends, stepped certainty */
-  body.C { background: #0b1020; }
-  body.C #views { position: fixed; left: 14px; top: 40px; flex-direction: column; align-items: flex-start; }
-  body.C #certainty { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); }
-  body.C #markers { position: fixed; left: 14px; bottom: 14px; }
-  body.C #legend { position: fixed; right: 14px; bottom: 44px; text-align: right; }
-
   /* ticket #10: card, tag, search */
-  #search { left: 50%; top: 10px; transform: translateX(-50%); width: 320px; }
-  #search input { width: 100%; box-sizing: border-box; font: inherit; color: inherit; background: rgba(12,14,20,0.6);
-    border: 1px solid rgba(255,255,255,0.14); border-radius: 8px; padding: 6px 10px; outline: none; opacity: 0.9;
-    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-  #search input:focus { opacity: 1; background: rgba(12,14,20,0.92); border-color: rgba(255,255,255,0.3); }
-  #search .list { margin-top: 4px; background: rgba(12,14,20,0.95); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; overflow: hidden; }
-  #search .hit { padding: 6px 10px; cursor: pointer; }
-  #search .hit.on { background: rgba(255,255,255,0.1); }
-  #search .hit.dim { color: #737b88; }
-  #search .hs { font-size: 11px; color: #8b94a3; }
-  #toast { left: 50%; top: 52px; transform: translateX(-50%); background: rgba(12,14,20,0.92); border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 8px; padding: 6px 12px; color: #c9d0db; max-width: 520px; }
-  .dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; flex: none; box-shadow: 0 0 8px currentColor; }
-  #card { background: rgba(10,12,18,0.93); border: 1px solid rgba(255,255,255,0.1); overflow-y: auto; }
-  #card.sheet { right: 0; top: 0; bottom: 0; width: 380px; padding: 18px 20px; border-width: 0 0 0 1px; }
-  #card.story { left: 50%; bottom: 60px; transform: translateX(-50%); width: 640px; max-height: 60vh; padding: 16px 20px; border-radius: 10px; }
+  #toast { left: 50%; top: 16px; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 6px 12px; color: #d0d0d0; max-width: 520px; }
+  .dot { display: inline-block; width: 14px; height: 14px; border-radius: 50%; flex: none; }
+  #card { background: var(--panel); border: 1px solid var(--line); overflow-y: auto; }
+  #card.sheet { right: 0; top: 0; bottom: 0; width: 380px; padding: 18px 20px; border-width: 0 0 0 1px; z-index: 7; }
+  #card.story { left: 50%; bottom: 60px; transform: translateX(-50%); width: 640px; max-height: 60vh; padding: 16px 20px; border-radius: 14px; }
   #card .x { position: absolute; right: 10px; top: 10px; border: none; background: none; font-size: 20px; padding: 0 8px; }
   #card .head { display: flex; gap: 10px; align-items: flex-start; }
   #card .head .dot { margin-top: 6px; }
   #card h2 { margin: 0; font-size: 20px; font-weight: 600; }
-  #card h3 { margin: 18px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #8b94a3; font-weight: 600; }
-  #card .sub { color: #8b94a3; font-size: 12px; margin-top: 2px; }
+  #card h3 { margin: 18px 0 6px; font-size: 13px; color: #c9d0db; font-weight: 600; }
+  #card .sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
   #card .big { font-size: 26px; margin-top: 14px; font-variant-numeric: tabular-nums; }
-  #card .range { color: #aab2c0; }
+  #card .range { color: #b0b0b0; }
+  /* how sure the distance is: green, sure, to red, unsure; 0.1% → 10% → 300% on a log scale, 10% at 57% */
   #card .cert .track { position: relative; height: 4px; border-radius: 2px; margin: 8px 0 2px; width: 200px;
-    background: linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020); }
-  #card .cert .mark { position: absolute; top: -4px; width: 2px; height: 12px; background: #fff; }
-  #card .cert .ten { position: absolute; top: 6px; width: 1px; height: 4px; background: #8b94a3; }
+    background: linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a); }
+  #card .cert .mark { position: absolute; top: -4px; width: 2px; height: 12px; background: #fff; box-shadow: 0 0 0 1px #000; }
+  #card .cert .ten { position: absolute; top: 6px; width: 1px; height: 4px; background: var(--dim); }
   #card table { border-collapse: collapse; width: 100%; font-size: 12px; }
   #card td { padding: 2px 6px 2px 0; vertical-align: top; }
   #card td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-  #card td.u { color: #8b94a3; }
-  #card tr.how td { color: #7c8594; font-size: 11px; padding-bottom: 6px; }
+  #card td.u { color: var(--dim); }
+  #card tr.how td { color: #7c7c7c; font-size: 11px; padding-bottom: 6px; }
   #card p { margin: 6px 0; }
-  #card p .how { color: #8b94a3; }
+  #card p .how { color: var(--dim); }
   #card .lead { font-size: 16px; }
   #card .srow { display: flex; gap: 12px; }
   #card .srow .dot { margin-top: 6px; }
-  #card details { margin-top: 10px; } #card summary { cursor: pointer; color: #aab2c0; }
+  #card details { margin-top: 10px; } #card summary { cursor: pointer; color: #b0b0b0; }
   #card details table { margin-top: 8px; }
   #card .links { display: flex; flex-direction: column; gap: 4px; margin-top: 14px; }
-  #card a { color: #9fc1ff; text-decoration: none; } #card a:hover { text-decoration: underline; }
-  #tag { background: rgba(10,12,18,0.88); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 8px 10px; min-width: 150px; max-width: 260px; }
+  #card a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
+  #card a:hover { text-decoration-color: #fff; }
+  #tag { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; min-width: 150px; max-width: 260px; }
   #tag .t1 { display: flex; gap: 8px; align-items: center; font-size: 14px; padding-right: 16px; }
-  #tag .x { position: absolute; right: 4px; top: 2px; border: none; background: none; backdrop-filter: none; -webkit-backdrop-filter: none; font-size: 16px; padding: 0 6px; color: #8b94a3; }
-  #tag .x:hover { color: #e6e9ef; }
-  #tag .t2 { color: #aab2c0; font-size: 12px; margin-top: 2px; }
+  #tag .x { position: absolute; right: 4px; top: 2px; border: none; background: none; font-size: 16px; padding: 0 6px; color: var(--dim); }
+  #tag .x:hover { color: #fff; }
+  #tag .t2 { color: #b0b0b0; font-size: 12px; margin-top: 2px; }
   #tag .more { font-size: 12px; padding: 2px 8px; }
   #tag .tagbtns { display: flex; gap: 6px; margin-top: 6px; }
   #tag .fly { padding: 2px 6px; display: grid; place-items: center; }
-  /* card D */
-  [data-tip] { cursor: help; }
-  #tip { position: fixed; z-index: 30; max-width: 300px; background: #1b1f29; color: #c9d0db; border: 1px solid rgba(255,255,255,0.16);
-    border-radius: 6px; padding: 6px 8px; font-size: 11px; line-height: 1.4; pointer-events: none; }
+  #tip { position: fixed; z-index: 30; max-width: 300px; background: #141414; color: #d0d0d0; border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; font-size: 11px; line-height: 1.4; pointer-events: none; }
   #card .vgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
   #card .vgrid h3 { margin-top: 14px; }
   #card .vn { font-variant-numeric: tabular-nums; margin-bottom: 2px; }
-  #card .pcs { font-size: 13px; color: #8b94a3; }
-  #card svg.viz { display: block; overflow: visible; }
+  #card .pcs { font-size: 13px; color: var(--dim); }
+  #card svg.viz { display: block; overflow: visible; font-family: Oxanium, sans-serif; }
   #card .range .cert { display: inline-block; vertical-align: middle; margin-left: 10px; }
   #card .range .cert .track { width: 120px; margin: 0; }
-  #tag .dimmer, #card .dimmer { color: #7c8594; }
+  #tag .dimmer, #card .dimmer { color: #7c7c7c; }
   #tag .cert.mini { display: inline-block; vertical-align: middle; margin-right: 6px; }
   #tag .cert.mini .track { position: relative; height: 4px; border-radius: 2px; width: 70px; margin: 0;
-    background: linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020); }
-  #tag .cert .mark { position: absolute; top: -3px; width: 2px; height: 10px; background: #fff; }
+    background: linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a); }
+  #tag .cert .mark { position: absolute; top: -3px; width: 2px; height: 10px; background: #fff; box-shadow: 0 0 0 1px #000; }
   #tag .cert .ten { display: none; }
-  #tag .t3 { color: #ffc070; font-size: 12px; margin-top: 4px; }
-  #widened { left: 14px; bottom: 46px; display: flex; gap: 8px; align-items: center; background: rgba(40,28,8,0.92);
-    border: 1px solid #ffb040; border-radius: 8px; padding: 5px 6px 5px 10px; color: #ffd9a0; }
-  #widened button { padding: 2px 8px; border-color: rgba(255,176,64,0.5); }
-  body.widened #certainty input { accent-color: #ffb040; }
-  body.widened.D #exposure { bottom: 86px; }
-  body.widened #speed { bottom: 116px; }
-  body.widened.D #legend { bottom: 118px; }
-  body.sheet-open #views { right: 400px !important; }
-  body.sheet-open #perf { right: 400px; }
-  /* ticket #11: the info button and panel, the one place for explanations */
-  #infobtn { width: 28px; padding: 4px 0; font-style: italic; font-family: Georgia, serif; }
-  #info { right: 14px; top: 50px; bottom: 40px; width: 420px; overflow-y: auto; background: rgba(10,12,18,0.94);
-    border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 14px 18px; line-height: 1.5; }
+  body.sheet-open #sinfo, body.sheet-open #perf { right: 400px; }
+
+  /* ticket #11: the info panel, the one place for explanations */
+  #info { right: 14px; top: 14px; bottom: 120px; width: 420px; overflow-y: auto; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px; line-height: 1.5; z-index: 7; }
   #info h2 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
-  #info h3 { font-size: 13px; font-weight: 600; margin: 14px 0 4px; color: #e6e9ef; }
-  #info p { margin: 0 0 6px; color: #b4bbc7; }
-  #info .n { font-variant-numeric: tabular-nums; color: #e6e9ef; }
-  #info kbd { font: 11px ui-monospace, monospace; border: 1px solid rgba(255,255,255,0.25); border-radius: 3px; padding: 0 4px; color: #d8dce4; }
-  #info a { color: #9fc1ff; text-decoration: none; } #info a:hover { text-decoration: underline; }
+  #info h3 { font-size: 13px; font-weight: 600; margin: 14px 0 4px; color: #eee; }
+  #info p { margin: 0 0 6px; color: #b8b8b8; }
+  #info .n { font-variant-numeric: tabular-nums; color: #eee; }
+  #info kbd { font: inherit; font-size: 12px; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; padding: 0 4px; color: #ddd; }
+  #info a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
   #info .x { position: absolute; right: 8px; top: 6px; border: none; background: none; font-size: 18px; padding: 0 6px; }
-  #switcher { display: none !important; }
-  /* narrow windows: the view buttons show their numbers only, so they clear the search box */
-  @media (max-width: 1480px) { #views .vname { display: none; } #views button[data-view] { min-width: 30px; } }
+  #info section + section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+  #info section h3 { margin-top: 0; }
+  #info figure { margin: 6px 0 10px; }
+  #info figure canvas, #info figure svg { position: static; inset: auto; display: block; width: 100%; height: auto; border-radius: 8px; background: #000; cursor: default; }
+  #info figcaption { font-size: 12px; color: var(--dim); margin-top: 4px; }
+  #info svg text { font-family: inherit; font-size: 10.5px; fill: #8c8c8c; }
+
+  /* 1.1 star sheet (sheet.ts): the star next to the Sun, then one column, every chart the same width */
+  #card.sheet { color: #d8d8d8; }
+  #card .sh-head { display: flex; gap: 10px; align-items: flex-start; padding-right: 28px; }
+  #card .sh-head .dot { margin-top: 5px; }
+  #card .sh-head h2 { color: #fff; line-height: 1.25; }
+  #card .sh-sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  #card .sh-sun { margin: 18px 0 4px; }
+  #card .sh-sun svg.viz + svg.viz { margin-top: 10px; }
+  #card section.sh-row { margin-top: 18px; }
+  #card section.sh-row > .sh-v { padding: 0 0 2px; }
+  #card section.sh-row > .sh-v span { color: #fff; font-weight: 500; }
+  #card .sh-v { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: baseline; padding: 3px 0; }
+  #card .sh-v span { color: #b0b0b0; }
+  #card .sh-v b { font-weight: 500; color: #fff; text-align: right; font-variant-numeric: tabular-nums; }
+  #card .sh-v b i { font-style: normal; color: var(--dim); margin-left: 4px; }
+  #card .sh-na { color: var(--dim); font-size: 12px; padding: 4px 0 2px; }
+  #card .sh-rows .sh-v { border-top: 1px solid rgba(255,255,255,0.07); }
+  #card .sh-rows .sh-v b { font-size: 12px; }
+  #card.sheet h3 { margin: 24px 0 6px; color: #fff; }
+  #card.sheet svg.viz { width: 100%; height: auto; margin-top: 4px; }
+  #card .sh-pub td, #card .sh-src td { padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.07); }
+  #card .sh-pub td.n { text-align: right; padding-left: 8px; color: #fff; }
+  #card .sh-pub td.e { color: #b0b0b0; }
+  #card .sh-pub td.u { color: var(--dim); padding-left: 8px; }
+  #card .sh-src td:first-child { color: #b0b0b0; padding-right: 12px; white-space: nowrap; }
+  #card .sh-links { display: flex; flex-direction: column; gap: 4px; margin: 16px 0 8px; }
+
+  /* the structure panel: name, kind, the facts in one column, how it is drawn, the source */
+  #sinfo { width: 300px; padding: 14px 16px; }
+  #sinfo .sh-head { display: flex; gap: 10px; align-items: flex-start; padding-right: 24px; }
+  #sinfo .sh-head .dot { margin-top: 3px; }
+  #sinfo h2 { margin: 0; font-size: 17px; font-weight: 600; color: #fff; line-height: 1.25; }
+  #sinfo .sh-sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  #sinfo h3 { margin: 16px 0 4px; font-size: 12px; font-weight: 600; color: #fff; }
+  #sinfo p { margin: 8px 0 0; }
+  #sinfo p.dim { color: var(--dim); margin: 0; }
+  #sinfo .sh-rows { margin-top: 10px; }
+  #sinfo .sh-v { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: baseline; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.07); }
+  #sinfo .sh-v span { color: #b0b0b0; }
+  #sinfo .sh-v b { font-weight: 500; color: #fff; text-align: right; font-variant-numeric: tabular-nums; }
+  #sinfo .btns { margin-top: 14px; }
+  #sinfo .fly { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; }
+
+  /* ---------- phones: search on top, a tab bar under it, the panels above both ---------- */
+  @media (max-width: 700px) {
+    #info, #sinfo, .panel, #card { background: #060606; }   /* they cover the place line on a phone */
+    /* #41: the tab bar sits on the bottom edge, above the home indicator (viewport-fit=cover) */
+    #dock { left: 0; right: 0; bottom: max(8px, env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
+    #dock .sep { display: none; }
+    #search { order: 1; width: 100%; margin-bottom: 4px; }
+    #search .list { width: 100%; box-sizing: border-box; }
+    #views { order: 2; flex: 1 1 0; min-width: 0; justify-content: space-around; }
+    #placesbtn { order: 3; } #menubtn { order: 4; }
+    #views button, #dock .dbtn { padding: 5px 4px 2px; font-size: 10.5px; }
+    #views .vlab { display: none; } #views .vtiny { display: inline; }
+    .panel, #controls { left: 8px !important; right: 8px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); transform: none !important;
+      width: auto; max-height: calc(100dvh - 170px); }
+    #info { left: 8px; right: 8px; top: 8px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); width: auto; }
+    /* a structure's panel and a star's sheet sit low and short on a phone, so what they describe stays in view
+       above them (owner, 2026-12-20: the panel covered its object). They scroll inside. */
+    #sinfo { left: 8px; right: 8px; top: auto; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); width: auto;
+      max-height: 38dvh; overflow-y: auto; box-sizing: border-box; }
+    #card.sheet { left: 0; width: auto; top: 42dvh; border-width: 1px 0 0; border-radius: 14px 14px 0 0;
+      padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+    #fade { height: 220px; }
+  }
+  /* #41: a phone on its side keeps the one-row dock, lower, and the panels fit the short screen */
+  @media (max-height: 500px) and (min-width: 701px) {
+    #dock { bottom: max(6px, env(safe-area-inset-bottom)); }
+    .panel { bottom: 70px; max-height: calc(100dvh - 84px); }
+    #fade { height: 120px; }
+    #card.sheet { padding-top: 10px; }
+  }
 </style>
 </head>
 <body>
 <canvas id="gpu"></canvas>
-<svg id="overlay"></svg>
+<canvas id="overlay"></canvas>
 <div id="loading"></div>
 <div id="landing">
   <img class="sky" src="./landing.webp" alt="The Milky Way toward the galactic centre, drawn from the atlas's own stars" fetchpriority="high">
@@ -209,25 +330,47 @@
   <a class="credits" href="/credits.html">Credits</a>
 </div>
 <div id="where" class="ui"></div>
-<div id="views" class="ui">
-  <button data-view="sun" title="Sky from the Sun (1)">1<span class="vname"> Sky from the Sun</span></button>
-  <button data-view="flight" title="In flight (2)">2<span class="vname"> In flight</span></button>
-  <button data-view="out" title="Pull out (3)">3<span class="vname"> Pull out</span></button>
-  <button data-view="top" title="Top down (4)">4<span class="vname"> Top down</span></button>
-  <button data-view="side" title="Side on (5)">5<span class="vname"> Side on</span></button>
-  <button id="infobtn" title="About this atlas (I)">i</button>
+<div id="fade"></div>
+<div id="dock" class="ui">
+  <div id="search"><span class="sico"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></span><input placeholder="Search /" spellcheck="false" autocomplete="off" aria-label="Search"><div class="list hidden"></div></div>
+  <span class="sep"></span>
+  <div id="views">
+    <button data-view="sun" title="Sky (1)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/></svg><span class="vlab">Sky</span><span class="vtiny">Sky</span></button>
+    <button data-view="near" title="Neighbourhood (2)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="12" cy="12" r="8" stroke-dasharray="2 2.4"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="7.5" cy="9" r=".8" fill="currentColor"/><circle cx="15.5" cy="15.5" r=".8" fill="currentColor"/></svg><span class="vlab">Neighbourhood</span><span class="vtiny">Nearby</span></button>
+    <button data-view="out" title="Galaxy (3)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-20 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg><span class="vlab">Galaxy</span><span class="vtiny">Galaxy</span></button>
+    <button data-view="top" title="Top (4)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5" stroke-dasharray="1.5 2"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg><span class="vlab">Top</span><span class="vtiny">Top</span></button>
+    <button data-view="side" title="Side (5)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><ellipse cx="12" cy="12" rx="10" ry="1.6"/><ellipse cx="12" cy="12" rx="3.2" ry="2.6" fill="currentColor" stroke="none"/></svg><span class="vlab">Side</span><span class="vtiny">Side</span></button>
+  </div>
+  <span class="sep"></span>
+  <button id="placesbtn" class="dbtn" title="Places to look at"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M12 21s-6.5-5.8-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.2 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.2"/></svg><span>Places</span></button>
+  <button id="menubtn" class="dbtn" title="Layers, stars, camera, about"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
 </div>
-<div id="certainty" class="ui"></div>
-<div id="markers" class="ui"></div>
-<div id="structures" class="ui"></div>
-<div id="exposure" class="ui hidden"></div>
-<div id="speed" class="ui"></div>
-<div id="legend" class="ui hidden"></div>
+<div id="menu" class="ui panel hidden">
+  <section>
+    <h4>Show</h4>
+    <div class="show" id="show"></div>
+    <details><summary>More</summary><div class="show" id="showmore"></div></details>
+  </section>
+  <section>
+    <h4>Stars</h4>
+    <div id="certainty"></div>
+    <button id="colourbtn" class="switch" title="Colour stars by distance error (C)"><span class="tg"></span>Colour stars by distance error</button>
+    <div id="legend" class="hidden"></div>
+  </section>
+  <section>
+    <details id="camera"><summary>Camera</summary><div id="speed"></div><div id="exposure"></div></details>
+  </section>
+  <section class="row">
+    <button id="infobtn" title="About this atlas (I)">About this atlas</button>
+    <a href="/credits.html">Credits</a>
+    <button id="ctlbtn" class="qbtn" title="Controls (?)" aria-label="Controls">?</button>
+  </section>
+</div>
+<div id="places" class="ui panel hidden"></div>
+<div id="controls" class="ui panel hidden"></div>
 <div id="dials" class="ui hidden"></div>
 <div id="perf" class="ui"></div>
-<div id="search" class="ui"><input placeholder="Search a star  /" spellcheck="false" autocomplete="off"><div class="list hidden"></div></div>
 <div id="toast" class="ui hidden"></div>
-<div id="widened" class="ui hidden"></div>
 <div id="tag" class="ui hidden"></div>
 <div id="card" class="ui hidden"></div>
 <div id="tip" class="hidden"></div>
@@ -236,78 +379,56 @@
 <div id="info" class="ui hidden">
   <button class="x" title="Close (Esc)">×</button>
   <h2>A map of real stars</h2>
-  <p>Every point is a star someone measured. Each one sits where its own parallax puts it, with nothing modelled,
-    filled in or painted behind it. The only exception is the Sun, drawn at the centre so you can find it and click it.</p>
 
-  <h3>The numbers</h3>
-  <p><span class="n">16,712,768</span> stars are loaded: every star brighter than Gaia magnitude 14 with a positive
-    parallax. Of those, <span class="n">15,716,933</span> have a measured placement, which is what “Measured only” shows.
-    Right now <span class="n" id="info-drawn">…</span> are drawn.</p>
-  <p>A slower computer draws fewer stars, the brightest first, so that moving stays smooth; every star it draws is real.
-    This one draws <span class="n" id="info-limit">…</span>.</p>
-  <p>Left out: <span class="n">43,353</span> stars whose parallax is zero or negative, so they have no distance at all,
-    and <span class="n">10,560</span> whose parallax would put them more than 25 kpc from the galactic centre, outside the galaxy.</p>
+  <section>
+    <h3>What you are looking at</h3>
+    <figure><canvas id="fig-map" width="384" height="384"></canvas>
+      <figcaption>Every loaded star seen from galactic north, <span id="fig-map-span">26,000</span> light-years across.
+        The Sun is at the centre; the galactic centre is off to the right.</figcaption></figure>
+    <p>Each point is a measured star, placed by its own parallax. Nothing is modelled or filled in.
+      The Sun is the one exception, drawn so you can find it.</p>
+    <p>The cloud is the part of the galaxy Gaia sees brighter than magnitude 14, cut short by dust.
+      It is not the shape of the Milky Way.</p>
+  </section>
 
-  <h3>Where the stars come from</h3>
-  <p>Almost all from ESA’s Gaia DR4. Gaia cannot measure the brightest stars well, so those come from Hipparcos.
-    Each star has one record, and for stars in both catalogues the one with the smaller error wins.
-    Click a star to see its catalogue, record id, the published values with their errors, and a link to the official record.</p>
+  <section>
+    <h3>Where the stars come from</h3>
+    <figure><svg id="fig-dist" viewBox="0 0 384 150"></svg>
+      <figcaption>Loaded stars by distance from the Sun.</figcaption></figure>
+    <p><span class="n">16,711,976</span> stars come from ESA’s Gaia DR4. The <span class="n">792</span> brightest come from
+      Hipparcos, because Gaia cannot measure them well.</p>
+    <p>Distance is one over the parallax, after Gaia’s correction for its zero-point bias. Distances are in light-years;
+      a parsec is 3.26 light-years. Nothing is corrected for dust.</p>
+  </section>
 
-  <h3>How sure each distance is</h3>
-  <p>Distance is one over the parallax, after Gaia’s own correction for its zero-point bias.
-    A placement counts as measured when the parallax is at least 13 times its error (26 times if the fit is poor),
-    and at least 10 times its error once the 7 microarcseconds the bias correction is itself unsure by are added in.</p>
-  <p>The certainty slider sets how large a distance error you accept. It starts at “Measured only”.
-    Moving it right adds stars with larger errors, up to every star with a positive parallax.
-    Those stars are still placed by their measurement alone, so far ones can be far off.
-    Bright stars such as Betelgeuse, Rigel and Orion’s belt only appear when you move it: their distances are 18 to 55 percent uncertain.</p>
-  <p><kbd>C</kbd> colours every star by certainty instead: blue-white is sure, amber is a 10 percent error, red is worse.</p>
+  <section>
+    <h3>How sure each distance is</h3>
+    <figure><svg id="fig-err" viewBox="0 0 384 150"></svg>
+      <figcaption>Loaded stars by distance error. White bars are drawn at the slider’s setting now.</figcaption></figure>
+    <p>The Stars slider in the menu starts at “Measured only”: <span class="n">15,716,933</span> stars whose distance error
+      is at most 10 percent. Moving it right adds stars with larger errors. Bright stars such as Betelgeuse and Rigel appear
+      only then, because their distances are 18 to 55 percent uncertain.</p>
+    <p>Right now <span class="n" id="info-drawn">…</span> stars are drawn. A slower computer draws fewer, the brightest first;
+      this one draws <span class="n" id="info-limit">…</span>.</p>
+  </section>
 
-  <h3>Colour and brightness</h3>
-  <p>A star’s colour comes from its Gaia colour index (BP−RP) through a temperature, shown as the colour of a hot body
-    under a daylight white. Brightness is in the band the eye sees, on a logarithmic curve so that faint far stars stay readable.
-    Very bright stars stop brightening and grow a small glow instead.</p>
-  <p>Exposure follows the camera: the farther you are from the Sun, the more it opens up. Drag the exposure slider to fix it yourself.</p>
+  <section>
+    <h3>Markers and structures</h3>
+    <figure><svg id="fig-layers" viewBox="0 0 384 150"></svg>
+      <figcaption>What the layers draw, in their own colours.</figcaption></figure>
+    <p>Everything that is not a star is schematic and can be switched off under Show in the menu.
+      The Radcliffe Wave and the Local Bubble are published curves and surfaces. The spiral arms and the bar are models:
+      solid where measured, dashed where carried on.</p>
+    <p>Close up, a star’s dot becomes a globe of its real size. The surface is an impression, not a measurement.</p>
+  </section>
 
-  <h3>Dust</h3>
-  <p>Nothing is corrected for interstellar dust. The sky from the Sun looks right without it, because that is how the sky looks.
-    Dust hides most of the galaxy behind the Milky Way’s dark lanes, which is one reason the cloud of stars ends a few
-    thousand light-years out in most directions.</p>
-  <p>Far stars look yellow mostly because they are giants: beyond 3 kpc, 89 percent of the stars drawn are giants,
-    with a median BP−RP of 1.75. Dust adds the rest: there, the median reddening is 0.38 in BP−RP and the median dimming 0.75 magnitudes.</p>
-
-  <h3>Why the cloud has this shape</h3>
-  <p>It is the part of the galaxy Gaia can see brighter than magnitude 14, around the Sun, cut by dust.
-    The farthest measured placement is 10.8 kpc away (35,000 light-years). It is not the shape of the Milky Way.</p>
-
-  <h3>Close up</h3>
-  <p>Near a star, its dot turns into a globe of its real size, worked out from its luminosity and temperature.
-    The globe’s surface is an impression in the star’s own colour, not a measurement.</p>
-
-  <h3>Markers and structures</h3>
-  <p>Everything that is not a star is schematic and can be switched off. Constellation figures are Stellarium’s,
-    attached to the atlas’s own stars. Globular clusters come from Baumgardt’s database, open clusters from Hunt and Reffert (2024),
-    young associations from BANYAN Σ. The Radcliffe Wave and the Local Bubble are published curves and surfaces.
-    The spiral arms (Reid et al. 2019) and the bar (Wegg et al. 2015) are models: solid where measured, dashed where carried on.</p>
-
-  <h3>Units</h3>
-  <p>Distances on screen are in light-years. The card also gives parsecs: one parsec is 3.26 light-years, and a kiloparsec (kpc) is 3,260.</p>
-
-  <h3>Moving around</h3>
-  <p><kbd>1</kbd> sky from the Sun, <kbd>2</kbd> free flight, <kbd>3</kbd> pull out,
-    <kbd>4</kbd> top down onto the disc from galactic north, <kbd>5</kbd> side on along the disc toward the galactic centre. Drag to look or orbit,
-    <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to fly, <kbd>Q</kbd> <kbd>E</kbd> down and up, the wheel to move toward the selected star.
-    Click a star to select it, double-click or <kbd>G</kbd> to fly to it, <kbd>/</kbd> to search, <kbd>Esc</kbd> to let go.
-    <kbd>M</kbd> markers, <kbd>K</kbd> structures, <kbd>C</kbd> certainty colours, <kbd>I</kbd> this panel.</p>
-
-  <h3>Credits</h3>
-  <p>The stars come from ESA's Gaia and Hipparcos missions, and every name, figure and structure from published work.
-    <a href="/credits.html">Credits</a> lists each catalogue with its authors and licence.</p>
-</div>
-<div id="switcher" class="ui">
-  <button id="prev" title="Previous zone variant (←)">‹</button>
-  <span id="vlabel"></span>
-  <button id="next" title="Next zone variant (→)">›</button>
+  <section>
+    <h3>Credits</h3>
+    <figure><svg id="fig-time" viewBox="0 0 384 110"></svg>
+      <figcaption>The two missions behind the stars.</figcaption></figure>
+    <p>Every name, figure and structure comes from published work. <a href="/credits.html">Credits</a> lists each
+      catalogue with its authors and licence.</p>
+  </section>
 </div>
 <script type="module" src="./main.ts"></script>
 </body>
