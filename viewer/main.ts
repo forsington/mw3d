@@ -1994,8 +1994,9 @@ async function main() {
     const r = btn.getBoundingClientRect(), w = panel.offsetWidth;
     panel.style.left = `${Math.max(12, Math.min(innerWidth - 12 - w, r.left + r.width / 2 - w / 2))}px`;
   }
+  // the controls card is not one of these: it stays until its X (owner, 2026-12-20)
   function closePanels() {
-    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn], [ctlEl, null]] as const) { p.classList.add("hidden"); b?.classList.remove("on"); }
+    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
   }
   function togglePanel(panel: HTMLElement, btn: HTMLElement) {
     const open = panel.classList.contains("hidden");
@@ -2023,12 +2024,15 @@ async function main() {
       : [["Drag", "Look around, or circle the picked star"], ["Wheel", "Move toward the picked star"], [k("W", "A", "S", "D"), "Fly, with Shift for faster"],
         [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("5"), "The five views"],
         [k("/"), "Search"], [k("Esc"), "Let go"]];
-    ctlEl.innerHTML = `<button class="x" title="Close (Esc)">×</button><h4>Controls</h4>` +
+    ctlEl.innerHTML = `<button class="x" title="Close">×</button><h4>Controls</h4>` +
       `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>` +
       `<p class="again">Open this again with <b>?</b> in the menu.</p>`;
     closePanels(); ctlEl.classList.remove("hidden");
-    ctlEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => ctlEl.classList.add("hidden");
-    try { localStorage.setItem(CTL_SEEN, "1"); } catch { /* private mode: shown again next time */ }
+    // only the X closes it, and only the X counts it as seen: a first visit that never closes it sees it again
+    ctlEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => {
+      ctlEl.classList.add("hidden");
+      try { localStorage.setItem(CTL_SEEN, "1"); } catch { /* private mode: shown again next time */ }
+    };
   }
   document.getElementById("ctlbtn")!.onclick = () => openControls();
   addEventListener("keydown", (e) => {
