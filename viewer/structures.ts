@@ -397,7 +397,7 @@ export function createStructures(ctx: Ctx) {
     } else if (it.kind === "pn") {
       const n = it.extra!.pn;
       facts.push(["Distance", ly(n.d)], ["How sure", `within ${pct(n.rel)}`]);
-      if (n.r) facts.push(["Radius", ly(n.r)], ["Seen from here", `${n.rang} arcseconds across its radius`]);
+      if (n.r) facts.push(["Radius", ly(n.r)], ["Radius on the sky", n.rang >= 60 ? `${(n.rang / 60).toFixed(1)} arcminutes` : `${Math.round(n.rang)} arcseconds`]);
       how = "Placed by its central star's Gaia parallax. The sphere is the nebula's mean radius at that distance.";
       source = "González-Santamaría et al. 2021 (A&A 656, A51), from Gaia EDR3";
     } else if (it.extra?.centre) {

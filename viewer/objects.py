@@ -8,12 +8,13 @@ Every position is measured, never modelled:
   - White dwarfs: Gentile Fusillo et al. 2021 (2021MNRAS.508.3877G, VizieR J/MNRAS/508/3877), probability of being a white
     dwarf above 0.75. Marked only where it is a star of the atlas, by its Gaia EDR3 id.
   - Black holes: Gaia DR4's dormant black holes in binaries (gaiadr4.bh_two_body_orbit, Gaia Collaboration 2026,
-    arXiv:2612.04279), confidence level 1 (confirmed), placed by the visible star's bias-corrected parallax where that
-    is at least 10 times its error. Plus viewer/black_holes.csv by hand: X-ray binaries with a radio parallax.
+    arXiv:2612.04279), confidence level 1 (confirmed), where the orbit's bias-corrected parallax is at least 10 times its
+    error; placed on the companion star where it is a star of the atlas, else at 1 / that parallax. Plus viewer/black_holes.csv by hand: X-ray binaries with a radio parallax.
     Sagittarius A* is the atlas's galactic centre, drawn by structures.ts.
   - Planetary nebulae: Gonzalez-Santamaria et al. 2021 (2021A&A...656A..51G, VizieR J/A+A/656/A51), their table A.2:
     the 405 whose central star's Gaia EDR3 parallax is known to better than 30%, placed at 1 / parallax (not the
-    paper's prior-weighted distance). Radius = the nebula's mean angular radius times that distance.
+    paper's prior-weighted distance), or on the central star where it is a star of the atlas. Radius = the nebula's
+    mean angular radius times the distance.
 
 Run from pipeline/:  uv run ../viewer/objects.py    (writes viewer/objects.json, bundled by Vite)
 Rerun after export.py: stars are referred to by row of stars.bin.
@@ -191,7 +192,11 @@ def main():
         d = 1000 / plx
         name = b["gaia_black_hole_name"].replace("Gaia-BH", "Gaia BH")
         r = brows.get(int(b["source_id"]))
-        black_holes.append({"name": name, "c": xyz(float(b["ra"]), float(b["dec"]), d), "d": round(d, 1), "rel": round(e / plx, 4),
+        # the companion is a star of the atlas: the black hole sits on it, where the atlas draws it (its distance there
+        # is from the star's own Gaia parallax; the orbit's parallax differs by a few percent at most)
+        c = [round(v, 4) for v in r[1:]] if r else xyz(float(b["ra"]), float(b["dec"]), d)
+        d = (c[0] ** 2 + c[1] ** 2 + c[2] ** 2) ** 0.5
+        black_holes.append({"name": name, "c": c, "d": round(d, 1), "rel": round(e / plx, 4),
                             "mass": num(b["m2"]), "mass_lo": num(b["m2_lower"]), "mass_hi": num(b["m2_upper"]),
                             "period": num(b["period"]), "how": "the companion star's Gaia parallax",
                             "ref": "Gaia Collaboration 2026, arXiv:2612.04279", "row": r[0] if r else None})
@@ -207,6 +212,8 @@ def main():
     # ---------- planetary nebulae ----------
     a1 = {r["PNG"]: r for r in tsv(source("pn_a1.tsv"))}
     a2 = tsv(source("pn_a2.tsv"))
+    # a central star that is a star of the atlas: the nebula is centred on it, at the atlas's distance for it
+    prows = rows_by("source_id", [int(b["GaiaEDR3"]) for b in a1.values() if b["GaiaEDR3"]])
     nebulae, weak = [], 0
     for r in a2:
         plx, e = num(r["Plx"]), num(r["e_Plx"])
@@ -215,13 +222,17 @@ def main():
             continue
         b = a1[r["PNG"]]
         d = 1000 / plx
+        star = prows.get(int(b["GaiaEDR3"])) if b["GaiaEDR3"] else None
+        c = [round(v, 4) for v in star[1:]] if star else xyz(float(b["RA_ICRS"]), float(b["DE_ICRS"]), d)
+        d = (c[0] ** 2 + c[1] ** 2 + c[2] ** 2) ** 0.5
         ra_ = num(r["Radang"])
         key = b["OName"].replace(" ", "")
         name = PN_NAMES.get(key) or pretty(b["OName"])
         also = ", ".join(x for x in [pretty(b["OName"]) if key in PN_NAMES else "", MESSIER.get(key, ""), r["PNG"]] if x)
-        nebulae.append({"name": name, "also": also, "c": xyz(float(b["RA_ICRS"]), float(b["DE_ICRS"]), d), "d": round(d, 1),
+        nebulae.append({"name": name, "also": also, "c": c, "d": round(d, 1),
                         "rel": round(e / plx, 4), "r": round(ra_ / 206264.806 * d, 4) if ra_ else None, "rang": ra_})
-    print(f"planetary nebulae: {len(a2)} in table A.2; placed {len(nebulae)} (parallax error under 30%); left out {weak}")
+    print(f"planetary nebulae: {len(a2)} in table A.2; placed {len(nebulae)} (parallax error under 30%; "
+          f"{sum(1 for b in a1.values() if b['GaiaEDR3'] and int(b['GaiaEDR3']) in prows and b['PNG'] in {r['PNG'] for r in a2})} on an atlas star); left out {weak}")
 
     out = {"star_count": star_count, "hosts": hosts, "planets": planets, "white_dwarfs": white_dwarfs,
            "black_holes": black_holes, "nebulae": nebulae}
