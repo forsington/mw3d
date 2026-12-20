@@ -8,13 +8,22 @@ Sources: the owner's notes (2026-12-19) and the [prototype map](https://github.c
 
 Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and tablets, the overlay on a canvas, the expanded info panel, places to look at, the controls card, the README with a GIF.
 
+## 1.2
+
+Planned in [1.2](1.2.md) (grilled 2026-12-20): the solar system, the speedometer, new objects, maps, a star up close, CI, a video for browsers without WebGPU, a faster first load, and the public post.
+
+## 1.3
+
+More stars (the about 115 million measured), the shader and memory work, metallicity and age, and the decision on estimated distances and theory. See [1.2](1.2.md#13).
+
 ## Later
 
 - **Sponsors.** Dropped from 1.1 (2026-12-20). The Gaia and Hipparcos data are CC BY-NC 3.0 IGO, and ESA's archive terms ask for authorisation before any use that "directly or indirectly generates a financial gain". Only with ESA's written OK.
-- **A louder launch.** A public post. Before it: check the server's bandwidth, and consider a smaller download or a CDN.
-- **A fallback for browsers without WebGPU.**
+- **A fallback renderer for browsers without WebGPU.** 1.2 shows a video instead. A WebGL2 renderer is about four to six sessions, and keeps both in step after.
 - **Visit counts in the owner's weekly review.**
 - **Real extents for star-forming clouds.** Filed 2026-12-20. Today each cloud is a + and a name, because the catalogue (Zucker et al. 2020) gives a distance and a position but no size. Find a catalogue with sizes or shapes, and draw the clouds from it. Never a made-up size.
+- **Pulsars with a measured parallax** (418 in the ATNF catalogue) and **star-forming regions with radio parallaxes** (about 200, Reid et al. 2019).
+- **The 3D dust map** (Edenhofer et al. 2024), volume-rendered.
 - **Show how different stars are in size.** Filed 2026-12-20. Stars range from red dwarfs a tenth of the Sun's size to supergiants like Betelgeuse, hundreds of times bigger. Find a way to see and compare that, for example the picked star beside the Sun at true scale, or a size scale in the star sheet. The radius each star is drawn at, from its brightness and colour, already exists in the viewer.
 
 ## New
@@ -24,9 +33,8 @@ Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and table
 
 ## More stars
 
-- **More stars than a browser draws at once.** The full catalogue, streaming, levels of detail. `stars.bin` is already at the 256 MiB default size of one WebGPU buffer, so more stars means splitting it.
+- **More stars than a browser draws at once.** The about 115 million measured stars are [1.3](1.2.md#13). Beyond them, the full catalogue waits on the modelling decision.
 - **Stars fainter than G 14** under the certainty slider.
-- **Search that also finds stars that cannot be placed.**
 
 ## More than measured placements
 
@@ -36,11 +44,10 @@ Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and table
 
 ## More than stars
 
-- **Planets, moons, nebulae, gas clouds, black holes, supernovae, stellar winds.**
-- **High-definition effects** beyond a glow.
+- **Planets, moons, nebulae, gas clouds, black holes, supernovae, stellar winds.** 1.2 adds the solar system's planets, black holes and planetary nebulae. The rest wait for measured distances or the modelling decision.
+- **High-definition effects** beyond a glow. 1.2 adds a star up close and bloom.
 - **Stars moving over time.**
 
 ## Engineering
 
 - **Draw the overlay in WebGPU.** Only if the canvas overlay in [1.1](1.1.md) is not enough. Lines, rings and glows as shaders; text needs a glyph atlas, the hard part. About three to five sessions. At launch, sky from the Sun with all layers on or off: Zen 80 or 120 fps, Safari 40 or 60.
-- **CI for the pipeline and the viewer.** Tests and checks on every pull request. Today pull requests merge without it.
