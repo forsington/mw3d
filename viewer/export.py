@@ -13,7 +13,7 @@
 
 Run from pipeline/:  uv run ../viewer/export.py
 Writes stars.bin and meta.json (colour table, named stars for markers) to data/look, or to the
-folder in MW3D_LOOK (e.g. MW3D_LOOK=../data/look-next). One row per row of data/stars/stars.parquet,
+folder in ATLAS_LOOK (e.g. ATLAS_LOOK=../data/look-next). One row per row of data/stars/stars.parquet,
 in file order; the naked-eye stars are in that file since ticket #15. The Sun is not in the file:
 the viewer appends it at row N.
 """
@@ -29,7 +29,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 import recipe  # noqa: E402
 
-OUT = pathlib.Path(os.environ.get("MW3D_LOOK") or ROOT / "data" / "look").resolve()
+OUT = pathlib.Path(os.environ.get("ATLAS_LOOK") or ROOT / "data" / "look").resolve()
 OUT.mkdir(parents=True, exist_ok=True)
 
 NAMED_HIP = {

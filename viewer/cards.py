@@ -2,7 +2,8 @@
 
 Run from pipeline/:  uv run ../viewer/cards.py      (port 5178; Vite proxies /api to it)
                      uv run ../viewer/cards.py --build   (build the files, then exit)
-MW3D_LOOK sets the folder (default data/look), MW3D_CARDS_PORT the port.
+ATLAS_DATA sets the data folder (default data/), ATLAS_LOOK the look folder (default <data>/look),
+ATLAS_CARDS_PORT the port. server/serve.py, the production server, imports open_atlas() from here.
 
   /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
   /api/search?q=...   up to 10 suggestions: names, Bayer and Flamsteed, HIP, HD, Gaia DR4 ids
@@ -22,6 +23,7 @@ import pathlib
 import re
 import sys
 import threading
+import types
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -30,13 +32,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import duckdb
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-LOOK = pathlib.Path(os.environ.get("MW3D_LOOK") or ROOT / "data" / "look").resolve()
+DATA = pathlib.Path(os.environ.get("ATLAS_DATA") or ROOT / "data").resolve()
+LOOK = pathlib.Path(os.environ.get("ATLAS_LOOK") or DATA / "look").resolve()
 SRC = LOOK / "sources"
-STARS = ROOT / "data" / "stars" / "stars.parquet"
-EXTRA = ROOT / "data" / "stars" / "naked_eye_unmeasured.parquet"  # only for why a naked-eye star is not drawn
+STARS = DATA / "stars" / "stars.parquet"
+EXTRA = DATA / "stars" / "naked_eye_unmeasured.parquet"  # only for why a naked-eye star is not drawn
+SUMMARY = DATA / "stars" / "summary.json"
+QUERY_MAX = 100  # characters of a search; longer is refused
 CARDS = LOOK / "cards"  # a folder of parquet files
 NAMES = LOOK / "names.json"
-PORT = int(os.environ.get("MW3D_CARDS_PORT") or 5178)
+PORT = int(os.environ.get("ATLAS_CARDS_PORT") or 5178)
 
 URLS = {
     "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
@@ -107,7 +112,7 @@ def fetch_sources():
     for f, url in URLS.items():
         if not (SRC / f).exists():
             print("fetching", url)
-            req = urllib.request.Request(url, headers={"User-Agent": "mw3d-prototype"})
+            req = urllib.request.Request(url, headers={"User-Agent": "milkywayatlas"})
             (SRC / f).write_bytes(urllib.request.urlopen(req, timeout=60).read())
 
 
@@ -219,11 +224,17 @@ def build_cards(con):
     tmp.rename(CARDS)
 
 
-def main():
+def open_atlas(memory_limit="6GB", threads=None):
+    """Load the names and indexes once; returns card(row), search(text), summary() and count.
+
+    Every query that takes a visitor's value is parameterised. A row outside the atlas or a search
+    longer than QUERY_MAX raises ValueError, which a server answers with 400."""
     if not NAMES.exists():
         build_names()
     con = duckdb.connect()
-    con.execute("SET memory_limit='6GB'")
+    con.execute(f"SET memory_limit='{memory_limit}'")
+    if threads:
+        con.execute(f"SET threads={int(threads)}")
     con.execute("SET parquet_metadata_cache = true")  # the footer of 1,900 row groups is the slow part of one card
     if not CARDS.exists():
         build_cards(con)
@@ -249,7 +260,8 @@ def main():
             if k:
                 key_index.append((k, e))
     key_index.sort(key=lambda t: t[0])
-    summary = json.loads((ROOT / "data" / "stars" / "summary.json").read_text())
+    summary = json.loads(SUMMARY.read_text())
+    count = json.loads((LOOK / "meta.json").read_text())["count"]
     lock = threading.Lock()
 
     def q(sql, *args):
@@ -258,6 +270,9 @@ def main():
         return cur.execute(sql, list(args)).fetchall(), [d[0] for d in cur.description]
 
     def card(row):
+        row = int(row)
+        if not 0 <= row < count:
+            raise ValueError("row outside the atlas")
         rows, cols = q("select * from cards where row = ?", row)
         if not rows:
             return None
@@ -285,6 +300,8 @@ def main():
         return out
 
     def search(text):
+        if len(text) > QUERY_MAX:
+            raise ValueError("search too long")
         t = text.strip()
         if not t:
             return []
@@ -308,6 +325,8 @@ def main():
         m = re.fullmatch(r"(?i)\s*(gaia\s*(dr\d)\s*)?(\d{6,})\s*", t)
         if m:
             rel, sid = (m.group(2) or "dr4").lower(), int(m.group(3))
+            if sid >= 2**63:  # no Gaia id is this long, and DuckDB's BIGINT would refuse it
+                return [{"label": t, "why": "no star in the atlas has this Gaia DR4 id"}]
             if rel != "dr4":
                 return [{"label": t, "why": f"a Gaia {rel.upper()} id: ids change between releases, and this prototype keeps only DR4 ids"}]
             rows, _ = q("select row, v_mag from cards where source_id = ?", sid)
@@ -361,15 +380,24 @@ def main():
         "naked_eye_neither": summary.get("naked_eye_neither"),
     }
 
-    def finite(v):
-        # JSON has no Infinity or NaN: an open far end (distance_far_pc) goes out as null
-        if isinstance(v, float) and not math.isfinite(v):
-            return None
-        if isinstance(v, dict):
-            return {k: finite(x) for k, x in v.items()}
-        if isinstance(v, (list, tuple)):
-            return [finite(x) for x in v]
-        return v
+    return types.SimpleNamespace(card=card, search=search, count=count, names=len(names), hips=len(hip_row),
+                                 summary=lambda: {"left_out": left_out, "stars": summary.get("stars")})
+
+
+def finite(v):
+    # JSON has no Infinity or NaN: an open far end (distance_far_pc) goes out as null
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
+    if isinstance(v, dict):
+        return {k: finite(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [finite(x) for x in v]
+    return v
+
+
+def main():
+    """The dev card server: make atlas runs it behind Vite."""
+    atlas = open_atlas()
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -388,17 +416,19 @@ def main():
             p = urllib.parse.parse_qs(u.query)
             try:
                 if u.path == "/api/card":
-                    c = card(int(p["row"][0]))
+                    c = atlas.card(int(p["row"][0]))
                     return self.send(c if c else {"error": "no such row"}, 200 if c else 404)
                 if u.path == "/api/search":
-                    return self.send(search(p.get("q", [""])[0]))
+                    return self.send(atlas.search(p.get("q", [""])[0]))
                 if u.path == "/api/summary":
-                    return self.send({"left_out": left_out, "stars": summary.get("stars")})
+                    return self.send(atlas.summary())
                 self.send({"error": "not found"}, 404)
-            except Exception as ex:  # prototype: show the error
+            except (KeyError, ValueError) as ex:
+                self.send({"error": str(ex)}, 400)
+            except Exception as ex:  # dev server: show the error
                 self.send({"error": repr(ex)}, 500)
 
-    print(f"cards on http://127.0.0.1:{PORT}  ({len(names):,} names, {len(hip_row):,} Hipparcos stars placed)")
+    print(f"cards on http://127.0.0.1:{PORT}  ({atlas.names:,} names, {atlas.hips:,} Hipparcos stars placed)")
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
 
 

@@ -4,7 +4,11 @@
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
-import { createStructures } from "./structures";
+import { createStructures, type MarkerLabel } from "./structures";
+import { enter } from "./landing";
+import { loadStars } from "./loading";
+import { createDrawBudget } from "./budget";
+import { clippedPath } from "./clip";
 
 type Meta = {
   count: number;
@@ -60,7 +64,8 @@ const LOOKS: Look[] = [
     // slider to override it, a toggle between true colour and certainty colour, every marker off at the start
     key: "D", name: "Chosen", tone: 2, certainty: 3, colourStrength: 1.0, sunWhite: false,
     glowStart: 2.0, glowSize: 1.2, exposureMode: "camera+slider", ev: 0, background: [0, 0, 0],
-    markers: { sun: false, centre: false, rings: false, constellations: false, labels: false, grid: false },
+    // markers on at the start (owner, 2026-12-20): the Sun, the galactic centre, distance rings and star names
+    markers: { sun: true, centre: true, rings: true, constellations: false, labels: true, grid: false },
     slider: "line",
   },
 ];
@@ -129,6 +134,7 @@ struct Frame {
   time: f32, tone: u32, seed: u32, pad0: u32,
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
+  drawn: u32, extra: u32, sun: u32, pad1: u32,     // issue #28: count = drawn + 2, see starRow
 };
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
 // (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
@@ -138,6 +144,14 @@ struct Frame {
 fn exact(v: vec3f) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(v) | vec3u(frame.tone >> 31u)); }
 fn fromCam(p: vec3f) -> vec3f { return exact(p - frame.camHigh) - vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w); }
 @group(0) @binding(0) var<uniform> frame: Frame;
+// issue #28: a thread's star row. The first frame.drawn rows of the file (brightest first; fewer on a slow computer),
+// then one extra star (a selected star past the drawn rows, or none), then the Sun
+const NO_ROW = 0xffffffffu;
+fn starRow(t: u32) -> u32 {
+  if (t < frame.drawn) { return t; }
+  if (t == frame.drawn) { return frame.extra; }
+  return frame.sun;
+}
 `;
 
 const SPLAT = COMMON + /* wgsl */`
@@ -216,8 +230,10 @@ fn splat(p: vec3f, b: f32, rgb: vec3f, glow: bool, salt: u32) {
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x + id.y * frame.row;
-  if (i >= frame.count) { return; }
+  let t = id.x + id.y * frame.row;
+  if (t >= frame.count) { return; }
+  let i = starRow(t);
+  if (i == NO_ROW) { return; }
   let st = stars[i];
   let q = st.packed >> 24u;
   if (q > frame.maxQ) { return; }
@@ -323,16 +339,20 @@ fn score(i: u32) -> f32 {
 
 @compute @workgroup_size(256)
 fn best(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x + id.y * frame.row;
-  if (i >= frame.count) { return; }
+  let t = id.x + id.y * frame.row;
+  if (t >= frame.count) { return; }
+  let i = starRow(t);
+  if (i == NO_ROW) { return; }
   let s = score(i);
   if (s > 0.0) { atomicMax(&result[0], bitcast<u32>(s)); }   // positive floats order like their bits
 }
 
 @compute @workgroup_size(256)
 fn which(@builtin(global_invocation_id) id: vec3u) {
-  let i = id.x + id.y * frame.row;
-  if (i >= frame.count) { return; }
+  let t = id.x + id.y * frame.row;
+  if (t >= frame.count) { return; }
+  let i = starRow(t);
+  if (i == NO_ROW) { return; }
   let s = score(i);
   if (s > 0.0 && bitcast<u32>(s) == atomicLoad(&result[0])) { atomicMin(&result[1], i); }
 }
@@ -591,12 +611,16 @@ async function main() {
     },
     requiredFeatures: hasTs ? ["timestamp-query"] : [],
   });
+  // issue #28: a slow computer draws a shorter brightest-first run of the file. ?budget=<ms> forces a lower budget
+  // to check it on a fast one; ?timing=frames measures frame intervals even where GPU timestamps exist
+  const budgetParam = Number(params.get("budget"));
   const ctx = canvas.getContext("webgpu")!;
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   meta = await (await fetch("/meta.json")).json();
   const N = meta.count;
+  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
   const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
@@ -604,7 +628,7 @@ async function main() {
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const frameBuf = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
@@ -685,31 +709,14 @@ async function main() {
 
   // ---------- load the stars, brightest first, drawn as they arrive ----------
   const qArr = new Uint8Array(N);
-  (async () => {
-    const res = await fetch("/stars.bin");
-    const reader = res.body!.getReader();
-    let off = 0;
-    let carry = new Uint8Array(0);
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      let chunk = value;
-      if (carry.length) { const c = new Uint8Array(carry.length + chunk.length); c.set(carry); c.set(chunk, carry.length); chunk = c; }
-      const usable = chunk.length - (chunk.length % 16);
-      if (usable) {
-        device.queue.writeBuffer(starBuf, off, chunk, 0, usable);
-        const dv = new DataView(chunk.buffer, chunk.byteOffset, usable);
-        const base = off / 16;
-        for (let i = 0; i < usable / 16; i++) { const q = dv.getUint8(i * 16 + 15); qArr[base + i] = q; qHist[q]++; }
-        off += usable;
-        loaded = off / 16;
-      }
-      carry = chunk.slice(usable);
-      loading.textContent = `Loading stars… ${(loaded / 1e6).toFixed(1)} of ${(N / 1e6).toFixed(1)} million`;
-      updateCertaintyCount();
-    }
-    loading.classList.add("hidden");
-  })();
+  // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
+  loadStars("/stars.bin", N * 16, (rec, off) => {
+    device.queue.writeBuffer(starBuf, off, rec);
+    const base = off / 16;
+    for (let i = 0; i < rec.length / 16; i++) { const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++; }
+    loaded = (off + rec.length) / 16;
+    updateCertaintyCount();
+  });
 
   // ---------- views ----------
   let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3 } = null;
@@ -724,12 +731,20 @@ async function main() {
       to = mul3(ahead, -0.01);   // the Sun dead centre
     } else if (view === "flight") {
       to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
+    } else if (view === "top") {
+      // issue #27: 50,000 ly above the Sun toward galactic north (+z), looking down at it, the galactic centre (+x)
+      // up on screen. A hair toward the anticentre: straight down has no heading, and the camera needs one
+      to = [-150, 0, 15330]; lookTo = [0, 0, 0];
+    } else if (view === "side") {
+      // issue #27: 50,000 ly from the Sun on the anticentre side, in the plane, looking past the Sun at the galactic
+      // centre, north up: the disc reads as a thin band
+      to = [-15330, 0, 0]; lookTo = [0, 0, 0];
     } else {
       // owner 2026-12-19: about 50,000 ly from the Sun (was 98,000), same viewing angle
       to = [1500, -13215, 7624]; lookTo = [1500, 0, 0];
     }
     flight = null; cam.fov = 60 * Math.PI / 180; // ticket #10: a view resets the telescope zoom of "turn to it"
-    anim = { t0: performance.now(), dur: view === "out" || cam.pos[1] < -10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
+    anim = { t0: performance.now(), dur: view === "out" || view === "top" || view === "side" || len3(cam.pos) > 10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
   }
   function stepAnim(now: number) {
     if (!anim) return;
@@ -759,6 +774,8 @@ async function main() {
     if (e.key === "1") go("sun");
     if (e.key === "2") go("flight");
     if (e.key === "3") go("out");
+    if (e.key === "4") go("top");
+    if (e.key === "5") go("side");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
     if (e.key === "c" && look.key === "D") { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); }
@@ -815,7 +832,7 @@ async function main() {
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
   }, { passive: false });
-  document.querySelectorAll<HTMLButtonElement>("#views button").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
+  document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
   // ---------- chrome ----------
   function switchLook(dir: number) {
@@ -857,9 +874,17 @@ async function main() {
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }
+  // issue #28: certainty counts over the drawn run of the file only, when a slow computer draws fewer
+  let prefixHist: { n: number; h: Uint32Array } | null = null;
+  function drawnHist() {
+    const n = budget.limit;
+    if (n >= loaded) return qHist;
+    if (prefixHist?.n !== n) { const h = new Uint32Array(256); for (let i = 0; i < n; i++) h[qArr[i]]++; prefixHist = { n, h }; }
+    return prefixHist.h;
+  }
   function drawnCount() {
-    const mq = qFromRel(relFromSlider(sliderPos));
-    let n = 0; for (let q = 0; q <= mq; q++) n += qHist[q];
+    const mq = qFromRel(relFromSlider(sliderPos)), h = drawnHist();
+    let n = 0; for (let q = 0; q <= mq; q++) n += h[q];
     return n;
   }
   function updateCertaintyCount() {
@@ -869,6 +894,8 @@ async function main() {
     if (el) el.textContent = `${(drawnCount() / 1e6).toFixed(2)} million stars`;
     const infoDrawn = document.getElementById("info-drawn");
     if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
+    const infoLimit = document.getElementById("info-limit");
+    if (infoLimit) infoLimit.textContent = budget.limit >= N ? `all ${N.toLocaleString("en-US")}` : `the brightest ${budget.limit.toLocaleString("en-US")}`;
     structs?.refreshInfo();
   }
   function buildCertainty() {
@@ -904,7 +931,7 @@ async function main() {
   }
   function toggleAllMarkers() {
     const anyOn = Object.values(markersOn).some((v) => v);
-    for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn;
+    for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn && k !== "constellations"; // retired: Orion and Big Dipper
     buildMarkers();
   }
   function buildMarkers() {
@@ -920,7 +947,8 @@ async function main() {
       more.onclick = () => { markersOpen = !markersOpen; buildMarkers(); };
       row.append(all, more); box.append(row);
       if (!markersOpen) return;
-      for (const k of ["sun", "centre", "rings", "grid", "constellations", "labels"] as MarkerKey[]) {
+      // the old Orion and Big Dipper figures are gone from the list: the constellations are a structure kind now
+      for (const k of ["sun", "centre", "rings", "grid", "labels"] as MarkerKey[]) {
         const l = document.createElement("label");
         const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
         cb.onchange = () => { markersOn[k] = cb.checked; buildMarkers(); };
@@ -929,7 +957,7 @@ async function main() {
       }
       return;
     }
-    const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "constellations", "labels"] : ["sun", "centre", "rings", "constellations", "labels"];
+    const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "labels"] : ["sun", "centre", "rings", "labels"];
     for (const k of keysShown) {
       const l = document.createElement("label");
       const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
@@ -1060,8 +1088,8 @@ async function main() {
   const svg = document.getElementById("overlay") as unknown as SVGSVGElement;
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
-    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => loaded, starCount: () => N, forward,
-    jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, canvas,
+    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => N, forward,
+    jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
@@ -1072,14 +1100,7 @@ async function main() {
     return [(cx / cw * 0.5 + 0.5) * canvas.clientWidth, (0.5 - cy / cw * 0.5) * canvas.clientHeight];
   }
   function polyline(pts: V3[], m: Float64Array) {
-    let d = "", pen = false;
-    for (const p of pts) {
-      const s = project(p, m);
-      if (!s || Math.abs(s[0]) > 1e5 || Math.abs(s[1]) > 1e5) { pen = false; continue; }
-      d += (pen ? "L" : "M") + s[0].toFixed(1) + " " + s[1].toFixed(1);
-      pen = true;
-    }
-    return d;
+    return clippedPath(pts.map((p) => project(p, m)), canvas.clientWidth, canvas.clientHeight);
   }
   const circle = (c: V3, r: number, n = 128): V3[] => Array.from({ length: n + 1 }, (_, i) => {
     const a = i / n * 2 * Math.PI; return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a), c[2]] as V3;
@@ -1090,9 +1111,11 @@ async function main() {
     const stroke = C ? "rgba(150,180,255,0.35)" : "rgba(200,210,230,0.22)";
     const text = C ? "rgba(190,205,240,0.85)" : "rgba(210,215,225,0.6)";
     let out = "";
-    const label = (p: V3, s: string, dx = 8, dy = -6) => {
+    // ticket #30: marker labels are placed with the structures' labels, so no two overlap; prio ranks them
+    const mlabels: MarkerLabel[] = [];
+    const label = (p: V3, s: string, dx = 8, dy = -6, prio = 150) => {
       const q = project(p, m); if (!q) return;
-      out += `<text x="${q[0] + dx}" y="${q[1] + dy}" fill="${text}" font-size="12">${s}</text>`;
+      mlabels.push({ text: s, x: q[0] + dx, y: q[1] + dy, prio, fill: text, size: 12 });
     };
     const centre: V3 = [R0, 0, -ZSUN];
     if (markersOn.rings) {
@@ -1100,27 +1123,27 @@ async function main() {
       for (const r of radii) {
         out += `<path d="${polyline(circle([0, 0, 0], r), m)}" stroke="${stroke}" fill="none" stroke-dasharray="${C ? "" : "3 5"}"/>`;
         const ly = Math.round(r * PC_IN_LY / 1000) * 1000;
-        label([0, -r, 0], `${ly.toLocaleString("en")} ly`, 4, 14);
+        label([0, -r, 0], `${ly.toLocaleString("en")} ly`, 4, 14, 140);
       }
     }
     if (markersOn.grid) {
       for (let l = 0; l < 360; l += 30) {
         const a = l * Math.PI / 180;
         out += `<path d="${polyline(Array.from({ length: 41 }, (_, i) => [Math.cos(a) * i * 250, Math.sin(a) * i * 250, 0] as V3), m)}" stroke="${stroke}" stroke-width="0.7" fill="none"/>`;
-        label([Math.cos(a) * 10300, Math.sin(a) * 10300, 0], `l ${l}°`, 0, 0);
+        label([Math.cos(a) * 10300, Math.sin(a) * 10300, 0], `l ${l}°`, 0, 0, 130);
       }
     }
     if (markersOn.centre) {
       const q = project(centre, m);
       if (q) out += `<path d="M${q[0] - 9} ${q[1]}h18M${q[0]} ${q[1] - 9}v18" stroke="${C ? "rgba(255,190,120,0.8)" : "rgba(255,200,150,0.55)"}"/>`;
-      label(centre, "Galactic centre", 10, -8);
+      label(centre, "Galactic centre", 10, -8, 390);
     }
     if (markersOn.sun) {
       const q = project([0, 0, 0], m);
       if (q && len3(cam.pos) > 0.05) {
         out += `<circle cx="${q[0]}" cy="${q[1]}" r="6" stroke="rgba(255,220,140,0.8)" fill="none"/>`;
         if (C) out += `<circle cx="${q[0]}" cy="${q[1]}" r="1.5" fill="rgba(255,220,140,0.9)"/>`;
-        label([0, 0, 0], "Sun", 9, -8);
+        label([0, 0, 0], "Sun", 9, -8, 395);
       }
     }
     if (markersOn.constellations) {
@@ -1136,8 +1159,8 @@ async function main() {
         out += `<line x1="${A[0] + dx * g}" y1="${A[1] + dy * g}" x2="${B[0] - dx * g}" y2="${B[1] - dy * g}" stroke="${C ? "rgba(150,180,255,0.45)" : "rgba(160,180,220,0.3)"}"/>`;
       }
     }
-    if (markersOn.labels) for (const [name, s] of Object.entries(meta.named)) label(s.pos, name);
-    out += structs!.draw((p) => project(p, m));
+    if (markersOn.labels) Object.entries(meta.named).forEach(([name, s], i) => label(s.pos, name, 8, -6, 250 - i * 0.01));   // brightest first
+    out += structs!.draw((p) => project(p, m), mlabels);
     // ticket #10: the selected star, always marked, whatever the markers say
     if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
       const q = project(selected.pos, m);
@@ -1160,7 +1183,7 @@ async function main() {
   }
 
   // ---------- frame ----------
-  const fdata = new ArrayBuffer(192);
+  const fdata = new ArrayBuffer(208);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   const t0 = performance.now();
@@ -1192,9 +1215,13 @@ async function main() {
     if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
-    const drawN = loaded >= N ? N + 1 : loaded;
-    fu[22] = drawN;
-    const groups = Math.ceil(Math.max(drawN, 1) / 256);
+    // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun
+    const shown = Math.min(loaded, budget.limit);
+    const extra = selected && selected.row >= shown && selected.row < loaded ? selected.row : 0xffffffff;
+    if (budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
+    const drawN = shown + 2;
+    fu[22] = drawN; fu[48] = shown; fu[49] = extra; fu[50] = SUN_ROW;
+    const groups = Math.ceil(drawN / 256);
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
     fu[24] = qFromRel(relFromSlider(sliderPos));
@@ -1244,7 +1271,7 @@ async function main() {
         const t = new BigUint64Array(tsRead!.getMappedRange().slice(0));
         tsRead!.unmap(); tsBusy = false;
         const ms = Number(t[1] - t[0]) / 1e6;
-        if (ms > 0 && ms < 1000) gpuMs = gpuMs * 0.9 + ms * 0.1;
+        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); }
       });
     }
 
@@ -1252,7 +1279,7 @@ async function main() {
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
-      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
+      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
       const dly = len3(cam.pos) * PC_IN_LY;
       where.textContent = dly < 0.01 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }
@@ -1754,6 +1781,18 @@ async function main() {
     const far = len3(sub3(target, cam.pos));
     flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true };
   }
+  // a constellation (double-click or search): fly back to the Sun, turn toward the figure and narrow the view to fit it
+  function frameSky(dir: V3, halfAngle: number) {
+    anim = null;
+    const target = mul3(dir, 100), toPos = mul3(dir, 0.002); // just past the Sun, so its glow is behind the view
+    const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+    // the figure fills about 70 % of the shorter side; the field of view is vertical
+    const vHalf = aspect >= 1 ? halfAngle / 0.7 : Math.atan(Math.tan(halfAngle / 0.7) / aspect);
+    const fov1 = Math.max(10 * Math.PI / 180, Math.min(100 * Math.PI / 180, 2 * vHalf));
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
+    const far = len3(cam.pos);
+    flight = { t0: performance.now(), dur: 1400 + Math.min(2600, 600 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1, move: true };
+  }
   function stepFlight(now: number) {
     if (!flight) return;
     const F = flight;
@@ -1906,4 +1945,4 @@ async function main() {
   requestAnimationFrame(frame);
 }
 
-main().catch((e) => { document.getElementById("loading")!.textContent = String(e); console.error(e); });
+enter().then(main).catch((e) => { document.getElementById("loading")!.textContent = String(e); console.error(e); });

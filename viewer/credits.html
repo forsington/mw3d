@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<!-- The credits page (ticket #31): every catalogue and dataset the atlas uses, with its licence. Served at /credits.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credits | Milky Way Atlas</title>
+<meta name="description" content="The catalogues and datasets behind the Milky Way Atlas, an atlas of real stars, with their authors and licences.">
+<link rel="icon" href="data:,">
+<style>
+  html { background: #000; }
+  body { margin: 0; color: #d8dce4; font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
+  main { max-width: 720px; margin: 0 auto; padding: 40px 24px 72px; }
+  nav { margin-bottom: 36px; font-size: 13px; }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 10px; color: #e6e9ef; }
+  h2 { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: #8b94a3;
+    margin: 40px 0 6px; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.1); }
+  h3 { font-size: 15px; font-weight: 600; margin: 22px 0 4px; color: #e6e9ef; }
+  p { margin: 0 0 6px; color: #b4bbc7; }
+  .lead { font-size: 15px; color: #c9d0db; }
+  .ref { color: #8b94a3; font-size: 13px; }
+  .lic { color: #b4bbc7; }
+  .lic b { font-weight: 600; color: #e6e9ef; }
+  blockquote { margin: 8px 0; padding: 8px 12px; border-left: 2px solid rgba(255,255,255,0.2); background: rgba(255,255,255,0.03);
+    color: #b4bbc7; font-size: 13px; }
+  a { color: #9fc1ff; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.1); font-size: 13px; color: #8b94a3; }
+</style>
+</head>
+<body>
+<main>
+<nav><a href="/">Back to the atlas</a></nav>
+
+<h1>Credits</h1>
+<p class="lead">Every star in the Milky Way Atlas was measured by someone. These are the catalogues and datasets the atlas draws on,
+  who made them, and the terms they come under. The code of the Milky Way Atlas is under the MIT licence. That licence covers the code only:
+  each dataset below keeps its own.</p>
+<p>The Milky Way Atlas is free and non-commercial. Values are selected and transformed as described in the
+  <a href="https://github.com/forsington/milkywayatlas/blob/main/pipeline/README.md">pipeline</a>, so errors in the atlas are ours, not the authors'.</p>
+
+<h2>Stars</h2>
+
+<h3>Gaia Data Release 4</h3>
+<p>European Space Agency, Gaia mission, processed by the Gaia Data Processing and Analysis Consortium (ESA/Gaia/DPAC), 2026.
+  Almost every star in the atlas, with its position, parallax, colour and brightness.</p>
+<blockquote>This work has made use of data from the European Space Agency (ESA) mission Gaia
+  (<a href="https://www.cosmos.esa.int/gaia">https://www.cosmos.esa.int/gaia</a>), processed by the Gaia Data Processing and
+  Analysis Consortium (DPAC, <a href="https://www.cosmos.esa.int/web/gaia/dpac/consortium">https://www.cosmos.esa.int/web/gaia/dpac/consortium</a>).
+  Funding for the DPAC has been provided by national institutions, in particular the institutions participating in the Gaia Multilateral Agreement.</blockquote>
+<p class="ref">Gaia Collaboration et al. 2016, The Gaia mission, A&amp;A 595, A1.
+  Gaia Collaboration et al. 2026, Gaia Data Release 4: content and properties.
+  <a href="https://gea.esac.esa.int/archive/documentation/GDR4/Miscellaneous/sec_credit_and_citation_instructions/">Credit and citation instructions</a>.</p>
+<p class="lic"><b>Licence:</b> <a href="https://www.cosmos.esa.int/web/gaia-users/license">CC BY-NC 3.0 IGO</a>. Credit: ESA/Gaia/DPAC.</p>
+
+<h3>Hipparcos, the new reduction</h3>
+<p>F. van Leeuwen, 2007, Validation of the new Hipparcos reduction, A&amp;A 474, 653.
+  Position, parallax and proper motion for the brightest stars, which Gaia cannot measure well.
+  Fetched from <a href="https://gea.esac.esa.int/archive/">ESA's Gaia archive</a>.</p>
+<p class="lic"><b>Licence:</b> no licence stated for the new reduction itself. The atlas uses it on the same terms as
+  the ESA Hipparcos catalogue below: CC BY-NC 3.0 IGO, credit ESA.</p>
+
+<h3>The Hipparcos and Tycho Catalogues</h3>
+<p>European Space Agency, 1997, ESA SP-1200.
+  Johnson V magnitudes, spectral types and double-star flags, the astrometry of 263 stars missing from the new reduction,
+  and the catalogue's identification tables (below).</p>
+<p class="lic"><b>Licence:</b> <a href="https://www.cosmos.esa.int/web/hipparcos/catalogues">CC BY-NC 3.0 IGO</a>. Credit: ESA.</p>
+
+<h2>Star names</h2>
+
+<h3>IAU Catalog of Star Names</h3>
+<p>IAU Working Group on Star Names (WGSN), kept up to date by the working group. The proper names of 675 stars.
+  <a href="https://exopla.net/star-names/modern-iau-star-names/">The catalogue</a>.</p>
+<p class="lic"><b>Terms:</b> the names are "free to use and not subject to copyright or intellectual property licensing".
+  The atlas carries the names only, none of the etymology texts or images, which are under CC BY.</p>
+
+<h3>Hipparcos identification tables</h3>
+<p>European Space Agency, 1997, ESA SP-1200, volume 1, section 2.10.
+  Table 4 gives 4,440 Bayer and Flamsteed designations, Table 6 gives 96 common names,
+  and Table 2 turns HD numbers into Hipparcos numbers for search.
+  <a href="https://vizier.cfa.harvard.edu/ftp/cats/I/239/">VizieR I/239</a>.</p>
+<p class="lic"><b>Licence:</b> <a href="https://www.cosmos.esa.int/web/hipparcos/catalogues">CC BY-NC 3.0 IGO</a>. Credit: ESA.</p>
+
+<h2>Constellations</h2>
+
+<h3>Stellarium, modern IAU sky culture</h3>
+<p>Stellarium's team. The 88 constellation figures, produced in collaboration with Sky and Telescope magazine
+  (Roger Sinnott and Rick Fienberg) and published by the IAU, with patterns by Alan MacRobert.
+  <a href="https://github.com/Stellarium/stellarium/tree/master/skycultures/modern_iau">The sky culture</a>.</p>
+<p class="lic"><b>Licence:</b> <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
+<p>The atlas joins each figure's Hipparcos numbers to its own stars, and serves the result as the constellation part of
+  <a href="/structures.json">structures.json</a>. That derived figure data is offered under the same licence, CC BY-SA 4.0.
+  You may copy and adapt it, also commercially, if you credit Stellarium and the Milky Way Atlas, link the licence, say what you changed,
+  and share what you make from it under CC BY-SA 4.0 too.</p>
+
+<h2>Structures</h2>
+
+<h3>Globular clusters</h3>
+<p>H. Baumgardt, A. Sollima, M. Hilker, A. Bellini, E. Vasiliev, V. Henault-Brunet and N. Dickson, 2023,
+  Fundamental parameters of Galactic globular clusters, version 4.
+  The position, distance, half-mass radius and tidal radius of 150 clusters.
+  <a href="https://people.smp.uq.edu.au/HolgerBaumgardt/globular/">The database</a>.</p>
+<p class="ref">Distances: H. Baumgardt and E. Vasiliev 2021, MNRAS 505, 5957.
+  Structural parameters: H. Baumgardt and M. Hilker 2018, MNRAS 478, 1520, and the later papers the database lists.</p>
+<p class="lic"><b>Licence:</b> no licence stated. The database is copyright its authors, March 2023.</p>
+
+<h3>Open clusters</h3>
+<p>E. L. Hunt and S. Reffert, 2024, Improving the open cluster census. III. Using cluster masses, radii, and dynamics
+  to create a cleaned open cluster catalogue, A&amp;A 686, A42. The 429 open clusters with a Messier, NGC, IC or Melotte name.
+  <a href="https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=J/A+A/686/A42">VizieR J/A+A/686/A42</a>.</p>
+<p class="lic"><b>Licence:</b> no licence stated for the table. VizieR's terms allow free use in a scientific context, with the authors cited.</p>
+
+<h3>Young associations</h3>
+<p>J. Gagné, E. E. Mamajek, L. Malo, A. Riedel, D. Rodriguez, D. Lafrenière et al., 2018,
+  BANYAN. XI. The BANYAN Σ multivariate Bayesian algorithm to identify members of young associations within 150 pc, ApJ 856, 23.
+  The 29 associations of the paper's model, drawn as ellipsoids.
+  <a href="https://github.com/jgagneastro/banyan_sigma">BANYAN Σ</a>.</p>
+<p class="lic"><b>Licence:</b> <a href="https://github.com/jgagneastro/banyan_sigma/blob/master/LICENSE">MIT</a>, Copyright (c) 2017 Jonathan Gagné.</p>
+
+<h3>Radcliffe Wave</h3>
+<p>J. Alves, C. Zucker, A. A. Goodman, J. S. Speagle, S. Meingast, T. Robitaille et al., 2020,
+  A Galactic-scale gas wave in the solar neighbourhood, Nature 578, 237. The discovery of the wave.</p>
+<p>The curve drawn is the best fit of R. Konietzka, A. A. Goodman, C. Zucker, A. Burkert et al., 2024,
+  The Radcliffe Wave is oscillating, Nature 628, 62.
+  <a href="https://doi.org/10.7910/DVN/F98QHY">Harvard Dataverse, doi:10.7910/DVN/F98QHY</a>.</p>
+<p class="lic"><b>Licence:</b> <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>.
+  The 2020 curve (<a href="https://doi.org/10.7910/DVN/OE51SZ">doi:10.7910/DVN/OE51SZ</a>) is CC0 1.0 too.</p>
+
+<h3>Local Bubble</h3>
+<p>V. Pelgrims, K. Ferrière, F. Boulanger, R. Lallement and L. Montier, 2020, Modeling the magnetized Local Bubble from dust data,
+  A&amp;A 636, A17. The inner edge of the bubble's shell, smoothed.
+  <a href="https://doi.org/10.7910/DVN/RHPVNC">Harvard Dataverse, doi:10.7910/DVN/RHPVNC</a>.</p>
+<p class="lic"><b>Licence:</b> <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0 1.0</a>.</p>
+
+<h3>Star-forming clouds</h3>
+<p>C. Zucker, J. S. Speagle, E. F. Schlafly, G. M. Green, D. P. Finkbeiner, A. Goodman and J. Alves, 2020,
+  A compendium of distances to molecular clouds in the Star Formation Handbook, A&amp;A 633, A51.
+  The names and distances of 94 clouds, drawn as labels.
+  <a href="https://vizier.cfa.harvard.edu/viz-bin/VizieR?-source=J/A+A/633/A51">VizieR J/A+A/633/A51</a>.</p>
+<p class="lic"><b>Licence:</b> no licence stated for the table. VizieR's terms allow free use in a scientific context, with the authors cited.</p>
+
+<h3>Spiral arms</h3>
+<p>M. J. Reid, K. M. Menten, A. Brunthaler, X. W. Zheng, T. M. Dame, Y. Xu et al., 2019,
+  Trigonometric parallaxes of high-mass star-forming regions: our view of the Milky Way, ApJ 885, 131.
+  The seven arm segments of Table 2, drawn as a model.
+  <a href="https://arxiv.org/abs/1910.03357">arXiv:1910.03357</a>.</p>
+<p class="lic"><b>Licence:</b> no licence stated. The atlas uses a few published numbers, cited here.</p>
+
+<h3>Bar</h3>
+<p>C. Wegg, O. Gerhard and M. Portail, 2015, The structure of the Milky Way's bar outside the bulge, MNRAS 450, 4050.
+  The bar's half-length and angle, drawn as a model.
+  <a href="https://arxiv.org/abs/1504.01401">arXiv:1504.01401</a>.</p>
+<p class="lic"><b>Licence:</b> no licence stated. The atlas uses a few published numbers, cited here.</p>
+
+<h2>Colour</h2>
+
+<h3>CIE 1931 colour-matching functions</h3>
+<p>International Commission on Illumination (CIE), 2019, Colour-matching functions of CIE 1931 standard colorimetric observer.
+  Used to turn each star's temperature into a colour on screen.
+  <a href="https://doi.org/10.25039/CIE.DS.xvudnb9b">doi:10.25039/CIE.DS.xvudnb9b</a>.</p>
+<p class="lic"><b>Licence:</b> no licence stated.</p>
+
+<h2>Built with</h2>
+<p>WebGPU in the browser. DuckDB and astropy on the data side.</p>
+<p>The code is on GitHub: <a href="https://github.com/forsington/milkywayatlas">github.com/forsington/milkywayatlas</a>, under the MIT licence.</p>
+
+<footer><a href="/">Back to the atlas</a></footer>
+</main>
+</body>
+</html>
