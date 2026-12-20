@@ -872,7 +872,7 @@ async function main() {
   function certaintyLabel() {
     if (look.slider === "steps") return "";
     if (sliderPos >= 100) return "Every star with a positive parallax";
-    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only"; // owner's call 2026-12-19
+    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only: error up to 10%"; // owner's call 2026-12-19; the % added 2026-12-20
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }

@@ -129,7 +129,7 @@ body.dzA #dzctl { position: fixed; left: 50%; bottom: 96px; transform: translate
 }
 
 /* ---------- A2: Dock, reworked (on top of A) ---------- */
-body.dzA2 #dzmenu { left: auto; right: 50%; transform: translateX(50%); width: 340px; }
+body.dzA2 #dzmenu { left: auto; right: 50%; transform: translateX(50%); width: 380px; }
 body.dzA2 #dzmenu .dzshow { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 14px; }
 body.dzA2 #dzmenu .dzshow label { display: flex; align-items: center; gap: 6px; }
 body.dzA2 #dzmenu details summary { cursor: pointer; color: #8b94a3; font-size: 12px; margin-top: 8px; list-style: none; }
@@ -246,8 +246,8 @@ body.dzS3 #views button, body.dzS3 .dzico { position: relative; padding: 7px 13p
 body.dzS3 #views button.on, body.dzS3 .dzico.on { color: var(--acc); }
 body.dzS3 #views button.on .ico, body.dzS3 .dzico.on .ico { filter: drop-shadow(0 0 5px rgba(255,255,255,0.7)); }
 body.dzS3 #views button.on::before { content: ""; position: absolute; left: 32%; right: 32%; top: -3px; height: 2px; border-radius: 1px; background: var(--acc); box-shadow: 0 0 8px rgba(255,255,255,0.8); }
-body.dzS3 #search input { border-bottom: 1px solid var(--line); border-radius: 0; height: 34px; font-size: 14px; }
-body.dzS3 #search input:focus { outline: none; border-bottom-color: var(--acc); }
+body.dzS3 #search input { border: 1px solid rgba(255,255,255,0.22); border-radius: 10px; height: 34px; font-size: 14px; }
+body.dzS3 #search input:focus { outline: none; border-color: rgba(255,255,255,0.6); }
 body.dzS3 #where { left: 22px; top: 18px; font-size: 14px; color: var(--ink); }
 body.dzS3 #dzmenu, body.dzS3 #dzplaces, body.dzS3 #dzctl, body.dzS3 #tag, body.dzS3 #search .list {
   border: 1px solid var(--line) !important; border-radius: 14px !important; background: var(--bg) !important; backdrop-filter: none !important; box-shadow: none !important; }
@@ -259,7 +259,7 @@ body.dzS3 input[type=range] { -webkit-appearance: none; appearance: none; height
 body.dzS3 input[type=range]::-webkit-slider-runnable-track { height: 2px; border-radius: 1px; background: rgba(255,255,255,0.3); }
 body.dzS3 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; border-radius: 50%; background: #fff; border: none; box-shadow: 0 0 6px rgba(255,255,255,0.6); }
 /* the layers in the Show list carry the colour they are drawn in */
-body.dzS .dzshow label .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin-left: -2px; }
+body.dzS .dzshow label .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; margin-left: -2px; filter: saturate(2.4) brightness(1.15); }
 /* the star filter, in words: what it keeps, how many, the slider, its two ends */
 body.dzS #dzmenu #certainty { display: grid !important; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: baseline; }
 body.dzS #dzmenu #certainty .lab { display: block; grid-row: 1; grid-column: 1; color: var(--ink); font-size: 13px; }
@@ -483,7 +483,14 @@ function build(k: Key) {
       places.append(b);
     }
     document.body.append(places);
-    placesBtn.onclick = (e) => { e.stopPropagation(); menu.classList.remove("open"); menuBtn.classList.remove("on"); places.classList.toggle("open"); placesBtn.classList.toggle("on", places.classList.contains("open")); };
+    const anchor = (panel: HTMLElement, btn: HTMLElement) => {
+      if (matchMedia("(max-width: 700px)").matches) { panel.style.left = ""; panel.style.transform = ""; panel.style.right = ""; return; }
+      const r = btn.getBoundingClientRect(), w = panel.offsetWidth || 360;
+      const x = Math.max(12 + w / 2, Math.min(innerWidth - 12 - w / 2, r.left + r.width / 2));
+      panel.style.left = x + "px"; panel.style.right = "auto"; panel.style.transform = "translateX(-50%)";
+    };
+    menuBtn.addEventListener("click", () => anchor(menu, menuBtn));
+    placesBtn.onclick = (e) => { e.stopPropagation(); requestAnimationFrame(() => anchor(places, placesBtn)); menu.classList.remove("open"); menuBtn.classList.remove("on"); places.classList.toggle("open"); placesBtn.classList.toggle("on", places.classList.contains("open")); };
     document.addEventListener("pointerdown", (e) => { if (!places.contains(e.target as Node) && !placesBtn.contains(e.target as Node)) { places.classList.remove("open"); placesBtn.classList.remove("on"); } });
     menuBtn.addEventListener("click", () => { places.classList.remove("open"); placesBtn.classList.remove("on"); });
     addEventListener("keydown", (e) => { if (e.key === "Escape") { places.classList.remove("open"); placesBtn.classList.remove("on"); } });
