@@ -1791,7 +1791,8 @@ async function main() {
     if (res.ok) selected.pos = [rec.x, rec.y, rec.z];
     renderCard();
     if ((then === "jump" || flyWhenReady) && res.ok) flyToSelected();
-    else if (res.ok) faceSelected();
+    // a late record (the second click of a double-click asks again) must not swap a flight already under way for a turn
+    else if (res.ok && !flight?.move) faceSelected();
   }
 
   function widenTarget(row: number): number | null {
@@ -1899,13 +1900,19 @@ async function main() {
     pickRead.mapAsync(GPUMapMode.READ).then(() => {
       const r = new Uint32Array(pickRead.getMappedRange().slice(0));
       pickRead.unmap(); pickBusy = false;
-      if (r[0] === 0 || r[1] === 0xffffffff) return;
-      if (selected?.row === r[1]) { if (flyWhenReady) flyToSelected(); return; }
+      if (r[0] === 0 || r[1] === 0xffffffff) { flyWhenReady = false; return; }   // a double-click on empty sky flies nowhere
+      if (selected?.row === r[1]) { if (flyWhenReady && selected.rec && Number.isFinite(selected.pos[0])) flyToSelected(); return; }
       if (r[1] === SUN_ROW) selectSun(false); else openRow(r[1]);
     });
   }
   let flyWhenReady = false;
-  const double = () => { if (structs!.dblclick()) return; flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); };
+  // a pick still on the GPU belongs to this double-click: wait for it, or the flight goes to the previous selection
+  const double = () => {
+    if (structs!.dblclick()) return;
+    flyWhenReady = true;
+    if (pendingPick || pickBusy) return;
+    if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected();
+  };
   // #41: a double-tap is detected here; the browser's own dblclick after a touch is ignored, so it never counts twice
   let lastTap: null | { x: number; y: number; t: number } = null, touchedAt = -1e9;
   canvas.addEventListener("dblclick", () => { if (performance.now() - touchedAt < 700) return; double(); });
