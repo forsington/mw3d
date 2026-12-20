@@ -6,7 +6,7 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
-import { loadStars } from "./loading";
+import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 
@@ -621,7 +621,8 @@ async function main() {
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   meta = await (await fetch("/meta.json")).json();
-  const N = meta.count;
+  // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones)
+  const IN_FILE = meta.count, N = starsThatFit(device.limits, IN_FILE);
   const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
   const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
@@ -718,7 +719,7 @@ async function main() {
     for (let i = 0; i < rec.length / 16; i++) { const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++; }
     loaded = (off + rec.length) / 16;
     updateCertaintyCount();
-  });
+  }, IN_FILE * 16);
 
   // ---------- views ----------
   let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3 } = null;
@@ -791,9 +792,47 @@ async function main() {
   addEventListener("keyup", (e) => { keys.delete(e.key.toLowerCase()); if (!e.shiftKey) keys.delete("shift"); });
   addEventListener("blur", () => keys.clear());
   let dragging = false, lx = 0, ly = 0;
-  canvas.addEventListener("pointerdown", (e) => { dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); anim = null; });
-  canvas.addEventListener("pointerup", () => { dragging = false; });
+  // #41: touch. One finger turns, like the mouse drag. Two fingers pinch to move forward and back, like the wheel,
+  // and slide together to move sideways. Once a second finger lands the gesture stays two-finger until every finger
+  // is up, so lifting one finger never turns the view.
+  const touches = new Map<number, { x: number; y: number }>();
+  // Safari zooms the page on a pinch whatever touch-action says, unless its own gesture event is refused
+  document.addEventListener("gesturestart", (e) => e.preventDefault());
+  let pinch: null | { d: number; mx: number; my: number } = null, multi = false;
+  const pinchState = () => {
+    const [a, b] = [...touches.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+  };
+  canvas.addEventListener("pointerdown", (e) => {
+    canvas.setPointerCapture(e.pointerId); anim = null;
+    if (e.pointerType === "touch") {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (touches.size >= 2) { multi = true; dragging = false; pinch = touches.size === 2 ? pinchState() : null; return; }
+      if (multi) return;
+    }
+    dragging = true; lx = e.clientX; ly = e.clientY;
+  });
+  const lift = (e: PointerEvent) => {
+    dragging = false;
+    if (e.pointerType !== "touch") return;
+    touches.delete(e.pointerId);
+    pinch = touches.size === 2 ? pinchState() : null;
+    if (!touches.size) multi = false;
+  };
+  canvas.addEventListener("pointerup", lift);
+  canvas.addEventListener("pointercancel", lift);
   canvas.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch" && touches.has(e.pointerId)) {
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pinch && touches.size === 2) {
+        const p = pinchState();
+        if (p.d > 0 && pinch.d > 0) moveStep(Math.log(p.d / pinch.d) * 2.5);
+        slide(p.mx - pinch.mx, p.my - pinch.my);
+        pinch = p;
+        return;
+      }
+      if (multi) return;
+    }
     if (!dragging) return;
     // a single jump of hundreds of pixels is a bogus event (seen on the click that focuses the window): skip it,
     // and the step back that follows it, or the view flicks away and back
@@ -818,10 +857,13 @@ async function main() {
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     if (e.altKey) cam.fov = Math.max(2 * Math.PI / 180, Math.min(110 * Math.PI / 180, cam.fov * Math.exp(e.deltaY * 0.001)));
-    else {
-      // the wheel moves like W and S: toward the selected star when there is one, else straight ahead
+    else moveStep(Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025))));
+  }, { passive: false });
+  // a step of the wheel or a pinch: forward (step > 0) or back. Moves like W and S: toward the selected star when
+  // there is one, else straight ahead
+  function moveStep(step: number) {
+    {
       anim = null; flight = null;
-      const step = Math.max(-1, Math.min(1, -e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.0025)));
       // a picked structure counts as the selection too
       const sp = structs?.pivot() ?? null;
       const T = sp ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
@@ -836,7 +878,18 @@ async function main() {
         cam.pos = add3(T, mul3(sub3(cam.pos, T), d1 / d));
       } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
     }
-  }, { passive: false });
+  }
+  // two fingers sliding together move the camera sideways: the plane at the selection's distance (else the Sun's,
+  // at least 1 pc) follows the fingers
+  function slide(dx: number, dy: number) {
+    if (!dx && !dy) return;
+    anim = null; flight = null;
+    const { r, u } = basis();
+    const T = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const ref = T ? len3(sub3(cam.pos, T)) : Math.max(len3(cam.pos), 1);
+    const s = ref * cam.fov / canvas.clientHeight;
+    cam.pos = add3(cam.pos, add3(mul3(r, -dx * s), mul3(u, dy * s)));
+  }
   document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
   // ---------- chrome ----------
@@ -898,7 +951,9 @@ async function main() {
     const infoDrawn = document.getElementById("info-drawn");
     if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
     const infoLimit = document.getElementById("info-limit");
-    if (infoLimit) infoLimit.textContent = budget.limit >= N ? `all ${N.toLocaleString("en-US")}` : `the brightest ${budget.limit.toLocaleString("en-US")}`;
+    if (infoLimit) infoLimit.textContent = budget.limit >= N
+      ? (N < IN_FILE ? `the brightest ${N.toLocaleString("en-US")}, all it can hold` : `all ${N.toLocaleString("en-US")}`)
+      : `the brightest ${budget.limit.toLocaleString("en-US")}`;
     structs?.refreshInfo();
   }
   function buildCertainty() {
@@ -925,6 +980,12 @@ async function main() {
       const e0 = document.createElement("span"); e0.className = "end"; e0.textContent = "Surest distances";
       const e1 = document.createElement("span"); e1.className = "end"; e1.textContent = "Every star";
       box.append(lab, c, inp, e0, e1);
+      // #42: a device that holds only the brightest part of the file says so where the count is
+      if (N < IN_FILE) {
+        const d = document.createElement("span"); d.className = "devnote";
+        d.textContent = `This device holds the brightest ${(N / 1e6).toFixed(1)} million of ${(IN_FILE / 1e6).toFixed(1)} million stars.`;
+        box.append(d);
+      }
     }
     document.getElementById("colourbtn")!.classList.toggle("on", certaintyColour);
     updateCertaintyCount();
@@ -1078,7 +1139,7 @@ async function main() {
   const svg = document.getElementById("overlay") as unknown as SVGSVGElement;
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
-    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => N, forward,
+    maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
     onLayers: () => buildMarkers(),
   });
@@ -1818,11 +1879,11 @@ async function main() {
   const pickBG = device.createBindGroup({ layout: pickBGL, entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
     { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
-  let pendingPick: null | { x: number; y: number } = null, pickBusy = false;
+  let pendingPick: null | { x: number; y: number; r?: number } = null, pickBusy = false;
   function encodePick(enc: GPUCommandEncoder, gx: number, gy: number) {
     if (!pendingPick || pickBusy) return false;
     const dpr = window.devicePixelRatio || 1;
-    device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, 12 * dpr, 0]));
+    device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, (pendingPick.r ?? 12) * dpr, 0]));
     device.queue.writeBuffer(pickRes, 0, new Uint32Array([0, 0xffffffff]));
     const cp = enc.beginComputePass();
     cp.setBindGroup(0, pickBG);
@@ -1844,13 +1905,27 @@ async function main() {
     });
   }
   let flyWhenReady = false;
-  canvas.addEventListener("dblclick", () => { if (structs!.dblclick()) return; flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); });
+  const double = () => { if (structs!.dblclick()) return; flyWhenReady = true; if (selected?.rec && Number.isFinite(selected.pos[0])) flyToSelected(); };
+  // #41: a double-tap is detected here; the browser's own dblclick after a touch is ignored, so it never counts twice
+  let lastTap: null | { x: number; y: number; t: number } = null, touchedAt = -1e9;
+  canvas.addEventListener("dblclick", () => { if (performance.now() - touchedAt < 700) return; double(); });
   let downAt: null | { x: number; y: number; t: number } = null;
-  canvas.addEventListener("pointerdown", (e) => { downAt = { x: e.clientX, y: e.clientY, t: performance.now() }; flight = null; });
+  canvas.addEventListener("pointerdown", (e) => {
+    flight = null;
+    // a second finger: a pinch or a slide, never a tap
+    downAt = e.pointerType === "touch" && touches.size >= 2 ? null : { x: e.clientX, y: e.clientY, t: performance.now() };
+  });
   canvas.addEventListener("pointerup", (e) => {
-    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 5 && performance.now() - downAt.t < 400) {
+    const touch = e.pointerType === "touch", slop = touch ? 12 : 5;
+    if (touch) touchedAt = performance.now();
+    if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < slop && performance.now() - downAt.t < 400) {
       if (structs!.click()) closeCard();   // a structure or a star is selected, never both
-      else pendingPick = { x: e.clientX, y: e.clientY };
+      else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
+      if (touch) {
+        const now = performance.now();
+        if (lastTap && now - lastTap.t < 350 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) { lastTap = null; double(); }
+        else lastTap = { x: e.clientX, y: e.clientY, t: now };
+      }
     }
     downAt = null;
   });
@@ -1898,6 +1973,8 @@ async function main() {
     }
     if (h.row === null || h.row === undefined) { toast(`${h.label}: ${h.why}`); return; }
     sInput.value = ""; hits = []; renderHits(); sInput.blur();
+    // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
+    if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
     const to = widenTarget(h.row);
     if (to !== null) { widened = { row: h.row, from: sliderPos, to, name: h.label }; animateSlider(to); showWidened(); }
     openRow(h.row, "jump");
