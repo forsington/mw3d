@@ -2161,7 +2161,7 @@ async function main() {
     { name: "Praesepe", kind: "open", line: "The Beehive, a smudge to the eye in Cancer" },
     { name: "Orion", kind: "cloud", line: "The nearest big star-forming region, home of the Orion Nebula" },
     { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
-    { name: "Omega Centauri", kind: "glob", line: "The biggest globular cluster in the Milky Way, about 10 million stars" },
+    { name: "Omega Centauri", kind: "glob", line: "The most massive globular cluster in the Milky Way, about 3.6 million times the Sun's mass" },
     { name: "47 Tucanae", kind: "glob", line: "A globular cluster bright to the eye beside the Small Magellanic Cloud" },
     { name: "M13", kind: "glob", line: "The great globular cluster in Hercules; the 1974 Arecibo message was aimed at it" },
     { name: "Galactic centre", kind: "arms", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
