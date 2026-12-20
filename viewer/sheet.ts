@@ -44,8 +44,33 @@ const T_SUN = 5772, BC_SUN = bcV(T_SUN);
 // for reddens and dims stars enough to matter.
 export const SIZE_T = [3300, 15000] as const, SIZE_REL = 0.2, SIZE_PC = 1000 / 3.2615637771674333;
 
-export type Size = { R: number | null; why: string; L: number; total: boolean; T: number };
+// Published sizes, for the stars the atlas cannot size itself (viewer/star_sizes.py builds star-sizes.json):
+// a radius from a paper, by hand, first; else a measured angular diameter from JMDC (Duvert 2016) with the atlas's
+// own distance, R = θ/2 × d, only within 20% distance error. Loaded once, in its own chunk.
+type PubFile = { jmdc: Record<string, [number, number, string]>; paper: Record<string, [number, string, string, string]> };
+let PUB: PubFile | null = null;
+export const pubReady = import("./star-sizes.json").then((m) => { PUB = m.default as unknown as PubFile; });
+const RSUN_PER_MAS_PC = 0.107515;  // 1 mas × 1 pc ÷ 2, in solar radii: 1.495978707e8 km ÷ 2 ÷ 695,700 km
+export type PubSize = { R: number; note: string; ref: string };
+function published(r: Rec, rel: number): PubSize | null {
+  if (!PUB || !r.hip) return null;
+  const p = PUB.paper[r.hip];
+  if (p) return { R: p[0], note: `Published, ${p[2]}`, ref: `${p[3]}. ${p[1]}.` };
+  const j = PUB.jmdc[r.hip];
+  if (j && rel <= SIZE_REL && Number.isFinite(r.distance_pc))
+    return { R: RSUN_PER_MAS_PC * j[0] * r.distance_pc, note: `From its measured disc (${j[2].slice(0, 4)}) and the atlas's distance`,
+      ref: `Disc ${j[0]} ± ${j[1]} mas across, limb-darkened, from JMDC (Duvert 2016): ${j[2]}. Radius = disc ÷ 2 × distance.` };
+  return null;
+}
+
+export type Size = { R: number | null; why: string; L: number; total: boolean; T: number; pub?: PubSize };
 export function starSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
+  const s = ownSize(r, T_of, rel);
+  if (s.R !== null) return s;
+  const pub = published(r, rel);
+  return pub ? { ...s, R: pub.R, pub } : s;
+}
+function ownSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
   if (r.sun) return { R: 1, why: "", L: 1, total: true, T: T_SUN };
   const M = r.abs_mag_v, ci = r.colour_index;
   const T = r.temperature_k ?? (Number.isFinite(ci) ? T_of(ci) : NaN);
@@ -198,7 +223,7 @@ export function createSheet(ctx: SheetCtx) {
       ? `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
          <text x="${W * 0.7}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
       : `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
-    const discs = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.`)}>
+    const discs = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
       <circle cx="${W * 0.3}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
       <text x="${W * 0.3}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
       <text x="${W * 0.7}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
@@ -230,7 +255,8 @@ export function createSheet(ctx: SheetCtx) {
       ${nextToSun(k)}
       ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
-      ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? `<div class="sh-na">${esc(k.size.why)}</div>` : sizeStrip(k), k.how["Size"])}
+      ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? `<div class="sh-na">${esc(k.size.why)}</div>`
+        : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.how["Size"])}
       ${row("Temperature", Kfmt(k.T), tempStrip(r, k))}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
