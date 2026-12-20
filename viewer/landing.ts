@@ -2,7 +2,7 @@
 // The atlas waits on enter(); ?enter skips the page on a browser that can run the atlas (for tests and development).
 import { beginLoading } from "./loading";
 
-const MESSAGE = "The Milky Way Atlas needs WebGPU on a desktop computer. It works in Chrome and Edge on Windows and macOS, " +
+export const MESSAGE = "The Milky Way Atlas needs WebGPU on a desktop computer. It works in Chrome and Edge on Windows and macOS, " +
   "Safari 26, and Firefox on Windows and on Apple Silicon Macs.";
 
 function phoneOrTablet(): boolean {
@@ -39,7 +39,7 @@ export async function enter(): Promise<void> {
   if (new URLSearchParams(location.search).has("enter")) { beginLoading(); return; }
   const btn = document.createElement("button");
   btn.className = "enter";
-  btn.textContent = "Enter the Milky Way";
+  btn.textContent = "Open the atlas";
   const size = document.createElement("div");
   size.className = "size";
   size.textContent = "Downloads 255 MB of stars";
