@@ -11,6 +11,7 @@ import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
+import { createSpeed } from "./speed";
 import { createSolar } from "./solar";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 
@@ -1403,6 +1404,7 @@ async function main() {
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   const t0 = performance.now();
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
+  const speedo = createSpeed(where);   // #60
 
   function frame(now: number) {
     resize();
@@ -1424,6 +1426,7 @@ async function main() {
     // a drag round a star, a flight, a view) ends here before the frame is drawn, so the camera stops at the limit:
     // a step outward there comes back to the same place, and a step along it slides round the Sun
     { const d = len3(cam.pos); if (d > MAX_FROM_SUN) cam.pos = mul3(cam.pos, MAX_FROM_SUN / d); }
+    speedo.tick(cam.pos, dt);   // #60: every way of moving has moved the camera by here
 
     const high: V3 = [f32(cam.pos[0]), f32(cam.pos[1]), f32(cam.pos[2])];
     const m = viewProj(high, W / H);
@@ -1501,7 +1504,7 @@ async function main() {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
-      where.textContent = whereText(len3(cam.pos));
+      speedo.setText(whereText(len3(cam.pos)));
     }
     frameN++;
     requestAnimationFrame(frame);
