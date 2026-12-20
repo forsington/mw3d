@@ -17,10 +17,9 @@
     font: 13px/1.4 Oxanium, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
   canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; cursor: grab; }
   canvas:active { cursor: grabbing; }
-  svg#overlay { position: fixed; inset: 0; width: 100vw; height: 100vh; pointer-events: none;
-    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  /* issue #43: the overlay is a 2D canvas (overlay.ts), no longer an SVG */
+  canvas#overlay { pointer-events: none; cursor: default;
     filter: drop-shadow(0 0 1px rgba(0,0,0,0.7)); }   /* lines and names stay readable over a bright sky */
-  svg#overlay text { paint-order: stroke; stroke-width: 2.5px; stroke-linejoin: round; }
   .ui { position: fixed; z-index: 2; }
   .hidden { display: none !important; }
   button { font: inherit; color: inherit; background: rgba(12,12,12,0.9); border: 1px solid rgba(255,255,255,0.16);
@@ -241,7 +240,7 @@
 </head>
 <body>
 <canvas id="gpu"></canvas>
-<svg id="overlay"></svg>
+<canvas id="overlay"></canvas>
 <div id="loading"></div>
 <div id="landing">
   <img class="sky" src="./landing.webp" alt="The Milky Way toward the galactic centre, drawn from the atlas's own stars" fetchpriority="high">
