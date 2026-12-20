@@ -342,7 +342,7 @@ export function createSolar(ctx: Ctx) {
       src = `${C.ref}; position from JPL Horizons`;
     }
     return `<button class="x" title="Close (Esc)" data-solar>×</button><div class="sh-head"><span class="dot" style="background:${dot}"></span><div><h2>${title}</h2><div class="sh-sub">${sub}</div></div></div>` +
-      `<div class="sh-rows">${rows}</div><p class="dim">${how}</p><p class="dim" style="font-size:11px">${src}</p>` +
+      `<div class="sh-rows">${rows}</div><h3>How it is drawn</h3><p class="dim">${how}</p><h3>Source</h3><p class="dim">${src}</p>` +
       `<div class="btns"><button class="fly" title="Fly to it (or double-click it)">${FLY}<span>Fly there</span></button></div>`;
   }
   function show() {
@@ -417,6 +417,8 @@ export function createSolar(ctx: Ctx) {
       if (then === "fly") fly(); else ctx.face(posOf(h));
       return true;
     },
+    // names for search: the planets, then the probes
+    names(): { name: string; kind: string }[] { return [...planets.map((P) => ({ name: P.p.name, kind: "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" }))]; },
     escape(): boolean { return release(); },
     pivot(): V3 | null { return picked ? posOf(picked) : null; },
     stopDist(): number { return picked ? (picked.kind === "planet" ? planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? 2.6 : 1.3) : 0.01 * AU_PC) : 0; },

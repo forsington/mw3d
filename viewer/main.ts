@@ -2066,7 +2066,7 @@ async function main() {
   let hits: Rec[] = [], hitIdx = 0, sTimer = 0, sSeq = 0;
   function renderHits() {
     sList.innerHTML = hits.map((h, i) => {
-      const dim = h.row === null || h.row === undefined ? (h.sun || h.structure !== undefined ? "" : " dim") : "";
+      const dim = h.row === null || h.row === undefined ? (h.sun || h.solar || h.structure !== undefined ? "" : " dim") : "";
       const sub = h.why ? h.why : [h.long, ...(h.also ?? [])].filter(Boolean).join(", ") + (h.mag !== null && h.mag !== undefined ? `${h.long || h.also?.length ? ", " : ""}V ${Number(h.mag).toFixed(1)}` : "");
       return `<div class="hit${i === hitIdx ? " on" : ""}${dim}" data-i="${i}"><div>${esc(h.label)}</div><div class="hs">${esc(sub)}</div></div>`;
     }).join("");
@@ -2085,7 +2085,9 @@ async function main() {
       const st = structs?.search(q) ?? [], as = (x: typeof st[number]) => ({ structure: x.id, label: x.label, long: x.kind });
       // a star named exactly as typed comes first: "Polaris" is the star, not the Polaris cloud
       const stars = Array.isArray(r) ? r : [], exact = stars.some((h: Rec) => h.label?.toLowerCase() === q.trim().toLowerCase());
-      hits = (exact ? [...stars, ...st.map(as)] : [...st.filter((x) => x.strong).map(as), ...stars, ...st.filter((x) => !x.strong).map(as)]).slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
+      // planets and probes whose name starts with the query come first
+      const ql = q.trim().toLowerCase(), sol = (solar?.names() ?? []).filter((n) => n.name.toLowerCase().startsWith(ql)).map((n) => ({ solar: n.name, label: n.name, long: n.kind }));
+      hits = [...sol, ...(exact ? [...stars, ...st.map(as)] : [...st.filter((x) => x.strong).map(as), ...stars, ...st.filter((x) => !x.strong).map(as)])].slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.solar || h.structure !== undefined)); renderHits();
     }, 80);
   });
   sInput.addEventListener("keydown", (e) => {
@@ -2102,6 +2104,9 @@ async function main() {
     }
     if (h.sun) {
       sInput.value = ""; hits = []; renderHits(); sInput.blur(); selectSun(true); return;
+    }
+    if (h.solar) {
+      sInput.value = ""; hits = []; renderHits(); sInput.blur(); closeCard(); solar?.pick(h.solar, "fly"); return;
     }
     if (h.row === null || h.row === undefined) {
       if (h.unplaced) { sInput.value = ""; hits = []; renderHits(); sInput.blur(); closeCard(); showUnplaced(h); }
