@@ -313,7 +313,7 @@ export function createStructures(ctx: Ctx) {
       source = "Stellarium modern_iau figures (Sky & Telescope for the IAU), CC BY-SA 4.0";
     } else if (it.kind === "glob") {
       rows.push(`${ly(d)} from the Sun`, `Half its mass within ${ly(it.r1!)}`, `Tidal radius ${ly(it.r2!)}`);
-      how = "Inner zone: half-mass radius. Outer zone: tidal radius. Its stars keep their own distances, so most lie outside the zone.";
+      how = "Inner zone: half-mass radius. Outer zone: tidal radius. Its stars keep their own distances, so most lie outside the zone: the streak along the line of sight is distance error, not real stars.";
       source = "Baumgardt et al., globular cluster database v4 (2023)";
     } else if (it.kind === "open") {
       rows.push(`${ly(d)} from the Sun`, `Half its members within ${ly(it.r1!)}`, `Tidal radius ${ly(it.r2!)}`);
