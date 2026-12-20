@@ -135,8 +135,9 @@ function textWidth(s: string, size: number, italic: boolean, caps: boolean) {
 export function createStructures(ctx: Ctx) {
   const params = new URLSearchParams(location.search);
   let zones: ZoneKey = (ZONES.find((z) => z.key === params.get("zones"))?.key ?? "A") as ZoneKey;
-  const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels")?.toUpperCase())?.key ?? "A") as TakeKey;
-  const on: Record<Kind, boolean> = { const: true, glob: true, open: true, assoc: true, cloud: true, wave: true, bubble: true, arms: true };
+  const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels")?.toUpperCase())?.key ?? "B") as TakeKey; // the owner picked B (2026-12-20)
+  // on at the start (owner, 2026-12-20): constellations, the Local Bubble, the spiral arms and bar
+  const on: Record<Kind, boolean> = { const: true, glob: false, open: false, assoc: false, cloud: false, wave: false, bubble: true, arms: true };
   let open = false;
   let data: Data | null = null;
   const items: Item[] = [];
@@ -501,7 +502,8 @@ export function createStructures(ctx: Ctx) {
     }
     // ----- spiral arms and bar: only when pulled out -----
     if (on.arms) {
-      const a = clamp01((sunD - 2500) / 4000);
+      // in from about 3,300 light-years, full by about 6,500 (owner, 2026-12-20: "at about 5k")
+      const a = clamp01((sunD - 1000) / 1000);
       if (a > 0) for (const it of items) if (it.kind === "arms" && !it.extra?.centre) {
         const F = focus(it);
         if (it.axes) {
@@ -639,7 +641,8 @@ export function createStructures(ctx: Ctx) {
 
     // ----- constellations -----
     if (on.const) {
-      const a = clamp01((700 - sunD) / 600);
+      // full out to 15 pc, gone by 200 pc: away from the Sun the figures come apart into noise (owner, 2026-12-20)
+      const a = clamp01(1 - Math.log(Math.max(sunD, 15) / 15) / Math.log(200 / 15));
       // the figures only hold from the Sun: anywhere else they come apart, so they turn dotted and fainter
       const away = sunD > 0.3, dots = away ? ` stroke-dasharray="1.2 4" stroke-linecap="round"` : "";
       if (a > 0) {

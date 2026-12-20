@@ -64,7 +64,8 @@ const LOOKS: Look[] = [
     // slider to override it, a toggle between true colour and certainty colour, every marker off at the start
     key: "D", name: "Chosen", tone: 2, certainty: 3, colourStrength: 1.0, sunWhite: false,
     glowStart: 2.0, glowSize: 1.2, exposureMode: "camera+slider", ev: 0, background: [0, 0, 0],
-    markers: { sun: false, centre: false, rings: false, constellations: false, labels: false, grid: false },
+    // markers on at the start (owner, 2026-12-20): the Sun, the galactic centre, distance rings and star names
+    markers: { sun: true, centre: true, rings: true, constellations: false, labels: true, grid: false },
     slider: "line",
   },
 ];
@@ -930,7 +931,7 @@ async function main() {
   }
   function toggleAllMarkers() {
     const anyOn = Object.values(markersOn).some((v) => v);
-    for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn;
+    for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn && k !== "constellations"; // retired: Orion and Big Dipper
     buildMarkers();
   }
   function buildMarkers() {
@@ -946,7 +947,8 @@ async function main() {
       more.onclick = () => { markersOpen = !markersOpen; buildMarkers(); };
       row.append(all, more); box.append(row);
       if (!markersOpen) return;
-      for (const k of ["sun", "centre", "rings", "grid", "constellations", "labels"] as MarkerKey[]) {
+      // the old Orion and Big Dipper figures are gone from the list: the constellations are a structure kind now
+      for (const k of ["sun", "centre", "rings", "grid", "labels"] as MarkerKey[]) {
         const l = document.createElement("label");
         const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
         cb.onchange = () => { markersOn[k] = cb.checked; buildMarkers(); };
@@ -955,7 +957,7 @@ async function main() {
       }
       return;
     }
-    const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "constellations", "labels"] : ["sun", "centre", "rings", "constellations", "labels"];
+    const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "labels"] : ["sun", "centre", "rings", "labels"];
     for (const k of keysShown) {
       const l = document.createElement("label");
       const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
