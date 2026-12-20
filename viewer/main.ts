@@ -711,14 +711,16 @@ async function main() {
       t.set([c[0] / L2, c[1] / L2, c[2] / L2, 1], i * 4);
     });
     device.queue.writeBuffer(colourBuf, 0, t);
-    // certainty hues: sure = cool blue-white, 10 % = amber, beyond = red
+    // certainty hues: sure = green, 10 % = yellow, beyond = red. Never the star-colour blues and oranges, which read as
+    // temperature (owner, 2026-12-20)
     const h = new Float32Array(256 * 4);
     for (let q = 0; q < 256; q++) {
       const rel = Math.pow(10, q / 255 * 3.5 - 3);
       const k = Math.max(0, Math.min(1, (Math.log10(rel) + 3) / 2)); // 0.1 % .. 10 %
       const k2 = Math.max(0, Math.min(1, (Math.log10(rel) + 1) / 1.5)); // 10 % .. 300 %
-      let c = [0.55 + 0.45 * k, 0.75 + 0.05 * k, 1.0 - 0.75 * k];
-      c = [c[0], c[1] * (1 - 0.7 * k2), c[2] * (1 - k2)];
+      const G = [0.25, 0.81, 0.44], Y = [0.89, 0.85, 0.29], R = [1.0, 0.29, 0.23];   // #3fcf6f, #e3d94a, #ff4a3a
+      let c = G.map((g, i) => g + (Y[i] - g) * k);
+      c = c.map((y, i) => y + (R[i] - y) * k2);
       const L = lumOf(c);
       h.set([c[0] / L, c[1] / L, c[2] / L, 1], q * 4);
     }
@@ -1202,7 +1204,7 @@ async function main() {
     }
     if (look.key !== "C") { el.classList.add("hidden"); return; }
     el.classList.remove("hidden");
-    el.innerHTML = `Colour: how sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
+    el.innerHTML = `Colour: how sure the distance is<div class="bar" style="background:linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a)"></div>` +
       `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>` +
       `<div style="margin-top:8px">Stars keep the dust dimming seen from the Sun.</div>`;
   }
