@@ -11,9 +11,9 @@ Every position is measured, never modelled:
     arXiv:2612.04279), confidence level 1 (confirmed), placed by the visible star's bias-corrected parallax where that
     is at least 10 times its error. Plus viewer/black_holes.csv by hand: X-ray binaries with a radio parallax.
     Sagittarius A* is the atlas's galactic centre, drawn by structures.ts.
-  - Planetary nebulae: Gonzalez-Santamaria et al. 2021 (2021A&A...656A..51G, VizieR J/A+A/656/A51), the 405 with the
-    most accurate central-star parallaxes (their table A.2), of which those with a parallax at least 5 times its error
-    (distance within about 20%), placed at 1 / parallax. Radius = the nebula's mean angular radius times that distance.
+  - Planetary nebulae: Gonzalez-Santamaria et al. 2021 (2021A&A...656A..51G, VizieR J/A+A/656/A51), their table A.2:
+    the 405 whose central star's Gaia EDR3 parallax is known to better than 30%, placed at 1 / parallax (not the
+    paper's prior-weighted distance). Radius = the nebula's mean angular radius times that distance.
 
 Run from pipeline/:  uv run ../viewer/objects.py    (writes viewer/objects.json, bundled by Vite)
 Rerun after export.py: stars are referred to by row of stars.bin.
@@ -210,7 +210,7 @@ def main():
     nebulae, weak = [], 0
     for r in a2:
         plx, e = num(r["Plx"]), num(r["e_Plx"])
-        if plx is None or e is None or plx < 5 * e:
+        if plx is None or e is None or e >= 0.3 * plx:
             weak += 1
             continue
         b = a1[r["PNG"]]
@@ -221,7 +221,7 @@ def main():
         also = ", ".join(x for x in [pretty(b["OName"]) if key in PN_NAMES else "", MESSIER.get(key, ""), r["PNG"]] if x)
         nebulae.append({"name": name, "also": also, "c": xyz(float(b["RA_ICRS"]), float(b["DE_ICRS"]), d), "d": round(d, 1),
                         "rel": round(e / plx, 4), "r": round(ra_ / 206264.806 * d, 4) if ra_ else None, "rang": ra_})
-    print(f"planetary nebulae: {len(a2)} in table A.2; placed {len(nebulae)} (parallax at least 5 times its error); left out {weak}")
+    print(f"planetary nebulae: {len(a2)} in table A.2; placed {len(nebulae)} (parallax error under 30%); left out {weak}")
 
     out = {"star_count": star_count, "hosts": hosts, "planets": planets, "white_dwarfs": white_dwarfs,
            "black_holes": black_holes, "nebulae": nebulae}
