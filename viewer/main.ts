@@ -4,8 +4,8 @@
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
-import { createStructures, type MarkerLabel } from "./structures";
-import { enter } from "./landing";
+import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
+import { enter, MESSAGE } from "./landing";
 import { loadStars } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
@@ -596,13 +596,15 @@ function qFromRel(rel: number) {
   return Math.max(0, Math.min(255, Math.round((Math.log10(rel) + 3) / 3.5 * 255)));
 }
 const STEPS = [1, 2, 5, 10, Infinity];
+// the Neighbourhood view (1.1): where the camera goes and what it looks at, in parsecs from the Sun
+const NEAR_FROM: V3 = [1221, -662, 576], NEAR_AT: V3 = [-250, 150, -40];
 
 async function main() {
   const canvas = document.getElementById("gpu") as HTMLCanvasElement;
   const loading = document.getElementById("loading")!;
-  if (!navigator.gpu) { loading.textContent = "WebGPU is not available in this browser."; return; }
+  if (!navigator.gpu) { loading.textContent = MESSAGE; return; }
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-  if (!adapter) { loading.textContent = "No WebGPU adapter."; return; }
+  if (!adapter) { loading.textContent = MESSAGE; return; }
   const hasTs = adapter.features.has("timestamp-query");
   const device = await adapter.requestDevice({
     requiredLimits: {
@@ -721,6 +723,7 @@ async function main() {
   // ---------- views ----------
   let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3 } = null;
   function go(view: string) {
+    document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     const from = [...cam.pos] as V3;
     const lookFrom = add3(cam.pos, mul3(forward(), Math.max(len3(sub3(cam.pos, [0, 0, 0])), 50)));
     let to: V3, lookTo: V3;
@@ -729,8 +732,10 @@ async function main() {
       lookTo = meta.named.Betelgeuse ? mul3(norm3(add3(meta.named.Betelgeuse.pos, meta.named.Rigel?.pos ?? [0, 0, 0])), 100) : [-100, -60, -20];
       const ahead = norm3(lookTo);
       to = mul3(ahead, -0.01);   // the Sun dead centre
-    } else if (view === "flight") {
-      to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
+    } else if (view === "near") {
+      // 1.1 (#38): the neighbourhood, NEAR_FROM looking at NEAR_AT: the Local Bubble, the Radcliffe Wave and the
+      // nearby clusters around the Sun
+      to = [...NEAR_FROM] as V3; lookTo = [...NEAR_AT] as V3;
     } else if (view === "top") {
       // issue #27: 50,000 ly above the Sun toward galactic north (+z), looking down at it, the galactic centre (+x)
       // up on screen. A hair toward the anticentre: straight down has no heading, and the camera needs one
@@ -772,7 +777,7 @@ async function main() {
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
     if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (!structs!.escape()) closeCard(); return; }
     if (e.key === "1") go("sun");
-    if (e.key === "2") go("flight");
+    if (e.key === "2") go("near");
     if (e.key === "3") go("out");
     if (e.key === "4") go("top");
     if (e.key === "5") go("side");
@@ -844,7 +849,7 @@ async function main() {
     markersOn = { ...l.markers };
     const p = new URLSearchParams(location.search); p.set("variant", l.key);
     history.replaceState(null, "", "?" + p.toString());
-    document.body.className = l.key;
+    document.body.className = l.key + (params.has("debug") ? " debug" : "");
     uploadColours();
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
   }
@@ -857,20 +862,18 @@ async function main() {
     // ticket #19: the bar shows the zone variant now; L still cycles the close-star looks
   }
   function switchClose(dir: number) { const i = CLOSE.findIndex((c) => c.mode === closeMode); setClose(CLOSE[(i + dir + CLOSE.length) % CLOSE.length].mode); }
-  document.getElementById("prev")!.onclick = () => structs!.switchZones(-1);
-  document.getElementById("next")!.onclick = () => structs!.switchZones(1);
 
   // ticket #11: the info panel, the one place for explanations; minimal text everywhere else
   const infoEl = document.getElementById("info")!;
   const infoOpen = () => !infoEl.classList.contains("hidden");
-  function toggleInfo() { infoEl.classList.toggle("hidden"); document.getElementById("infobtn")!.classList.toggle("on", infoOpen()); updateCertaintyCount(); }
-  document.getElementById("infobtn")!.onclick = toggleInfo;
+  function toggleInfo() { infoEl.classList.toggle("hidden"); if (infoOpen()) closePanels(); updateCertaintyCount(); }
+  document.getElementById("infobtn")!.onclick = () => { if (!infoOpen()) toggleInfo(); else closePanels(); };
   (infoEl.querySelector(".x") as HTMLButtonElement).onclick = toggleInfo;
 
   function certaintyLabel() {
     if (look.slider === "steps") return "";
     if (sliderPos >= 100) return "Every star with a positive parallax";
-    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only"; // owner's call 2026-12-19
+    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only: error up to 10%"; // owner's call 2026-12-19; the % since 1.1
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }
@@ -918,15 +921,12 @@ async function main() {
       inp.value = String(sliderPos);
       inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); if (widened) { widened = null; showWidened(); renderCard(); } };
       const c = document.createElement("span"); c.className = "count";
-      if (look.slider === "vertical") box.append(lab, inp, c); else box.append(inp, lab, c);
-      if (look.key === "D") {
-        const t = document.createElement("button");
-        t.textContent = certaintyColour ? "Colour: certainty" : "Colour: true";
-        t.title = "Switch between true colour and how sure the distance is (C)";
-        t.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
-        box.append(t);
-      }
+      // 1.1: what the slider keeps and how many, the slider, then its two ends
+      const e0 = document.createElement("span"); e0.className = "end"; e0.textContent = "Surest distances";
+      const e1 = document.createElement("span"); e1.className = "end"; e1.textContent = "Every star";
+      box.append(lab, c, inp, e0, e1);
     }
+    document.getElementById("colourbtn")!.classList.toggle("on", certaintyColour);
     updateCertaintyCount();
   }
   function toggleAllMarkers() {
@@ -934,36 +934,27 @@ async function main() {
     for (const k of Object.keys(markersOn) as MarkerKey[]) markersOn[k] = !anyOn && k !== "constellations"; // retired: Orion and Big Dipper
     buildMarkers();
   }
+  // 1.1 (#38): one Show list in the menu for the markers and the structure kinds; each carries a dot in the colour it
+  // is drawn in (markers are white). The everyday layers first, the rest under More.
+  type Layer = [kind: "m", key: MarkerKey, name: string] | [kind: "s", key: Kind, name: string];
+  const SHOW_MAIN: Layer[] = [["s", "const", "Constellations"], ["m", "labels", "Star names"], ["m", "rings", "Distance rings"],
+    ["s", "arms", "Spiral arms"], ["s", "bubble", "Local Bubble"], ["m", "centre", "Galactic centre"], ["m", "sun", "Sun"]];
+  const SHOW_MORE: Layer[] = [["s", "glob", "Globular clusters"], ["s", "open", "Open clusters"], ["s", "assoc", "Young associations"],
+    ["s", "cloud", "Star-forming clouds"], ["s", "wave", "Radcliffe Wave"], ["m", "grid", "Longitude lines"]];
   function buildMarkers() {
-    const box = document.getElementById("markers")!;
-    box.innerHTML = "";
-    if (look.key === "D") {
-      const row = document.createElement("div"); row.style.display = "flex"; row.style.gap = "6px";
-      const all = document.createElement("button"); all.textContent = "Markers";
-      if (Object.values(markersOn).some((v) => v)) all.classList.add("on");
-      all.title = "All markers on or off (M)";
-      all.onclick = toggleAllMarkers;
-      const more = document.createElement("button"); more.textContent = markersOpen ? "▾" : "▸";
-      more.onclick = () => { markersOpen = !markersOpen; buildMarkers(); };
-      row.append(all, more); box.append(row);
-      if (!markersOpen) return;
-      // the old Orion and Big Dipper figures are gone from the list: the constellations are a structure kind now
-      for (const k of ["sun", "centre", "rings", "grid", "labels"] as MarkerKey[]) {
+    for (const [id, list] of [["show", SHOW_MAIN], ["showmore", SHOW_MORE]] as const) {
+      const box = document.getElementById(id)!;
+      box.innerHTML = "";
+      for (const [kind, key, name] of list) {
         const l = document.createElement("label");
-        const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
-        cb.onchange = () => { markersOn[k] = cb.checked; buildMarkers(); };
-        l.append(cb, " " + MARKER_NAMES[k]);
+        const cb = document.createElement("input"); cb.type = "checkbox";
+        cb.checked = kind === "m" ? markersOn[key as MarkerKey] : !!structs?.layerOn(key as Kind);
+        cb.onchange = () => { if (kind === "m") markersOn[key as MarkerKey] = cb.checked; else structs?.setLayer(key as Kind, cb.checked); };
+        const dot = document.createElement("span"); dot.className = "dot" + (kind === "s" ? " k" : "");
+        dot.style.background = kind === "s" ? `rgb(${KIND_COLOUR[key as Kind]})` : "#fff";
+        l.append(cb, dot, name);
         box.append(l);
       }
-      return;
-    }
-    const keysShown: MarkerKey[] = look.key === "C" ? ["sun", "centre", "rings", "grid", "labels"] : ["sun", "centre", "rings", "labels"];
-    for (const k of keysShown) {
-      const l = document.createElement("label");
-      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = markersOn[k];
-      cb.onchange = () => { markersOn[k] = cb.checked; };
-      l.append(cb, " " + MARKER_NAMES[k]);
-      box.append(l);
     }
   }
   let expInput: HTMLInputElement | null = null, expAuto: HTMLButtonElement | null = null;
@@ -1039,8 +1030,7 @@ async function main() {
     const el = document.getElementById("legend")!;
     if (look.key === "D") {
       el.classList.toggle("hidden", !certaintyColour);
-      el.innerHTML = `How sure the distance is<div class="bar" style="background:linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020)"></div>` +
-        `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
+      el.innerHTML = `Distance error<div class="bar"></div><div class="ends"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
       return;
     }
     if (look.key !== "C") { el.classList.add("hidden"); return; }
@@ -1090,6 +1080,7 @@ async function main() {
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => N, forward,
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
+    onLayers: () => buildMarkers(),
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
@@ -1281,7 +1272,7 @@ async function main() {
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
       const dly = len3(cam.pos) * PC_IN_LY;
-      where.textContent = dly < 0.01 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
+      where.textContent = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }
     frameN++;
     requestAnimationFrame(frame);
@@ -1335,8 +1326,8 @@ async function main() {
 
   // ---------- numbers in words ----------
   const esc = (s: unknown) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
-  const num = (v: number, d = 2) => Number.isFinite(v) ? v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "–";
-  const sig = (v: number, n = 3) => Number.isFinite(v) ? Number(v.toPrecision(n)).toLocaleString("en", { maximumFractionDigits: 12 }) : "–";
+  const num = (v: number, d = 2) => Number.isFinite(v) ? v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d }) : "";
+  const sig = (v: number, n = 3) => Number.isFinite(v) ? Number(v.toPrecision(n)).toLocaleString("en", { maximumFractionDigits: 12 }) : "";
   function lyOf(pc: number) {
     if (!Number.isFinite(pc)) return "no far limit";
     const l = pc * PC_IN_LY;
@@ -1425,7 +1416,7 @@ async function main() {
     if (r.distance_near_pc) out.push(["Range from the stated error alone", `${lyOf(r.distance_near_pc)} to ${lyOf(r.distance_far_pc)} ly`, `1000 ÷ (parallax ± stated error), one standard deviation.`]);
     out.push(["How sure", `within ${pctStr(f.rel)}`, `Allowed error ÷ parallax. Drawn at the default slider when 10% or less.`]);
     if (r.colour_index !== undefined) out.push(["Colour index", `${num(r.colour_index, 3)}`, `From ${esc(r.colour_from)}${r.colour_from === "bp_rp" ? " (Gaia BP − RP)" : ""}.`]);
-    if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index through the recipe's colour–temperature relation; the drawn colour is a black body at this temperature.`]);
+    if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
     if (r.v_mag !== undefined) out.push(["Brightness seen from the Sun", `V ${num(r.v_mag, 2)}`, `From ${esc(r.v_from)}${r.v_from === "g_and_colour" ? " (G converted with the colour)" : ""}. No dust correction.`]);
     if (r.abs_mag_v !== undefined) out.push(["Brightness at 10 pc", `V ${num(r.abs_mag_v, 2)}`, `V − 5 log₁₀(distance ÷ 10 pc).`]);
     out.push(["Placement", `x ${sig(r.x, 5)}, y ${sig(r.y, 5)}, z ${sig(r.z, 5)} pc`, `Sun-centred galactic: x toward the galaxy's centre, z toward its north pole. From position and distance.`]);
@@ -1461,7 +1452,7 @@ async function main() {
         ? der.map(([l, v, how]) => `<p><b>${l}: ${v}.</b> <span class="how">${how}</span></p>`).join("")
         : `<table class="der">${der.map(([l, v, how]) => `<tr><td>${l}</td><td class="n">${v}</td></tr><tr class="how"><td colspan="2">${how}</td></tr>`).join("")}</table>`}
       <h3>Published values</h3>${table3(published(r))}
-      <h3>Provenance</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <h3>Source</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
       <div class="links">${linksHtml(f)}</div>`;
   }
   function tag(r: Rec) {
@@ -1496,19 +1487,17 @@ async function main() {
   let widened: null | { row: number; from: number; to: number; name: string } = null;
 
   function tagD(r: Rec) {
-    const f = facts(r), h = hows(r, f);
+    const f = facts(r);
     const L = lumOf(r.abs_mag_v);
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
-    const w = widened && selected && widened.row === selected.row
-      ? `<div class="t3"${tip("The certainty slider was widened to show this star.")}>Hidden at ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))}: sure only within ${pctStr(f.rel)}</div>` : "";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2"${tip(h["Distance range the atlas vouches for"] ?? "")}>${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
-      <div class="t2"${tip(h["How sure"] ?? "")}>${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
-      <div class="t2"${tip(h["Brightness seen from the Sun"] ?? "")}>V ${num(r.v_mag, 1)}, ${eye}</div>
-      <div class="t2"${tip(h["Temperature"] ?? "")}>${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(r.hip_sptype)}` : ""}</div>
-      <div class="t2"${tip("Light in the V band compared with the Sun's, from the brightness at 10 pc.")}>${lumStr(L)}</div>
-      <div class="t2 dimmer">${esc(r.catalogue)}</div>${w}
+      <div class="t2">${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
+      <div class="t2">${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
+      <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
+      <div class="t2">${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
+      <div class="t2">${lumStr(L)}</div>
+      <div class="t2 dimmer">${esc(r.catalogue)}</div>
       <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
@@ -1518,15 +1507,17 @@ async function main() {
     const lo = f.near * 0.85, hi = far * 1.08;
     const X = (pc: number) => 10 + (Math.min(pc, hi) - lo) / (hi - lo) * (W - 20);
     const sn = r.distance_near_pc, sf = r.distance_far_pc ?? Infinity;   // null: no far limit
+    // the end values only when they clear the centre one (they printed on top of each other)
+    const ends = X(f.d) - X(f.near) >= 40 && (!Number.isFinite(f.far) || X(far) - X(f.d) >= 40);
     return `<svg class="viz" width="${W}" height="46" viewBox="0 0 ${W} 46">
       <line x1="10" y1="20" x2="${W - 10}" y2="20" stroke="#3a4150"/>
       <g${tip(h["Distance range the atlas vouches for"] ?? "")}><rect x="${X(f.near)}" y="13" width="${X(far) - X(f.near)}" height="14" rx="3" fill="rgba(140,190,255,0.22)"/>
       ${Number.isFinite(f.far) ? "" : `<text x="${W - 12}" y="24" fill="#8b94a3" font-size="10" text-anchor="end">no far limit</text>`}</g>
       ${sn ? `<g${tip(h["Range from the stated error alone"] ?? "")}><rect x="${X(sn)}" y="16" width="${Math.max(1, X(sf) - X(sn))}" height="8" rx="2" fill="rgba(140,190,255,0.55)"/></g>` : ""}
       <g${tip(h["Distance"] ?? "")}><line x1="${X(f.d)}" y1="8" x2="${X(f.d)}" y2="32" stroke="#fff" stroke-width="2"/></g>
-      <text x="${X(f.near)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(f.near)}</text>
-      <text x="${X(f.d)}" y="44" fill="#d8dce4" font-size="10" text-anchor="middle">${lyOf(f.d)}</text>
-      ${Number.isFinite(f.far) ? `<text x="${X(far)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(far)} ly</text>` : ""}
+      ${ends ? `<text x="${X(f.near)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(f.near)}</text>` : ""}
+      <text x="${X(f.d)}" y="44" fill="#d8dce4" font-size="10" text-anchor="middle">${lyOf(f.d)}${ends ? "" : " ly"}</text>
+      ${ends && Number.isFinite(f.far) ? `<text x="${X(far)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(far)} ly</text>` : ""}
     </svg>`;
   }
   function skyViz(r: Rec) {
@@ -1553,15 +1544,13 @@ async function main() {
     const P = (x: number, y: number) => [80 - (y - cy) / ext * 70, 42 - (x - cx) / ext * 38];
     void S;
     const [ux, uy] = P(0, 0), [gx, gy] = P(R0, 0), [stx, sty] = P(r.x, r.y);
-    const scaleLy = local ? ext * PC_IN_LY : 50000;
     return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(local
       ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up. The box is ${lyOf(ext * 2)} light-years wide.`
       : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(Math.hypot(r.x - R0, r.y))} light-years from the centre.`)}>
-      ${local ? `<line x1="80" y1="42" x2="80" y2="6" stroke="#5a6478" stroke-dasharray="2 3"/><text x="84" y="12" fill="#8b94a3" font-size="9">to the centre</text>`
+      ${local ? `<line x1="80" y1="42" x2="80" y2="6" stroke="#5a6478" stroke-dasharray="2 3"/>`
               : `<circle cx="${gx}" cy="${gy}" r="34" fill="rgba(255,220,180,0.04)" stroke="#3a4150"/><circle cx="${gx}" cy="${gy}" r="2" fill="#ffc890"/>`}
       <circle cx="${ux}" cy="${uy}" r="2.5" fill="none" stroke="#ffdc8c"/>
       <circle cx="${stx}" cy="${sty}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-      <text x="4" y="80" fill="#6c7484" font-size="9">${local ? "" : `${scaleLy.toLocaleString("en")} ly across`}</text>
     </svg>`;
   }
   function tempViz(r: Rec, h: Record<string, string>) {
@@ -1585,11 +1574,11 @@ async function main() {
       <g${tip(h["Brightness seen from the Sun"] ?? "")}><line x1="6" y1="12" x2="${W - 6}" y2="12" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
       <line x1="6" y1="12" x2="${mx(6.5)}" y2="12" stroke="#5a6478" stroke-width="4" stroke-linecap="round"/>
       <text x="${mx(6.5) + 3}" y="5" fill="#6c7484" font-size="9">eye limit</text>
-      <circle cx="${mx(r.v_mag)}" cy="12" r="4" fill="#fff"/><text x="6" y="25" fill="#6c7484" font-size="9">seen from the Sun</text></g>
+      <circle cx="${mx(r.v_mag)}" cy="12" r="4" fill="#fff"/></g>
       <g${tip(`${h["Brightness at 10 pc"] ?? ""} Compared with the Sun's ${num(4.83, 2)}: ${lumStr(L)}.`)}><line x1="6" y1="42" x2="${W - 6}" y2="42" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
       <line x1="${lx(1)}" y1="36" x2="${lx(1)}" y2="48" stroke="#ffdc8c"/><text x="${lx(1) + 3}" y="35" fill="#8b94a3" font-size="9">Sun</text>
       <circle cx="${lx(L)}" cy="42" r="4" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-      <text x="6" y="58" fill="#6c7484" font-size="9">light given off</text><text x="${W - 6}" y="58" fill="#8b94a3" font-size="9" text-anchor="end">${lumStr(L)}</text></g>
+      <text x="${W - 6}" y="58" fill="#8b94a3" font-size="9" text-anchor="end">${lumStr(L)}</text></g>
     </svg>`;
   }
   function plxViz(r: Rec, f: ReturnType<typeof facts>, h: Record<string, string>) {
@@ -1600,9 +1589,9 @@ async function main() {
     const X = (v: number) => 10 + (v - (lo - pad)) / (hi - lo + 2 * pad) * (W - 20);
     return `<svg class="viz" width="${W}" height="62" viewBox="0 0 ${W} 62">
       <g${tip(`Published parallax ${num(pub, 4)} ± ${num(perr, 4)} mas (one standard deviation).`)}><line x1="${X(pub - perr)}" y1="14" x2="${X(pub + perr)}" y2="14" stroke="#9aa3b3" stroke-width="2"/>
-      <circle cx="${X(pub)}" cy="14" r="3" fill="#9aa3b3"/><text x="10" y="9" fill="#6c7484" font-size="9">published</text></g>
+      <circle cx="${X(pub)}" cy="14" r="3" fill="#9aa3b3"/></g>
       <g${tip(`${h["Corrected parallax"] ?? h["Parallax used"] ?? ""} ${h["Allowed parallax error"] ?? ""}`)}><rect x="${X(f.plx - f.allowed)}" y="30" width="${X(f.plx + f.allowed) - X(f.plx - f.allowed)}" height="8" rx="3" fill="rgba(140,190,255,0.3)"/>
-      <circle cx="${X(f.plx)}" cy="34" r="3.5" fill="#fff"/><text x="10" y="27" fill="#6c7484" font-size="9">${f.gaia ? "corrected, with the error the atlas allows" : "used, with the error the atlas allows"}</text></g>
+      <circle cx="${X(f.plx)}" cy="34" r="3.5" fill="#fff"/></g>
       <text x="${X(lo - pad * 0.8)}" y="56" fill="#6c7484" font-size="9">${num(lo, 3)}</text><text x="${X(hi + pad * 0.8)}" y="56" fill="#6c7484" font-size="9" text-anchor="end">${num(hi, 3)} mas</text>
     </svg>`;
   }
@@ -1623,17 +1612,16 @@ async function main() {
         <div><h3>Brightness</h3><div class="vn">V ${num(r.v_mag, 2)}</div>${brightViz(r, h)}</div>
       </div>
       <h3>Parallax</h3>${plxViz(r, f, h)}
-      <h3>Published values</h3><table class="pub">${pub.map(([l, v, e, u]) => `<tr${tip(u ? `Unit: ${u}` : l)}><td>${l}</td><td class="n">${v}</td><td class="n">${e ? "± " + e : ""}</td></tr>`).join("")}</table>
-      <h3>Provenance</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <h3>Published values</h3><table class="pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>
+      <h3>Source</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
       <div class="links">${linksHtml(f)}</div>`;
   }
   const SUN_REC = { sun: true };
   function sunTag() {
     return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
-      <div class="t2">The atlas's origin: every distance is measured from here.</div>
       <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
       <div class="t2">5,772 K, absolute V 4.83</div>
-      <div class="t2 dimmer">Not a catalogued star; drawn so it can be found.</div><div class="tagbtns"><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
+      <div class="tagbtns"><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
   // one tooltip for everything that carries data-tip, SVG parts included
@@ -1664,8 +1652,8 @@ async function main() {
     document.body.classList.toggle("widened", !!widened);
     if (!widened) { noteEl.classList.add("hidden"); return; }
     noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<span>Widened from ${Math.abs(widened.from - 90) < 0.25 ? "Measured only" : pctStr(relFromSlider(widened.from))} to ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
-      <button class="back">Put back</button><button class="ok" title="Keep it">×</button>`;
+    noteEl.innerHTML = `<span>Slider at ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
+      <button class="back">Put back</button><button class="ok">OK</button>`;
     noteEl.querySelector<HTMLButtonElement>(".back")!.onclick = () => { const f = widened!.from; widened = null; showWidened(); animateSlider(f); renderCard(); };
     noteEl.querySelector<HTMLButtonElement>(".ok")!.onclick = () => { widened = null; showWidened(); renderCard(); };
   }
@@ -1733,7 +1721,8 @@ async function main() {
     catch (e) {
       // a record that cannot be read must say so, not hang on "Reading the record"
       if (selected?.row !== row) return;
-      selected.rec = { catalogue: "?", error: `The record for row ${row} could not be read (${(e as Error).message}).` };
+      console.error(e);
+      selected.rec = { catalogue: "?", error: "This star's record could not be loaded." };
       renderCard(); return;
     }
     if (selected?.row !== row) return;
@@ -1913,6 +1902,77 @@ async function main() {
     if (to !== null) { widened = { row: h.row, from: sliderPos, to, name: h.label }; animateSlider(to); showWidened(); }
     openRow(h.row, "jump");
   }
+
+  // ---------- the dock (1.1, #38): the menu and places open above their buttons; one open at a time ----------
+  const menuEl = document.getElementById("menu")!, placesEl = document.getElementById("places")!, ctlEl = document.getElementById("controls")!;
+  const menuBtn = document.getElementById("menubtn")!, placesBtn = document.getElementById("placesbtn")!;
+  function anchor(panel: HTMLElement, btn: HTMLElement) {
+    if (matchMedia("(max-width: 700px)").matches) { panel.style.left = ""; panel.style.transform = ""; return; }
+    const r = btn.getBoundingClientRect(), w = panel.offsetWidth;
+    panel.style.left = `${Math.max(12, Math.min(innerWidth - 12 - w, r.left + r.width / 2 - w / 2))}px`;
+  }
+  function closePanels() {
+    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn], [ctlEl, null]] as const) { p.classList.add("hidden"); b?.classList.remove("on"); }
+  }
+  function togglePanel(panel: HTMLElement, btn: HTMLElement) {
+    const open = panel.classList.contains("hidden");
+    closePanels();
+    if (!open) return;
+    if (infoOpen()) toggleInfo();
+    panel.classList.remove("hidden"); btn.classList.add("on"); anchor(panel, btn);
+  }
+  menuBtn.onclick = (e) => { e.stopPropagation(); togglePanel(menuEl, menuBtn); };
+  placesBtn.onclick = (e) => { e.stopPropagation(); togglePanel(placesEl, placesBtn); };
+  document.addEventListener("pointerdown", (e) => {
+    const t = e.target as Node;
+    if (![menuEl, placesEl, ctlEl, menuBtn, placesBtn].some((x) => x.contains(t))) closePanels();
+  });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") closePanels(); });
+  document.getElementById("colourbtn")!.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
+  // the controls card; issue #46 shows it on a first visit and adds its own button
+  document.getElementById("ctlbtn")!.onclick = () => {
+    const phone = matchMedia("(max-width: 700px)").matches;
+    const rows = phone
+      ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"]]
+      : [["Drag", "Turn"], ["Wheel", "Move forward or back"], ["W A S D", "Move, Shift for faster"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], ["1 to 5", "Views"], ["/", "Search"]];
+    ctlEl.innerHTML = `<button class="x" title="Close (Esc)">×</button><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+    closePanels(); ctlEl.classList.remove("hidden");
+    ctlEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => ctlEl.classList.add("hidden");
+  };
+  // places to look at: a starting list until the real one (issue #45). Each goes through the search, structures
+  // first; an entry the search cannot find is left out of the list
+  const PLACES: [string, string][] = [
+    ["Sirius", "The brightest star in our sky, 8.6 light-years away"],
+    ["Proxima Centauri", "The nearest star to the Sun, 4.2 light-years"],
+    ["Betelgeuse", "The red supergiant at Orion's shoulder"],
+    ["Polaris", "The North Star"],
+    ["Pleiades", "The Seven Sisters, a young cluster 440 light-years away"],
+    ["Omega Centauri", "The biggest globular cluster, 17,000 light-years away"],
+    ["Galactic centre", "Where the galaxy turns round, 26,000 light-years away"],
+  ];
+  async function findPlace(name: string): Promise<Rec | null> {
+    const st = structs?.search(name).find((x) => x.label.toLowerCase() === name.toLowerCase());
+    if (st) return { structure: st.id, label: st.label };
+    try {
+      const r = await (await fetch(`/api/search?q=${encodeURIComponent(name)}`)).json();
+      return Array.isArray(r) ? r.find((h: Rec) => h.row !== null && h.row !== undefined) ?? null : null;
+    } catch { return null; }
+  }
+  function buildPlaces() {
+    placesEl.innerHTML = "";
+    for (const [name, line] of PLACES) {
+      const b = document.createElement("button"); b.className = "place hidden";
+      b.innerHTML = `<b>${esc(name)}</b><span>${esc(line)}</span>`;
+      findPlace(name).then((h) => {
+        if (!h) return;
+        b.classList.remove("hidden");
+        b.onclick = () => { closePanels(); choose(h); };
+      });
+      placesEl.append(b);
+    }
+  }
+  // the structures arrive after the first frame: build the list once they can be searched
+  setTimeout(buildPlaces, 1500);
 
   (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; } }; // for headless checks
   setLook(look);

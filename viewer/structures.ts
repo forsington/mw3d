@@ -30,7 +30,8 @@ const KINDS: { k: Kind; name: string; colour: string }[] = [
   { k: "arms", name: "Spiral arms and bar", colour: "150,165,200" },
 ];
 const COL: Record<Kind, string> = Object.fromEntries(KINDS.map((k) => [k.k, k.colour])) as Record<Kind, string>;
-const kindOne = (it: Item) => it.extra?.centre ? "Centre of the galaxy" : KIND_ONE[it.kind];
+export const KIND_COLOUR = COL;
+const kindOne = (it: Item) => it.extra?.centre ? "Sagittarius A*" : KIND_ONE[it.kind];
 const KIND_ONE: Record<Kind, string> = {
   const: "Constellation", glob: "Globular cluster", open: "Open cluster", assoc: "Young association", cloud: "Star-forming cloud",
   wave: "Gas structure", bubble: "Cavity in the gas", arms: "Model of the galaxy",
@@ -97,6 +98,8 @@ export type Ctx = {
   // a constellation is a figure on the sky: back to the Sun, turned toward it, the view narrowed to fit it
   frameSky(dir: V3, halfAngle: number): void;
   canvas: HTMLCanvasElement;
+  // a kind was switched on or off here (K, or a search for a hidden kind): the Show list redraws
+  onLayers(): void;
 };
 
 const FAMOUS = new Set([
@@ -138,7 +141,6 @@ export function createStructures(ctx: Ctx) {
   const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels")?.toUpperCase())?.key ?? "B") as TakeKey; // the owner picked B (2026-12-20)
   // on at the start (owner, 2026-12-20): constellations, the Local Bubble, the spiral arms and bar
   const on: Record<Kind, boolean> = { const: true, glob: false, open: false, assoc: false, cloud: false, wave: false, bubble: true, arms: true };
-  let open = false;
   let data: Data | null = null;
   const items: Item[] = [];
   let hovered: Item | null = null, picked: Item | null = null;
@@ -246,30 +248,8 @@ export function createStructures(ctx: Ctx) {
     buildPanel();
   }
 
-  // ---------- the panel of kinds, kept just under the markers panel ----------
-  const markersEl = document.getElementById("markers")!;
-  new ResizeObserver(() => { document.getElementById("structures")!.style.top = `${markersEl.getBoundingClientRect().bottom + 8}px`; }).observe(markersEl);
-  function buildPanel() {
-    const box = document.getElementById("structures")!;
-    box.innerHTML = "";
-    const row = document.createElement("div"); row.style.display = "flex"; row.style.gap = "6px";
-    const all = document.createElement("button"); all.textContent = "Structures";
-    if (Object.values(on).some((v) => v)) all.classList.add("on");
-    all.title = "All structure kinds on or off (K)";
-    all.onclick = toggleAll;
-    const more = document.createElement("button"); more.textContent = open ? "▾" : "▸";
-    more.onclick = () => { open = !open; buildPanel(); };
-    row.append(all, more); box.append(row);
-    if (!open) return;
-    for (const k of KINDS) {
-      const l = document.createElement("label");
-      const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = on[k.k];
-      cb.onchange = () => { on[k.k] = cb.checked; if (picked && !on[picked.kind]) unpick(); buildPanel(); };
-      const sw = document.createElement("span"); sw.className = "sw"; sw.style.background = `rgb(${k.colour})`;
-      l.append(cb, sw, k.name);
-      box.append(l);
-    }
-  }
+  // the Show list is in the menu, built by main.ts (1.1)
+  function buildPanel() { ctx.onLayers(); }
   function toggleAll() {
     const any = Object.values(on).some((v) => v);
     for (const k of Object.keys(on) as Kind[]) on[k] = !any;
@@ -282,8 +262,6 @@ export function createStructures(ctx: Ctx) {
     zones = z;
     const p = new URLSearchParams(location.search); p.set("zones", z);
     history.replaceState(null, "", "?" + p.toString());
-    const v = ZONES.find((x) => x.key === z)!;
-    document.getElementById("vlabel")!.textContent = `Zones: ${v.key} ${v.name}`;
   }
   function switchZones(dir: number) {
     const i = ZONES.findIndex((z) => z.key === zones);
@@ -311,7 +289,7 @@ export function createStructures(ctx: Ctx) {
     if (it.kind === "const") { const s = constStats(it); return s.hidden ? `${s.hidden} of ${s.segs} lines lack a drawn star` : `${s.stars} stars`; }
     if (it.kind === "bubble") return "Edge 250 to 1,000 light-years from the Sun";
     if (it.extra?.centre) return ly(len3(it.c));
-    if (it.kind === "arms") return "Model, not a catalogue";
+    if (it.kind === "arms") return "Fitted model";
     return ly(len3(it.c));
   }
   function infoHtml(it: Item) {
@@ -322,8 +300,7 @@ export function createStructures(ctx: Ctx) {
     if (it.kind === "const") {
       const s = constStats(it);
       rows.push(`${s.stars} stars, ${s.segs} lines`);
-      if (s.hidden) rows.push(`${s.hidden} lines reach a star the slider leaves out (${s.gone} stars). Widen the slider to draw them.`);
-      how = zones === "A" ? "A dashed line ends at a hollow ring where a hidden star is." : zones === "B" ? "A line fades out towards a hidden star." : "A line to a hidden star is left out.";
+      if (s.hidden) rows.push(`${s.hidden} lines end at hidden stars.`);
       source = "Stellarium modern_iau figures (Sky & Telescope for the IAU), CC BY-SA 4.0";
     } else if (it.kind === "glob") {
       rows.push(`${ly(d)} from the Sun`, `Half its mass within ${ly(it.r1!)}`, `Tidal radius ${ly(it.r2!)}`);
@@ -356,14 +333,13 @@ export function createStructures(ctx: Ctx) {
       how = "A point where the black hole Sagittarius A* sits, at the distance the atlas uses for the centre.";
       source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
     } else {
-      if (it.name === "Bar") { rows.push("Half-length 16,000 light-years, about 30 degrees to the line from the Sun to the centre"); source = "Wegg et al. 2015"; }
-      else { rows.push(`About ${ly(it.extra!.width * 1000)} wide`); source = "Reid et al. 2019, log-periodic fit to masers"; }
-      how = "A model fitted to tracers, drawn only when pulled out.";
+      if (it.name === "Bar") { rows.push("Half-length 16,000 light-years, about 30 degrees to the line from the Sun to the centre"); source = "Wegg et al. 2015"; how = "A model fitted to red clump stars."; }
+      else { rows.push(`About ${ly(it.extra!.width * 1000)} wide`); source = "Reid et al. 2019, log-periodic fit to masers"; how = "A model fitted to masers."; }
     }
     return `<div class="h"><span class="sw" style="background:rgb(${COL[it.kind]})"></span><b>${esc(it.name)}</b></div>
-      <div class="k">${kindOne(it)}${it.also ? `, ${esc(it.also)}` : ""}</div>
+      <div class="k">${kindOne(it)}${it.also && !it.extra?.centre ? `, ${esc(it.also)}` : ""}</div>
       ${rows.map((r) => `<div>${esc(r)}</div>`).join("")}
-      <div class="how">${esc(how)}</div>${src(esc(source))}`;
+      ${how ? `<div class="how">${esc(how)}</div>` : ""}${src(esc(source))}`;
   }
 
   const tipEl = document.getElementById("stip")!, infoEl = document.getElementById("sinfo")!;
@@ -815,6 +791,8 @@ export function createStructures(ctx: Ctx) {
     draw,
     switchZones,
     toggleAll,
+    layerOn(k: Kind) { return on[k]; },
+    setLayer(k: Kind, v: boolean) { on[k] = v; if (picked && !on[picked.kind]) unpick(); },
     // a click on the canvas: true when it picked a structure (then the star pick is skipped)
     click(): boolean {
       if (!hovered) return false;
