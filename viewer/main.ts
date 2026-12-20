@@ -8,6 +8,7 @@ import { createStructures, type MarkerLabel } from "./structures";
 import { enter } from "./landing";
 import { loadStars } from "./loading";
 import { createDrawBudget } from "./budget";
+import { clippedPath } from "./clip";
 
 type Meta = {
   count: number;
@@ -1086,7 +1087,7 @@ async function main() {
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => N, forward,
-    jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, canvas,
+    jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
@@ -1097,14 +1098,7 @@ async function main() {
     return [(cx / cw * 0.5 + 0.5) * canvas.clientWidth, (0.5 - cy / cw * 0.5) * canvas.clientHeight];
   }
   function polyline(pts: V3[], m: Float64Array) {
-    let d = "", pen = false;
-    for (const p of pts) {
-      const s = project(p, m);
-      if (!s || Math.abs(s[0]) > 1e5 || Math.abs(s[1]) > 1e5) { pen = false; continue; }
-      d += (pen ? "L" : "M") + s[0].toFixed(1) + " " + s[1].toFixed(1);
-      pen = true;
-    }
-    return d;
+    return clippedPath(pts.map((p) => project(p, m)), canvas.clientWidth, canvas.clientHeight);
   }
   const circle = (c: V3, r: number, n = 128): V3[] => Array.from({ length: n + 1 }, (_, i) => {
     const a = i / n * 2 * Math.PI; return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a), c[2]] as V3;
@@ -1784,6 +1778,18 @@ async function main() {
     const toPos = stopPoint(target, at);
     const far = len3(sub3(target, cam.pos));
     flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true };
+  }
+  // a constellation (double-click or search): fly back to the Sun, turn toward the figure and narrow the view to fit it
+  function frameSky(dir: V3, halfAngle: number) {
+    anim = null;
+    const target = mul3(dir, 100), toPos = mul3(dir, 0.002); // just past the Sun, so its glow is behind the view
+    const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+    // the figure fills about 70 % of the shorter side; the field of view is vertical
+    const vHalf = aspect >= 1 ? halfAngle / 0.7 : Math.atan(Math.tan(halfAngle / 0.7) / aspect);
+    const fov1 = Math.max(10 * Math.PI / 180, Math.min(100 * Math.PI / 180, 2 * vHalf));
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1, len3(sub3(target, cam.pos)))));
+    const far = len3(cam.pos);
+    flight = { t0: performance.now(), dur: 1400 + Math.min(2600, 600 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1, move: true };
   }
   function stepFlight(now: number) {
     if (!flight) return;

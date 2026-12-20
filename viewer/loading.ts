@@ -8,6 +8,7 @@ import { openStars } from "./starcache";
 
 type Take = "A" | "B" | "C";
 const asked = new URLSearchParams(location.search).get("bar")?.toUpperCase();
+const slow = new URLSearchParams(location.search).has("slow");
 const take: Take = asked === "A" || asked === "B" || asked === "C" ? asked : "C";
 
 const MIB = 1048576;
@@ -108,7 +109,8 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
   for (;;) {
     try {
       // #29: the first try goes through Cache Storage (a returning visitor revalidates, downloads nothing); a retry resumes
-      const res = off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : await openStars();
+      // ?slow: preview the bar as a first-time visitor on a slower line sees it (no cache, about 20 MB/s)
+      const res = off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : slow ? await fetch(url, { cache: "no-store" }) : await openStars();
       if (!res.ok || !res.body) throw new Error(`${url}: HTTP ${res.status}`);
       let skip = res.status === 206 ? 0 : off; // the server sent the whole file again: read past what is in
       const reader = res.body.getReader();
@@ -121,6 +123,7 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
         if (carry.length) { const c = new Uint8Array(carry.length + chunk.length); c.set(carry); c.set(chunk, carry.length); chunk = c; }
         const usable = chunk.length - (chunk.length % 16);
         if (usable) { onData(chunk.subarray(0, usable), off); off += usable; show(); }
+        if (slow && usable) await new Promise((r) => setTimeout(r, usable / 20e3));
         carry = chunk.slice(usable);
       }
       if (off < total) throw new Error(`${url}: ended at ${off} of ${total} bytes`);

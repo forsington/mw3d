@@ -1,3 +1,4 @@
+import { clippedPath } from "./clip";
 // PROTOTYPE (ticket #19, throwaway): how are structures labelled, and how are their zones drawn?
 // Three variants on the floating bar (?zones=A|B|C, ← →):
 //   A Outlines  every zone drawn as a thin wireframe, every label on (crowding culled)
@@ -93,6 +94,8 @@ export type Ctx = {
   starCount(): number;
   forward(): V3;
   jump(target: V3, at: number): void;
+  // a constellation is a figure on the sky: back to the Sun, turned toward it, the view narrowed to fit it
+  frameSky(dir: V3, halfAngle: number): void;
   canvas: HTMLCanvasElement;
 };
 
@@ -132,7 +135,7 @@ function textWidth(s: string, size: number, italic: boolean, caps: boolean) {
 export function createStructures(ctx: Ctx) {
   const params = new URLSearchParams(location.search);
   let zones: ZoneKey = (ZONES.find((z) => z.key === params.get("zones"))?.key ?? "A") as ZoneKey;
-  const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels"))?.key ?? "A") as TakeKey;
+  const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels")?.toUpperCase())?.key ?? "A") as TakeKey;
   const on: Record<Kind, boolean> = { const: true, glob: true, open: true, assoc: true, cloud: true, wave: true, bubble: true, arms: true };
   let open = false;
   let data: Data | null = null;
@@ -375,6 +378,16 @@ export function createStructures(ctx: Ctx) {
   function fly() {
     if (!picked) return;
     const it = picked;
+    if (it.kind === "const" && it.lines && data) {
+      const dirs = [...new Set(it.lines.flat())].map((h) => data!.constellation_stars[h]).filter(Boolean)
+        .map((s) => { const p: V3 = [s[1], s[2], s[3]]; return mul3(p, 1 / (len3(p) || 1)); });
+      if (dirs.length) {
+        const m = dirs.reduce((a, p) => add3(a, p), [0, 0, 0] as V3), dir = mul3(m, 1 / (len3(m) || 1));
+        const half = Math.max(...dirs.map((p) => Math.acos(Math.max(-1, Math.min(1, p[0] * dir[0] + p[1] * dir[1] + p[2] * dir[2])))));
+        ctx.frameSky(dir, half);
+        return;
+      }
+    }
     const r = it.r2 ?? (it.axes ? Math.max(...it.axes.map(len3)) : it.kind === "cloud" ? 40 : it.kind === "wave" ? 1500 : 3000);
     const at = it.kind === "arms" ? 6000 : r * 2.6 / Math.tan(ctx.fov() / 2) * 0.6;
     ctx.jump(it.c, Math.max(at, 5));
@@ -394,15 +407,7 @@ export function createStructures(ctx: Ctx) {
     const segHits: { it: Item; a: [number, number]; b: [number, number] }[] = [];
     const focus = (it: Item) => it === hovered || it === picked;
 
-    const poly = (pts: V3[]) => {
-      let d = "", pen = false;
-      for (const p of pts) {
-        const s = project(p);
-        if (!s || Math.abs(s[0]) > 1e5 || Math.abs(s[1]) > 1e5) { pen = false; continue; }
-        d += (pen ? "L" : "M") + s[0].toFixed(1) + " " + s[1].toFixed(1); pen = true;
-      }
-      return d;
-    };
+    const poly = (pts: V3[]) => clippedPath(pts.map((p) => project(p)), W, H);
     const ring = (c: V3, a: V3, b: V3, n = 72) => Array.from({ length: n + 1 }, (_, i) => {
       const t = i / n * 2 * Math.PI; return add3(c, add3(mul3(a, Math.cos(t)), mul3(b, Math.sin(t))));
     });
