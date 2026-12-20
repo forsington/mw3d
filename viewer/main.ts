@@ -614,6 +614,9 @@ function qFromRel(rel: number) {
 const STEPS = [1, 2, 5, 10, Infinity];
 // the Neighbourhood view (1.1): where the camera goes and what it looks at, in parsecs from the Sun
 const NEAR_FROM: V3 = [1221, -662, 576], NEAR_AT: V3 = [-250, 150, -40];
+// how far out the camera may go, in parsecs: 200,000 light-years from the Sun. The Galaxy, Top and Side views sit at
+// 50,000 light-years, well inside it
+const MAX_FROM_SUN = 200000 / PC_IN_LY;
 
 async function main() {
   const canvas = document.getElementById("gpu") as HTMLCanvasElement;
@@ -1390,6 +1393,10 @@ async function main() {
     if (keys.has("d")) addv(r, v); if (keys.has("a")) addv(r, -v);
     if (keys.has("e") || keys.has("r")) addv(u, v); if (keys.has("q") || keys.has("f")) addv(u, -v);
     if (mv.some((x) => x)) { anim = null; cam.pos = add3(cam.pos, mv); }
+    // never farther than 200,000 light-years from the Sun (owner, 2026-12-20). Every way of moving (wheel, pinch, keys,
+    // a drag round a star, a flight, a view) ends here before the frame is drawn, so the camera stops at the limit:
+    // a step outward there comes back to the same place, and a step along it slides round the Sun
+    { const d = len3(cam.pos); if (d > MAX_FROM_SUN) cam.pos = mul3(cam.pos, MAX_FROM_SUN / d); }
 
     const high: V3 = [f32(cam.pos[0]), f32(cam.pos[1]), f32(cam.pos[2])];
     const m = viewProj(high, W / H);
