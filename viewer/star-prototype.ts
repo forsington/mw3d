@@ -77,6 +77,19 @@ fn cells(p: vec3f, t: f32) -> f32 {
   } } }
   return clamp((sqrt(d2) - sqrt(d1)) * 1.8, 0.0, 1.0);
 }
+// granules for dwarfs: x = distance to the lane (soft), y = distance from the cell's centre
+fn cells2(p: vec3f, t: f32) -> vec2f {
+  let i = floor(p); let f = fract(p);
+  var d1 = 9.0; var d2 = 9.0;
+  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let g = vec3f(f32(x), f32(y), f32(z));
+    let o = h33(i + g);
+    let c = g + 0.5 + 0.38 * sin(t * (0.5 + o) + 6.2831853 * o) - f;
+    let d = dot(c, c);
+    if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+  } } }
+  return vec2f(sqrt(d2) - sqrt(d1), sqrt(d1));
+}
 fn rotX(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(v.x, c * v.y - s * v.z, s * v.y + c * v.z); }
 fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3f(c * v.x + s * v.z, v.y, -s * v.x + c * v.z); }
 fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
@@ -130,39 +143,64 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
     let churn = 0.35 * pow(hero.T / 5772.0, 0.8) / pow(R, 0.3);
     let flow = t * 0.02 * churn;
     let w = vec3f(fbm2(ns * 2.0 + vec3f(0.0, 0.0, flow)), fbm2(ns * 2.0 + vec3f(5.2, 1.3, 2.8 - flow)), fbm2(ns * 2.0 + vec3f(1.7, 9.2, 4.1 + flow)));
-    let cellPx = 2.0 * hero.rpx / N;
+    let cellPx = 2.0 * hero.rpx / (N * mix(0.64, 1.0, giant));
     let gDetail = smoothstep(2.5, 9.0, cellPx);   // granules smaller than a few pixels fade out, so they never shimmer
     var g = 0.6;
+    var gran = 0.6;
+    if (giant < 0.99 && mode != 2u) {
+      let c2 = cells2(ns * N * 0.32 + w * 1.6, t * churn);
+      gran = (0.3 + 0.7 * smoothstep(0.0, 0.6, c2.x)) * (0.55 + 0.45 * (1.0 - smoothstep(0.0, 0.75, c2.y))) * (0.82 + 0.36 * noise3(ns * N * 1.1 + w));   // thin soft lanes, bright centres
+      gran = mix(0.6, gran, gDetail);
+    }
     if (mode == 2u) {
       g = 0.3 + 0.7 * pow(ridge(ns * N * 0.5 + w * 2.0 + vec3f(0.0, 0.0, t * 0.05 * churn)), 1.5);
     } else {
-      g = smoothstep(0.0, mix(0.45, 0.8, giant), cells(ns * N * 0.5 + w * 1.6, t * churn));
-      g = g * (0.8 + 0.4 * fbm2(ns * N * 1.3 + w));
+      let cv = cells(ns * N * mix(0.32, 0.5, giant) + w * 1.6, t * churn);
+      g = smoothstep(0.0, mix(0.4, 0.8, giant), cv);   // thin dark lanes, bright cell centres
+      g = g * (0.85 + 0.3 * fbm2(ns * N * 1.3 + w));
     }
     g = mix(0.75, g, gDetail);
+    if (mode == 2u) { gran = g * 0.8; }
     // large swirling flows: ridged, domain-warped, drifting
     let plasma = ridge(ns * 3.2 + w * 2.6 + vec3f(flow * 0.5, 0.0, 0.0));
     let swirl = fbm3(ns * 5.0 + w * 3.5);
     let contrast = mix(0.25, 1.0, conv) * mix(1.0, 0.75, giant);
     let act = fn_act(ns);
     let fac = pow(ridge(ns * N * 0.18 + w * 2.0 + 3.0), 8.0) * (0.4 + act) * (1.0 - mu);   // faculae, brightest toward the limb
-    let spotF = fbm3(ns * 5.5 + 13.0 + w * 0.4);
-    let spotsOn = conv * (0.4 + 0.6 * cool);
-    let spot = smoothstep(0.6, 0.67, spotF) * act * spotsOn;
-    let umbra = smoothstep(0.67, 0.73, spotF) * act * spotsOn;
-    var v = 0.62 + contrast * ((g - 0.75) * mix(0.35, 0.7, giant) + (swirl - 0.5) * 0.75 + pow(plasma, 3.0) * 0.3) + fac * 0.5 * conv + act * 0.18 * conv;
-    v *= 1.0 - 0.5 * spot - 0.45 * umbra;
-    let u = mix(mix(0.6, 0.82, cool), 0.38, hot);
-    v *= 1.0 - u * (1.0 - pow(mu, 0.8));
+    // spot groups: clusters in the active belts, each a few spots of different sizes
+    let cluster = smoothstep(0.4, 0.65, act + 0.15 * cool);
+    let spotF = (fbm3(ns * 5.0 + 13.0 + w * 0.15) * 0.65 + noise3(ns * 18.0 + 5.0) * 0.35) * cluster;
+    let spotsOn = conv * (0.7 + 0.3 * cool) * smoothstep(7200.0, 6200.0, hero.T);   // no spots on hot, radiative surfaces
+    let spot = smoothstep(0.44, 0.47, spotF) * spotsOn;                      // penumbra
+    let umbra = smoothstep(0.5, 0.52, spotF) * spotsOn;
+    let fil = 0.75 + 0.25 * ridge(ns * 160.0 + w * 3.0);                     // penumbral fibrils
+    // dwarfs (the Sun, red dwarfs, hot stars): an emissive surface of fine granules, flows kept subtle
+    var vDwarf = 1.0 + contrast * ((gran - 0.6) * 0.42 + (swirl - 0.5) * 0.1) + fac * 0.6 * conv + act * 0.04 * conv;
+    vDwarf *= (1.0 - 0.45 * spot * fil) * (1.0 - 0.85 * umbra);
+    // giants: a few huge, slow, high-contrast cells
+    let vGiant = 0.62 + contrast * ((g - 0.75) * 0.7 + (swirl - 0.5) * 0.75 + pow(plasma, 3.0) * 0.3) + act * 0.18 * conv;
+    var v = mix(vDwarf, vGiant, giant);
+    v *= (1.0 - 0.25 * spot) * (1.0 - 0.4 * umbra);
+    let uG = mix(mix(0.6, 0.82, cool), 0.38, hot);
+    v *= 1.0 - uG * (1.0 - pow(mu, 0.8));
+    // limb darkening for dwarfs: strong for cool and Sun-like stars, gentler for hot ones
+    let u = mix(mix(0.8, 0.86, cool), 0.5, hot);
+    vDwarf *= 1.0 - u * (1.0 - pow(mu, 0.6));
     if (mode == 3u) {
       // a flare where the eruption leaves the surface
       let P = 9.0; let k = floor(t / P); let ph = fract(t / P);
       let a = h1(k + hero.seed * 17.0) * 6.2831853;
       let fp = vec2f(cos(a), sin(a)) * 0.93;
       let fd = length(q / edge - fp);
-      v += exp(-fd * fd / 0.004) * exp(-ph * 9.0) * 3.0 * conv;
+      let fl = exp(-fd * fd / 0.004) * exp(-ph * 9.0) * 3.0 * conv;
+      v += fl; vDwarf += fl;
     }
-    col = palette(v, lo, mid, hi) * max(v, 0.0) * 1.9;
+    // dwarfs are emissive: the tone map turns the bright centre yellow-white, the dim limb orange
+    let tintC = mix(lo * vec3f(1.0, 0.82, 0.6), mid, smoothstep(0.0, 0.75, mu)) * vec3f(1.0, 0.95, 0.74);
+    let tintH = mix(mid, mix(mid, hi, 0.6), smoothstep(0.2, 1.0, mu)) * vec3f(0.85, 0.95, 1.15);   // hot: bluer toward the centre
+    let colD = mix(tintC, tintH, hot) * max(vDwarf, 0.0) * mix(2.7, 2.1, hot);
+    let colG = palette(v, lo, mid, hi) * max(v, 0.0) * 1.9;
+    col = mix(colD, colG, giant);
     alpha = clamp((1.0 - r / edge) * hero.rpx + 0.5, 0.0, 1.0);   // a soft one-pixel edge
   }
 
@@ -171,10 +209,11 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   let out_ = smoothstep(-0.003, 0.004, h);
   // the bright thin rim and its fringe of spicules
   let hair = pow(fbm3(rs * 70.0 + vec3f(0.0, t * 0.03, 0.0)), 2.0);
-  let spic = exp(-hh / (0.008 + 0.022 * hair * (1.0 + 2.0 * giant))) * (0.5 + 0.9 * hair) * conv;
+  let spic = exp(-hh / (0.008 + 0.022 * hair * (1.0 + 2.0 * giant))) * (0.5 + 0.9 * hair) * conv
+    + exp(-hh / 0.0035) * 1.6 * conv * (1.0 - giant);   // the chromosphere: a thin bright rim
   // prominences: flame-like sheets over active regions, rising and draining
   let flameN = fbm3(rs * 8.0 + vec3f(hh * 5.0, -t * 0.02, hh * 3.0));
-  let prom = smoothstep(0.5, 0.78, flameN) * (0.25 + actAt) * exp(-hh / (0.09 + 0.1 * giant)) * smoothstep(0.0, 0.01, hh) * 2.4 * conv;
+  let prom = smoothstep(0.42, 0.68, flameN) * (0.45 + actAt) * exp(-hh / (0.13 + 0.1 * giant)) * smoothstep(0.0, 0.006, hh) * 5.0 * conv;
   // the corona: streamers above the active belts, fainter coronal holes at the poles
   let ang = fbm2(rs * 3.0 + vec3f(0.0, 0.0, -t * 0.01));
   let streamer = pow(ang, 2.0) * (0.4 + 0.6 * smoothstep(0.75, 0.2, abs(rs.y)));
@@ -206,7 +245,7 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
         let ht = (0.06 + 0.16 * o.y) * (1.0 + 1.5 * giant) * select(1.0, 1.4, mode == 3u);
         // an arc seen edge-on is a straight rod: fade it out, keep the ones seen more face-on
         let pn = rotX(rotY(normalize(cross(cS, tng)), -spin), -tilt);
-        let faceOn = smoothstep(0.15, 0.55, abs(dot(pn, FW)));
+        let faceOn = smoothstep(0.4, 0.75, abs(dot(pn, FW)));
         var prev = vec2f(0.0); var pz = 0.0;
         for (var s = 0; s <= 12; s++) {
           let sf = f32(s) / 12.0;
@@ -228,7 +267,7 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
       }
       let loopCol = mix(warm, mid, 0.4) * 1.4;
       lp *= 1.0 - 0.75 * giant;   // giants: weak fields, few loops
-      glow += loopCol * lp * conv * select(0.9, 1.3, mode == 3u);
+      glow += loopCol * lp * conv * select(1.3, 1.7, mode == 3u);
       col += loopCol * lp * conv * 0.6 * (1.0 - out_);   // loops in front of the disc too
     }
   }

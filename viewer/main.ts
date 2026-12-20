@@ -1816,7 +1816,21 @@ async function main() {
     return Math.sqrt(lumOf(M)) * (5772 / T_of(c)) ** 2 * 2.2546e-8;
   }
   // PROTOTYPE #68: the hero star is the selected one, sized as the sheet sizes it (published sizes included)
+  // the overlay's lines, labels and selection ring fade out over the hero star's disc
+  const ovlEl = document.getElementById("overlay") as HTMLCanvasElement;
+  let ovlMasked = false;
+  function maskOverlay(on: boolean, x = 0, y = 0, rad = 0) {
+    if (!on) { if (ovlMasked) { ovlEl.style.maskImage = ""; ovlEl.style.webkitMaskImage = ""; ovlMasked = false; } return; }
+    const m = `radial-gradient(circle ${rad.toFixed(1)}px at ${x.toFixed(1)}px ${y.toFixed(1)}px, transparent 0%, transparent 97%, #000 106%)`;
+    ovlEl.style.maskImage = m; ovlEl.style.webkitMaskImage = m; ovlMasked = true;
+  }
   function heroFrame(): boolean {
+    const on = heroFrameInner();
+    if (on && starMode > 0) { const dpr = W / canvas.clientWidth; maskOverlay(true, hf[0] / dpr, hf[1] / dpr, hf[2] / dpr); }
+    else maskOverlay(false);
+    return on;
+  }
+  function heroFrameInner(): boolean {
     heroRpc = NaN;
     const s = selected;
     if (!s || !s.rec || !Number.isFinite(s.pos[0])) return false;
