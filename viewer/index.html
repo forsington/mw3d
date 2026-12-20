@@ -49,7 +49,7 @@
   /* the frame-rate readout is for development: only with ?debug */
   #perf { display: none; right: 14px; top: 12px; font-variant-numeric: tabular-nums; color: #7c8594; font-size: 12px; text-align: right; }
   body.debug #perf { display: block; }
-  #where { left: 22px; top: 18px; font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums;
+  #where { left: max(22px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums;
     text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); }   /* drawn straight on the sky */
   #dials { right: 14px; top: 50px; width: 240px; background: var(--panel); border: 1px solid var(--line);
     border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -226,8 +226,9 @@
 
   /* ---------- phones: search on top, a tab bar under it, the panels above both ---------- */
   @media (max-width: 700px) {
-    #info, #sinfo, .panel { background: #060606; }   /* they cover the place line on a phone */
-    #dock { left: 0; right: 0; bottom: 30px; transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
+    #info, #sinfo, .panel, #card { background: #060606; }   /* they cover the place line on a phone */
+    /* #41: the tab bar sits on the bottom edge, above the home indicator (viewport-fit=cover) */
+    #dock { left: 0; right: 0; bottom: max(8px, env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
     #dock .sep { display: none; }
     #search { order: 1; width: 100%; margin-bottom: 4px; }
     #search .list { width: 100%; box-sizing: border-box; }
@@ -235,12 +236,20 @@
     #placesbtn { order: 3; } #menubtn { order: 4; }
     #views button, #dock .dbtn { padding: 5px 4px 2px; font-size: 10.5px; }
     #views .vlab { display: none; } #views .vtiny { display: inline; }
-    .panel, #controls { left: 8px !important; right: 8px; bottom: 128px; transform: none !important; width: auto; max-height: calc(100vh - 200px); }
-    #info { left: 8px; right: 8px; top: 8px; bottom: 128px; width: auto; }
+    .panel, #controls { left: 8px !important; right: 8px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); transform: none !important;
+      width: auto; max-height: calc(100dvh - 170px); }
+    #info { left: 8px; right: 8px; top: 8px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 96px); width: auto; }
     #sinfo { left: 8px; right: 8px; top: 8px; width: auto; }
-    #card.sheet { left: 0; width: auto; }
-    #widened { bottom: 132px; max-width: calc(100vw - 16px); white-space: normal; }
+    #card.sheet { left: 0; width: auto; padding-top: max(18px, env(safe-area-inset-top)); }
+    #widened { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 100px); max-width: calc(100vw - 16px); white-space: normal; }
     #fade { height: 220px; }
+  }
+  /* #41: a phone on its side keeps the one-row dock, lower, and the panels fit the short screen */
+  @media (max-height: 500px) and (min-width: 701px) {
+    #dock { bottom: max(6px, env(safe-area-inset-bottom)); }
+    .panel { bottom: 70px; max-height: calc(100dvh - 84px); }
+    #fade { height: 120px; }
+    #card.sheet { padding-top: 10px; }
   }
 </style>
 </head>
