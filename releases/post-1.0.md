@@ -11,11 +11,14 @@ Moved out of 1.0 so it can launch sooner (grilled 2026-12-19).
 - **Explanation page with visuals.** The info panel is text only. Move it to a page with pictures and charts.
 - **Interesting things to look at.** A list to jump to.
 - **Buy me a coffee.** A link on the landing and credits pages only, never inside the atlas. The owner picks the service.
+- **Phone support.** Touch controls and a phone-sized layout (added 2026-12-20, moved up from Later).
+- **Instructions.** How to use it and what the controls are.
+- **An AI-tells pass.** Take out what reads as machine-made in the page and its copy.
+- **A UX pass.** Align the sliders, improve the side panel, a general pass over the controls.
 
 ## Later
 
 - **A louder launch.** A public post. Before it: check the server's bandwidth, and consider a smaller download or a CDN.
-- **Phones and touch.**
 - **A fallback for browsers without WebGPU.**
 - **Visit counts in the owner's weekly review.**
 
