@@ -309,7 +309,7 @@ export function createStructures(ctx: Ctx) {
     return { segs, hidden, stars: stars.size, gone: gone.size };
   }
   function oneLine(it: Item) {
-    if (it.kind === "const") { const s = constStats(it); return s.hidden ? `${s.hidden} of ${s.segs} lines lack a drawn star` : `${s.stars} stars`; }
+    if (it.kind === "const") return `${constStats(it).stars} stars`;
     if (it.kind === "bubble") return "Edge 250 to 1,000 light-years from the Sun";
     if (it.extra?.centre) return ly(len3(it.c));
     if (it.kind === "arms") return "Fitted model";
@@ -323,7 +323,6 @@ export function createStructures(ctx: Ctx) {
     if (it.kind === "const") {
       const s = constStats(it);
       facts.push(["Stars", String(s.stars)], ["Lines", String(s.segs)]);
-      if (s.hidden) notes.push(`${s.hidden} lines end at hidden stars.`);
       source = "Stellarium modern_iau figures (Sky & Telescope for the IAU), CC BY-SA 4.0";
     } else if (it.kind === "glob") {
       facts.push(["Distance", ly(d)], ["Half its mass within", ly(it.r1!)], ["Tidal radius", ly(it.r2!)]);

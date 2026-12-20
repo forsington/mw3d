@@ -255,8 +255,8 @@ export function createSheet(ctx: SheetCtx) {
       ${nextToSun(k)}
       ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
-      ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? `<div class="sh-na">${esc(k.size.why)}</div>`
-        : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.how["Size"])}
+      ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
+        : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}
       ${row("Temperature", Kfmt(k.T), tempStrip(r, k))}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}

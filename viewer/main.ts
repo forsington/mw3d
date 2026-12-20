@@ -1089,12 +1089,8 @@ async function main() {
       const e0 = document.createElement("span"); e0.className = "end"; e0.textContent = "Surest distances";
       const e1 = document.createElement("span"); e1.className = "end"; e1.textContent = "Every star";
       box.append(lab, c, inp, e0, e1);
-      // #42: a device that holds only the brightest part of the file says so where the count is
-      if (N < IN_FILE) {
-        const d = document.createElement("span"); d.className = "devnote";
-        d.textContent = `This device holds the brightest ${(N / 1e6).toFixed(1)} million of ${(IN_FILE / 1e6).toFixed(1)} million stars.`;
-        box.append(d);
-      }
+      // #42: a device that holds only the brightest part of the file says so on the landing page and when a search
+      // finds a star past it; the menu keeps no note (owner, 2026-12-20: no small print)
     }
     document.getElementById("colourbtn")!.classList.toggle("on", certaintyColour);
     updateCertaintyCount();
@@ -1206,8 +1202,7 @@ async function main() {
     if (look.key !== "C") { el.classList.add("hidden"); return; }
     el.classList.remove("hidden");
     el.innerHTML = `Colour: how sure the distance is<div class="bar" style="background:linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a)"></div>` +
-      `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>` +
-      `<div style="margin-top:8px">Stars keep the dust dimming seen from the Sun.</div>`;
+      `<div style="display:flex;justify-content:space-between;width:180px"><span>0.1%</span><span>10%</span><span>300%</span></div>`;
   }
   function buildDials() {
     const el = document.getElementById("dials")!;
