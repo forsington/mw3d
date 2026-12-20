@@ -711,11 +711,23 @@ async function main() {
 
   // ---------- load the stars, brightest first, drawn as they arrive ----------
   const qArr = new Uint8Array(N);
+  // #44: the info panel's charts come from the stars themselves, counted as they arrive: a top-down map
+  // (MAP_R pc each way from the Sun) and stars by distance (log10 of light-years, DIST_STEP wide bins)
+  const MAP_N = 384, MAP_R = 4000, DIST_LO = 0, DIST_STEP = 0.1, DIST_N = 47;
+  const mapBins = new Uint32Array(MAP_N * MAP_N), distBins = new Uint32Array(DIST_N);
   // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
   loadStars("/stars.bin", N * 16, (rec, off) => {
     device.queue.writeBuffer(starBuf, off, rec);
     const base = off / 16;
-    for (let i = 0; i < rec.length / 16; i++) { const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++; }
+    const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
+    for (let i = 0; i < rec.length / 16; i++) {
+      const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++;
+      const x = dv.getFloat32(i * 16, true), y = dv.getFloat32(i * 16 + 4, true), z = dv.getFloat32(i * 16 + 8, true);
+      const mx = Math.floor((x / MAP_R + 1) * 0.5 * MAP_N), my = Math.floor((1 - y / MAP_R) * 0.5 * MAP_N);
+      if (mx >= 0 && mx < MAP_N && my >= 0 && my < MAP_N) mapBins[my * MAP_N + mx]++;
+      const db = Math.floor((Math.log10(Math.hypot(x, y, z) * PC_IN_LY) - DIST_LO) / DIST_STEP);
+      if (db >= 0 && db < DIST_N) distBins[db]++;
+    }
     loaded = (off + rec.length) / 16;
     updateCertaintyCount();
   });
@@ -866,7 +878,85 @@ async function main() {
   // ticket #11: the info panel, the one place for explanations; minimal text everywhere else
   const infoEl = document.getElementById("info")!;
   const infoOpen = () => !infoEl.classList.contains("hidden");
-  function toggleInfo() { infoEl.classList.toggle("hidden"); if (infoOpen()) closePanels(); updateCertaintyCount(); }
+  function toggleInfo() { infoEl.classList.toggle("hidden"); if (infoOpen()) { closePanels(); drawInfoCharts(); } updateCertaintyCount(); }
+  // #44: one chart per section, all from the atlas's own data
+  function drawInfoCharts() {
+    const W = 384, fmt = (n: number) => n.toLocaleString("en-US");
+    // the map: log density, white on black, the Sun ringed
+    {
+      const cv = document.getElementById("fig-map") as HTMLCanvasElement, g = cv.getContext("2d")!;
+      const img = g.createImageData(MAP_N, MAP_N);
+      // scaled to the 99.5th percentile, so the crowd near the Sun does not wash the rest out
+      const nz = [...mapBins].filter((v) => v > 0).sort((a, b) => a - b);
+      const lm = Math.log1p(nz[Math.floor(nz.length * 0.995)] ?? 1);
+      for (let i = 0; i < mapBins.length; i++) {
+        const v = mapBins[i] ? Math.round(255 * Math.min(1, Math.pow(Math.log1p(mapBins[i]) / lm, 2.2))) : 0;
+        img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v; img.data[i * 4 + 3] = 255;
+      }
+      g.putImageData(img, 0, 0);
+      g.strokeStyle = "#fff"; g.lineWidth = 1.2; g.beginPath(); g.arc(MAP_N / 2, MAP_N / 2, 5, 0, Math.PI * 2); g.stroke();
+      g.font = "11px Oxanium, sans-serif"; g.lineWidth = 3; g.strokeStyle = "#000"; g.fillStyle = "#ddd"; g.lineJoin = "round";
+      const label = (t: string, x: number, y: number) => { g.strokeText(t, x, y); g.fillText(t, x, y); };
+      label("Sun", MAP_N / 2 + 8, MAP_N / 2 - 7);
+      g.textAlign = "right"; label("to the galactic centre \u2192", MAP_N - 8, MAP_N - 10); g.textAlign = "left";
+      document.getElementById("fig-map-span")!.textContent = fmt(Math.round(2 * MAP_R * PC_IN_LY / 1000) * 1000);
+    }
+    const bars = (id: string, vals: number[], labels: (i: number) => string, fill: (i: number) => string, H = 150) => {
+      const el = document.getElementById(id)!, n = vals.length, top = 8, bot = 22, bw = W / n;
+      const max = Math.max(1, ...vals);
+      let out = "";
+      vals.forEach((v, i) => {
+        const h = (H - top - bot) * v / max;
+        out += `<rect x="${(i * bw + 1).toFixed(1)}" y="${(H - bot - h).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${fill(i)}"/>`;
+        const l = labels(i); if (l) out += `<text x="${(i * bw + bw / 2).toFixed(1)}" y="${H - 7}" text-anchor="middle">${l}</text>`;
+      });
+      el.innerHTML = out;
+    };
+    // stars by distance, 1 to 50,000 light-years on a log axis: ticks at 10, 100, 1,000 and 10,000 at the bin edges
+    bars("fig-dist", [...distBins], () => "", () => "#e8e8e8");
+    {
+      const el = document.getElementById("fig-dist")!, bw = W / DIST_N;
+      for (let k = 1; k <= 4; k++) {
+        const x = ((k - DIST_LO) / DIST_STEP * bw).toFixed(1);
+        el.insertAdjacentHTML("beforeend", `<line x1="${x}" y1="128" x2="${x}" y2="132" stroke="#555"/><text x="${x}" y="143" text-anchor="middle">${fmt(10 ** k)} ly</text>`);
+      }
+    }
+    // stars by distance error, white where the slider draws them now
+    {
+      const edges = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, Infinity], names = ["1%", "2%", "5%", "10%", "20%", "50%", "100%", "more"];
+      const v = new Array(edges.length).fill(0);
+      for (let q = 0; q < 256; q++) { const rel = Math.pow(10, q / 255 * 3.5 - 3); v[edges.findIndex((e) => rel <= e)] += qHist[q]; }
+      const relCut = relFromSlider(sliderPos), all = sliderPos >= 100;
+      bars("fig-err", v, (i) => (i < 7 ? "≤ " : "") + names[i], (i) => all || edges[i] <= relCut * 1.001 ? "#e8e8e8" : "#444");
+    }
+    // the layers, in their own colours
+    {
+      const c = structs?.counts(); const el = document.getElementById("fig-layers")!;
+      if (c) {
+        const rows: [Kind, string][] = [["const", "Constellations"], ["glob", "Globular clusters"], ["open", "Open clusters"], ["assoc", "Young associations"], ["cloud", "Star-forming clouds"]];
+        const max = Math.max(...rows.map(([k]) => c[k])), x0 = 130, rh = 26;
+        el.innerHTML = rows.map(([k, name], i) => {
+          const y = 10 + i * rh, w = (W - x0 - 50) * c[k] / max;
+          return `<text x="0" y="${y + 12}" style="fill:#ccc;font-size:12px">${name}</text>` +
+            `<rect x="${x0}" y="${y + 2}" width="${w.toFixed(1)}" height="13" rx="2" fill="rgb(${KIND_COLOUR[k]})"/>` +
+            `<text x="${(x0 + w + 6).toFixed(1)}" y="${y + 12}" style="fill:#ccc;font-size:12px">${c[k]}</text>`;
+        }).join("");
+      }
+    }
+    // the two missions on a time line
+    {
+      const x = (yr: number) => 10 + (yr - 1985) / (2030 - 1985) * (W - 20);
+      let out = `<line x1="${x(1985)}" y1="86" x2="${x(2030)}" y2="86" stroke="#555"/>`;
+      for (const yr of [1990, 2000, 2010, 2020]) out += `<line x1="${x(yr)}" y1="83" x2="${x(yr)}" y2="89" stroke="#555"/><text x="${x(yr)}" y="103" text-anchor="middle">${yr}</text>`;
+      const span = (a: number, b: number, y: number, label: string, sub: string, anchor: "start" | "end") =>
+        `<rect x="${x(a)}" y="${y}" width="${x(b) - x(a)}" height="10" rx="3" fill="#e8e8e8"/>` +
+        `<text x="${anchor === "start" ? x(a) : x(b)}" y="${y - 18}" text-anchor="${anchor}" style="fill:#eee;font-size:12px">${label}</text>` +
+        `<text x="${anchor === "start" ? x(a) : x(b)}" y="${y - 5}" text-anchor="${anchor}">${sub}</text>`;
+      out += span(1989.6, 1993.6, 60, "Hipparcos, 1989 to 1993", "792 stars here", "start");
+      out += span(2013.97, 2025.04, 60, "Gaia, 2013 to 2025", "16,711,976 stars here", "end");
+      document.getElementById("fig-time")!.innerHTML = out;
+    }
+  }
   document.getElementById("infobtn")!.onclick = () => { if (!infoOpen()) toggleInfo(); else closePanels(); };
   (infoEl.querySelector(".x") as HTMLButtonElement).onclick = toggleInfo;
 

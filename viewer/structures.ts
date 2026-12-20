@@ -828,6 +828,17 @@ export function createStructures(ctx: Ctx) {
         .sort((p, q) => p.s - q.s || Number(q.it.famous) - Number(p.it.famous) || p.it.name.localeCompare(q.it.name, "en", { numeric: true }))
         .slice(0, 8).map(({ it, s }) => ({ id: it.id, label: it.name, kind: kindOne(it), strong: s <= 1 }));
     },
+    // #45: a place in the Places list names its structure and its kind (the Orion cloud, not the constellation)
+    find(name: string, kind: Kind): number | null {
+      const n = name.toLowerCase();
+      return items.find((x) => x.kind === kind && (x.name.toLowerCase() === n || x.also.toLowerCase() === n))?.id ?? null;
+    },
+    // #44: how many of each kind the atlas draws, for the info panel
+    counts(): Record<Kind, number> {
+      const c = Object.fromEntries(KINDS.map((k) => [k.k, 0])) as Record<Kind, number>;
+      for (const it of items) c[it.kind]++;
+      return c;
+    },
     choose(id: number) {
       const it = items.find((x) => x.id === id); if (!it) return;
       if (!on[it.kind]) { on[it.kind] = true; buildPanel(); }
