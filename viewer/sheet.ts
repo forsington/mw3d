@@ -104,16 +104,22 @@ export function createSheet(ctx: SheetCtx) {
     lo: number; hi: number; log?: boolean; value?: number; dot?: string;
     band?: [number, number]; band2?: [number, number]; grad?: [string, number][]; shade?: [number, number];
     refs?: { v: number; label: string; colour?: string }[]; ends: [string, string]; mid?: string; tipText?: string;
+    // flip: the scale runs from hi on the left to lo on the right, for a measure whose number falls as the quantity
+    // grows (a magnitude, a colour index), so every strip reads low on the left and high on the right (owner, 2026-12-20)
+    flip?: boolean;
   };
   function strip(s: Strip) {
     const f = (v: number) => s.log ? Math.log10(v) : v;
-    const X = (v: number) => 4 + (Math.min(f(s.hi), Math.max(f(s.lo), f(v))) - f(s.lo)) / (f(s.hi) - f(s.lo)) * (W - 8);
+    const X0 = (v: number) => 4 + (Math.min(f(s.hi), Math.max(f(s.lo), f(v))) - f(s.lo)) / (f(s.hi) - f(s.lo)) * (W - 8);
+    const X = s.flip ? (v: number) => W - X0(v) : X0;
+    const left = (a: number, b: number) => Math.min(X(a), X(b)), span = (a: number, b: number) => Math.abs(X(b) - X(a));
     const id = `shg${++gid}`;
-    const grad = s.grad ? `<defs><linearGradient id="${id}">${s.grad.map(([c, at]) => `<stop offset="${at}%" stop-color="${c}"/>`).join("")}</linearGradient></defs>` : "";
+    const stops = s.grad ? (s.flip ? s.grad.map(([c, at]) => [c, 100 - at] as [string, number]).reverse() : s.grad) : null;
+    const grad = stops ? `<defs><linearGradient id="${id}">${stops.map(([c, at]) => `<stop offset="${at}%" stop-color="${c}"/>`).join("")}</linearGradient></defs>` : "";
     const track = s.grad ? `<rect x="4" y="9" width="${W - 8}" height="6" rx="3" fill="url(#${id})"/>` : `<rect x="4" y="11" width="${W - 8}" height="2" rx="1" fill="rgba(255,255,255,0.18)"/>`;
-    const shade = s.shade ? `<rect x="${X(s.shade[0])}" y="11" width="${X(s.shade[1]) - X(s.shade[0])}" height="2" fill="rgba(255,255,255,0.5)"/>` : "";
-    const band = s.band ? `<rect x="${X(s.band[0])}" y="6" width="${Math.max(2, X(s.band[1]) - X(s.band[0]))}" height="12" rx="3" fill="rgba(255,255,255,0.16)"/>` : "";
-    const band2 = s.band2 ? `<rect x="${X(s.band2[0])}" y="9" width="${Math.max(2, X(s.band2[1]) - X(s.band2[0]))}" height="6" rx="2" fill="rgba(255,255,255,0.4)"/>` : "";
+    const shade = s.shade ? `<rect x="${left(...s.shade)}" y="11" width="${span(...s.shade)}" height="2" fill="rgba(255,255,255,0.5)"/>` : "";
+    const band = s.band ? `<rect x="${left(...s.band)}" y="6" width="${Math.max(2, span(...s.band))}" height="12" rx="3" fill="rgba(255,255,255,0.16)"/>` : "";
+    const band2 = s.band2 ? `<rect x="${left(...s.band2)}" y="9" width="${Math.max(2, span(...s.band2))}" height="6" rx="2" fill="rgba(255,255,255,0.4)"/>` : "";
     const refs = (s.refs ?? []).map((r) => `<line x1="${X(r.v)}" y1="3" x2="${X(r.v)}" y2="21" stroke="${r.colour ?? "#8c8c8c"}" stroke-width="1.2"/>
       <text x="${X(r.v) + 3}" y="3" fill="#8c8c8c" font-size="9.5">${r.label}</text>`).join("");
     const mark = s.value === undefined ? "" : s.dot ? `<circle cx="${X(s.value)}" cy="12" r="4.5" fill="${s.dot}" stroke="#fff" stroke-width="1"/>`
@@ -152,13 +158,13 @@ export function createSheet(ctx: SheetCtx) {
   const sizeStrip = (k: Read) => strip({ lo: 0.01, hi: 1000, log: true, value: k.R ?? undefined, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
     ends: ["1/100", "1,000 × Sun"], tipText: k.how["Size"] });
   const tempStrip = (r: Rec, k: Read) => {
-    // the colours the atlas draws stars in, hottest on the left: blue, white, then orange
+    // the colours the atlas draws stars in, coolest on the left: orange, white, then blue
     const stops: [string, number][] = []; for (let i = 0; i <= 16; i++) stops.push([swatch({ colour_index: -0.6 + (i / 16) * 5.6 }), (i / 16) * 100]);
-    return strip({ lo: -0.6, hi: 5, value: r.colour_index ?? 0.82, grad: stops, dot: k.col, refs: [{ v: 0.82, label: "Sun", colour: "#fff" }],
-      ends: [`${Math.round(T_of(-0.6) / 1000)},000 K, hotter`, `cooler, ${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K`], tipText: k.how["Temperature"] });
+    return strip({ lo: -0.6, hi: 5, flip: true, value: r.colour_index ?? 0.82, grad: stops, dot: k.col, refs: [{ v: 0.82, label: "Sun", colour: "#fff" }],
+      ends: [`${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K, cooler`, `hotter, ${Math.round(T_of(-0.6) / 1000)},000 K`], tipText: k.how["Temperature"] });
   };
-  const seenStrip = (r: Rec, k: Read) => strip({ lo: -2, hi: 14, value: r.v_mag, shade: [-2, 6.5], dot: k.col, refs: [{ v: 6.5, label: "eye limit" }],
-    ends: ["V −2, brighter", "V 14, fainter"], tipText: k.how["Brightness seen from the Sun"] });
+  const seenStrip = (r: Rec, k: Read) => strip({ lo: -2, hi: 14, flip: true, value: r.v_mag, shade: [-2, 6.5], dot: k.col, refs: [{ v: 6.5, label: "eye limit" }],
+    ends: ["V 14, fainter", "brighter, V −2"], tipText: k.how["Brightness seen from the Sun"] });
   const lumStrip = (k: Read) => strip({ lo: 1e-4, hi: 1e6, log: true, value: k.L, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
     ends: ["1/10,000", "1,000,000 × Sun"], tipText: k.how[k.size.total ? "Light it gives out" : "Brightness at 10 pc"] });
 
