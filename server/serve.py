@@ -12,7 +12,8 @@ In the image the paths come from the environment, see deploy/Dockerfile.
   ATLAS_DUCKDB_MEMORY, ATLAS_DUCKDB_THREADS   DuckDB limits (default 1GB, 4)
 
 Routes: /healthz, /api/card?row=N, /api/search?q=..., /api/summary, POST /api/enter (the visit beacon,
-204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder,
+204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
+/atlas.mp4 /atlas.webm /atlas-poster.jpg),
 everything else from the built viewer (/credits serves credits.html).
 """
 import base64
@@ -61,6 +62,12 @@ DATA_FILES = {
     "/names.json": DATA / "look" / "names.json",
     "/structures.json": DATA / "structures" / "look_structures.json",
 }
+# #71: the video a browser without WebGPU sees on the landing page. Optional: the atlas runs without it
+MEDIA_FILES = {
+    "/atlas.mp4": DATA / "look" / "atlas.mp4",
+    "/atlas.webm": DATA / "look" / "atlas.webm",
+    "/atlas-poster.jpg": DATA / "look" / "atlas-poster.jpg",
+}
 
 TYPES = {
     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
@@ -68,7 +75,7 @@ TYPES = {
     ".txt": "text/plain; charset=utf-8", ".xml": "application/xml", ".webmanifest": "application/manifest+json",
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".avif": "image/avif",
     ".gif": "image/gif", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff", ".wasm": "application/wasm",
-    ".bin": "application/octet-stream",
+    ".bin": "application/octet-stream", ".mp4": "video/mp4", ".webm": "video/webm",
 }
 COMPRESSIBLE = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".xml", ".webmanifest"}
 COMPRESS_MAX = 16 << 20  # bytes: bigger files go out as they are
@@ -457,8 +464,8 @@ def make_handler(atlas, password, access, visitors, api_slots):
                 return self.api(path, u.query)
             if path == "/stats":
                 return self.stats_page()
-            if path in DATA_FILES:
-                r = rep_for(DATA_FILES[path], "no-cache")  # revalidated each visit: a 304 when unchanged
+            if path in DATA_FILES or path in MEDIA_FILES:
+                r = rep_for(DATA_FILES.get(path) or MEDIA_FILES[path], "no-cache")  # revalidated each visit: a 304 when unchanged
                 return self.send_file(r) if r else self.error(404, "not found")
             try:
                 f = resolve_static(path)
