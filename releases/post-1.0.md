@@ -6,16 +6,11 @@ Sources: the owner's notes (2026-12-19) and the [prototype map](https://github.c
 
 ## 1.1
 
-Moved out of 1.0 so it can launch sooner (grilled 2026-12-19).
-
-- **Explanation page with visuals.** The info panel is text only. Move it to a page with pictures and charts.
-- **Interesting things to look at.** A list to jump to.
-- **Buy me a coffee.** A link on the landing and credits pages only, never inside the atlas. The owner picks the service.
+Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and tablets, the overlay on a canvas, the expanded info panel, places to look at, the controls card, GitHub Sponsors, the README with a GIF.
 
 ## Later
 
 - **A louder launch.** A public post. Before it: check the server's bandwidth, and consider a smaller download or a CDN.
-- **Phones and touch.**
 - **A fallback for browsers without WebGPU.**
 - **Visit counts in the owner's weekly review.**
 
@@ -44,5 +39,5 @@ Moved out of 1.0 so it can launch sooner (grilled 2026-12-19).
 
 ## Engineering
 
-- **Draw the overlay on the GPU.** Labels, structure outlines and constellation lines are an SVG rebuilt every frame, and painting it is the remaining cost. Sky from the Sun at launch, all layers on / off: Zen 80 / 120 fps, Safari 40 / 60. Off, both run at their ceiling. Draw the lines and labels in WebGPU (or at least only when the camera moves) to close that gap.
+- **Draw the overlay in WebGPU.** Only if the canvas overlay in [1.1](1.1.md) is not enough. Lines, rings and glows as shaders; text needs a glyph atlas, the hard part. About three to five sessions. At launch, sky from the Sun with all layers on or off: Zen 80 or 120 fps, Safari 40 or 60.
 - **CI for the pipeline and the viewer.** Tests and checks on every pull request. Today pull requests merge without it.
