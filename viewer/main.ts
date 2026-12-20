@@ -2019,16 +2019,33 @@ async function main() {
   });
   addEventListener("keydown", (e) => { if (e.key === "Escape") closePanels(); });
   document.getElementById("colourbtn")!.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
-  // the controls card; issue #46 shows it on a first visit and adds its own button
-  document.getElementById("ctlbtn")!.onclick = () => {
-    const phone = matchMedia("(max-width: 700px)").matches;
-    const rows = phone
+  // #46: the controls card, shown once on a first visit and again from ? in the menu (or the ? key).
+  // Touch screens get the gestures, everything else the mouse and keys.
+  const CTL_SEEN = "milkywayatlas-controls-seen";
+  function openControls() {
+    const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
+    const k = (...ks: string[]) => ks.map((x) => `<kbd>${x}</kbd>`).join(" ");
+    const rows: [string, string][] = touch
       ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"]]
-      : [["Drag", "Turn"], ["Wheel", "Move forward or back"], ["W A S D", "Move, Shift for faster"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], ["1 to 5", "Views"], ["/", "Search"]];
-    ctlEl.innerHTML = `<button class="x" title="Close (Esc)">×</button><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+      : [["Drag", "Look around, or circle the picked star"], ["Wheel", "Move toward the picked star"], [k("W", "A", "S", "D"), "Fly, with Shift for faster"],
+        [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("5"), "The five views"],
+        [k("/"), "Search"], [k("Esc"), "Let go"]];
+    ctlEl.innerHTML = `<button class="x" title="Close (Esc)">×</button><h4>Controls</h4>` +
+      `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>` +
+      `<p class="again">Open this again with <b>?</b> in the menu.</p>`;
     closePanels(); ctlEl.classList.remove("hidden");
     ctlEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => ctlEl.classList.add("hidden");
-  };
+    try { localStorage.setItem(CTL_SEEN, "1"); } catch { /* private mode: shown again next time */ }
+  }
+  document.getElementById("ctlbtn")!.onclick = () => openControls();
+  addEventListener("keydown", (e) => {
+    const t = e.target as HTMLElement;
+    if (e.key === "?" && !(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA"))) { e.preventDefault(); openControls(); }
+  });
+  let firstVisit = false;
+  try { firstVisit = !localStorage.getItem(CTL_SEEN); } catch { firstVisit = false; }
+  if (firstVisit && !new URLSearchParams(location.search).has("nocontrols")) setTimeout(openControls, 1200);
+
   // places to look at: a starting list until the real one (issue #45). Each goes through the search, structures
   // first; an entry the search cannot find is left out of the list
   const PLACES: [string, string][] = [
