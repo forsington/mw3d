@@ -4,7 +4,7 @@
 // what colour means, how certainty is drawn, which markers exist, and the slider's form.
 // Hacks are fine here. Nothing in this file is meant to survive into the build.
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
-import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
+import { createStructures, KIND_COLOUR, sinfoHook, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
@@ -1831,6 +1831,15 @@ async function main() {
     noteEl.querySelector<HTMLButtonElement>(".ok")!.onclick = () => { widened = null; showWidened(); renderCard(); };
   }
 
+  // prototype/sheet: three takes on the sheet and the structure panel, ?sheet=A|B|C (dev only, throwaway)
+  let sheetProto: null | import("./sheet-prototype").SheetProto = null;
+  if (import.meta.env.DEV && params.has("sheet")) {
+    void import("./sheet-prototype").then((m) => {
+      sheetProto = m.initSheetPrototype({ facts, published, provenance, derived, esc, num, sig, lyOf, pctStr, swatch, T_of, lumOf, lumStr, radiusPc, R0, ZSUN,
+        rerender: () => { renderCard(); sinfoHook.rerender?.(); } }, sinfoHook);
+      renderCard(); sinfoHook.rerender?.();
+    });
+  }
   function renderCard() {
     cardEl.className = "ui hidden"; tagEl.className = "ui hidden";
     document.getElementById("tip")?.classList.add("hidden");
@@ -1841,7 +1850,8 @@ async function main() {
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
     if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard); return; }
     if (cardLook.key === "D") {
-      if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
+      if (more && sheetProto) { cardEl.className = `ui sheet sp sp${sheetProto.key()}`; cardEl.innerHTML = sheetProto.sheet(r); sheetProto.wire(cardEl, r); }
+      else if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
       else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
     } else if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
     else if (cardLook.key === "B") {

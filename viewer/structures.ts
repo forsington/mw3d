@@ -65,6 +65,10 @@ export const TAKES = [
 type TakeKey = (typeof TAKES)[number]["key"];
 
 // a label from the markers (star names, the Sun, distance rings), placed with the structures' labels
+// prototype/sheet: the info panel drawn by a take (?sheet=A|B|C, dev only, throwaway)
+export type InfoData = { name: string; colour: string; kind: string; also: string; facts: [string, string][]; notes: string[]; how: string; source: string; canFly: boolean; distPc: number };
+export const sinfoHook: { render?: (d: InfoData) => string; rerender?: () => void } = {};
+
 export type MarkerLabel = { text: string; x: number; y: number; prio: number; fill: string; size: number };
 
 type Item = {
@@ -351,15 +355,70 @@ export function createStructures(ctx: Ctx) {
       ${how ? `<div class="how">${esc(how)}</div>` : ""}${src(esc(source))}`;
   }
 
+  function infoData(it: Item): InfoData {
+    const facts: [string, string][] = [], notes: string[] = [];
+    let how = "", source = "";
+    const d = len3(it.c);
+    if (it.kind === "const") {
+      const s = constStats(it);
+      facts.push(["Stars", String(s.stars)], ["Lines", String(s.segs)]);
+      if (s.hidden) notes.push(`${s.hidden} lines end at hidden stars.`);
+      source = "Stellarium modern_iau figures (Sky & Telescope for the IAU), CC BY-SA 4.0";
+    } else if (it.kind === "glob") {
+      facts.push(["Distance", ly(d)], ["Half its mass within", ly(it.r1!)], ["Tidal radius", ly(it.r2!)]);
+      how = "Inner zone: half-mass radius. Outer zone: tidal radius. Its stars keep their own distances, so most lie outside the zone.";
+      source = "Baumgardt et al., globular cluster database v4 (2023)";
+    } else if (it.kind === "open") {
+      facts.push(["Distance", ly(d)], ["Half its members within", ly(it.r1!)], ["Tidal radius", ly(it.r2!)]);
+      if (it.extra?.n) facts.push(["Members", Number(it.extra.n).toLocaleString("en")]);
+      if (it.extra?.age) facts.push(["Age", `about ${Number(it.extra.age).toLocaleString("en")} million years`]);
+      how = "Inner zone: radius holding half the members. Outer zone: tidal radius.";
+      source = "Hunt & Reffert 2024 (A&A 686, A42)";
+    } else if (it.kind === "assoc") {
+      const ax = it.axes!.map((a) => len3(a) * 2).sort((a, b) => b - a);
+      facts.push(["Distance", ly(d)], ["Size", `${ax.map((a) => Math.round(a * PC_IN_LY)).join(" by ")} light-years`]);
+      how = "The ellipsoid holds the group's members to one standard deviation.";
+      source = "BANYAN Σ (Gagné et al. 2018), MIT";
+    } else if (it.kind === "cloud") {
+      facts.push(["Distance", ly(d)]);
+      how = "Distance only: the catalogue gives no size, so no zone is drawn.";
+      source = "Zucker et al. 2020 (A&A 633, A51)";
+    } else if (it.kind === "wave") {
+      notes.push("A 2.7 kpc ripple of dense gas holding many of the nearby star-forming clouds.");
+      facts.push(["Height", "up to about 500 light-years above and below the plane"]);
+      how = "The line is the best-fit curve through the clouds.";
+      source = "Alves et al. 2020; Konietzka et al. 2024 fit, CC0";
+    } else if (it.kind === "bubble") {
+      notes.push("A cavity of hot, thin gas round the Sun.");
+      facts.push(["Inner edge", "250 to 1,000 light-years away"]);
+      how = "The surface is the inner edge of its dust shell, smoothed.";
+      source = "Pelgrims et al. 2020, from the Lallement et al. 2019 dust map, CC0";
+    } else if (it.extra?.centre) {
+      facts.push(["Distance", ly(d)]);
+      how = "A point where the black hole Sagittarius A* sits, at the distance the atlas uses for the centre.";
+      source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
+    } else if (it.name === "Bar") {
+      facts.push(["Half-length", "16,000 light-years"], ["Angle", "about 30° to the line from the Sun to the centre"]);
+      source = "Wegg et al. 2015"; how = "A model fitted to red clump stars.";
+    } else {
+      facts.push(["Width", `about ${ly(it.extra!.width * 1000)}`]);
+      source = "Reid et al. 2019, log-periodic fit to masers"; how = "A model fitted to masers.";
+    }
+    return { name: it.name, colour: COL[it.kind], kind: kindOne(it), also: it.also && !it.extra?.centre ? it.also : "", facts, notes, how, source,
+      canFly: it.kind !== "const" && it.kind !== "bubble", distPc: d };
+  }
+
   const tipEl = document.getElementById("stip")!, infoEl = document.getElementById("sinfo")!;
   function renderInfo() {
     if (!picked) { infoEl.classList.add("hidden"); return; }
     infoEl.classList.remove("hidden");
     const canFly = picked.kind !== "const" && picked.kind !== "bubble";
+    if (sinfoHook.render) infoEl.innerHTML = sinfoHook.render(infoData(picked)); else
     infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly" title="Fly to it (or double-click it)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>` : "");
     infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = unpick;
     infoEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", fly);
   }
+  sinfoHook.rerender = renderInfo;
   function unpick() { picked = null; renderInfo(); }
   function fly() {
     if (!picked) return;
