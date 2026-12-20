@@ -1,0 +1,246 @@
+// The star sheet (1.1): one long scrolling pane. On top the star next to the Sun, the two discs to scale and size,
+// temperature and light on one "× Sun" scale; under it one column of values, each with a chart of the same width and
+// baseline; then the published values, the source and the links. No tabs. Phones get the same pane, full screen.
+// Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
+// sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
+
+type Rec = Record<string, any>;
+type Facts = {
+  title: string; others: string[]; links: [string, string][];
+  plx: number; allowed: number; rel: number; d: number; near: number; far: number;
+};
+export type SheetCtx = {
+  facts: (r: Rec) => Facts;
+  published: (r: Rec) => [string, string, string, string][];
+  provenance: (r: Rec, f: any) => [string, string][];
+  derived: (r: Rec, f: any) => [string, string, string][];
+  esc: (s: unknown) => string; num: (v: number, d?: number) => string; sig: (v: number, n?: number) => string;
+  lyOf: (pc: number) => string; pctStr: (r: number) => string; swatch: (r: Rec) => string;
+  T_of: (ci: number) => number; R0: number;
+};
+
+// how sure the distance is: 0.1% → 10% → 300% on a log scale, 10% at 57%
+export const SURE_STOPS: [string, number][] = [["#3fcf6f", 0], ["#e3d94a", 57], ["#ff4a3a", 100]];
+
+// ---------- size and light, from brightness, colour and distance ----------
+// Bolometric correction BC_V(T): Torres 2010, AJ 140, 1158, Table 1, the polynomials in log T fitted to
+// Flower 1996 (ApJ 469, 355), as Torres corrected them. Light in all wavelengths, against the Sun's:
+//   L / L☉ = 10^(−0.4 [(M_V − 4.83) + (BC_V(T) − BC_V(5,772 K))])
+// The Sun's own correction is taken from the same polynomial, so the Sun comes out at exactly 1.
+// Radius from light and temperature (Stefan-Boltzmann): R / R☉ = √(L / L☉) ÷ (T / 5,772 K)².
+const BC_COEF = [
+  [-0.190537291496456e5, 0.155144866764412e5, -0.421278819301717e4, 0.381476328422343e3],                     // log T < 3.70
+  [-0.370510203809015e5, 0.385672629965804e5, -0.150651486316025e5, 0.261724637119416e4, -0.170623810323864e3], // 3.70 to 3.90
+  [-0.118115450538963e6, 0.137145973583929e6, -0.636233812100225e5, 0.147412923562646e5, -0.170587278406872e4, 0.788731721804990e2], // above 3.90
+];
+export function bcV(T: number) {
+  const x = Math.log10(T), c = BC_COEF[x < 3.7 ? 0 : x < 3.9 ? 1 : 2];
+  return c.reduce((s, k, i) => s + k * x ** i, 0);
+}
+const T_SUN = 5772, BC_SUN = bcV(T_SUN);
+// Where the size is trusted. Below 3,300 K the polynomial runs away (it makes Proxima Centauri twice the Sun) and
+// colour gives M dwarfs too cool a temperature; above 15,000 K colour barely changes with temperature. Past 20%
+// distance error the light is unsure by more than 40%. Past 1,000 light-years the dust the atlas does not correct
+// for reddens and dims stars enough to matter.
+export const SIZE_T = [3300, 15000] as const, SIZE_REL = 0.2, SIZE_PC = 1000 / 3.2615637771674333;
+
+export type Size = { R: number | null; why: string; L: number; total: boolean; T: number };
+export function starSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
+  if (r.sun) return { R: 1, why: "", L: 1, total: true, T: T_SUN };
+  const M = r.abs_mag_v, ci = r.colour_index;
+  const T = r.temperature_k ?? (Number.isFinite(ci) ? T_of(ci) : NaN);
+  const Lvis = Number.isFinite(M) ? 10 ** (-0.4 * (M - 4.83)) : NaN;
+  if (!Number.isFinite(M) || !Number.isFinite(T)) return { R: null, why: "No colour or no brightness for it", L: Lvis, total: false, T };
+  const inT = T >= SIZE_T[0] && T <= SIZE_T[1];
+  const L = inT ? 10 ** (-0.4 * (M - 4.83 + bcV(T) - BC_SUN)) : Lvis;
+  const no = (why: string): Size => ({ R: null, why, L, total: inT, T });
+  if (!inT) return no(T < SIZE_T[0] ? "Too cool to size from its colour" : "Too hot to size from its colour");
+  if (rel > SIZE_REL) return no(`Distance known only within ${Math.round(rel * 100)}%`);
+  if (r.distance_pc > SIZE_PC) return no("Too far: dust would skew it");
+  if (r.unreliable_astrometry) return no("Gaia marks its astrometry unreliable");
+  return { R: Math.sqrt(L) / (T / T_SUN) ** 2, why: "", L, total: true, T };
+}
+
+// ---------- the sheet ----------
+const W = 340;
+export function createSheet(ctx: SheetCtx) {
+  const { esc, num, sig, lyOf, swatch, T_of } = ctx;
+  const pctStr = (r: number) => r < 0.01 ? `${sig(r * 100, 1)}%` : ctx.pctStr(r);
+  // light-years with enough digits to tell the ends of a tight range apart
+  const lyFine = (pc: number, rel: number) => rel >= 0.002 ? lyOf(pc) : (pc * 3.2615637771674333).toLocaleString("en", { maximumSignificantDigits: Math.min(10, Math.ceil(-Math.log10(rel)) + 3) });
+  const tip = (t: string) => t ? ` data-tip="${esc(t)}"` : "";
+  const sunCol = swatch({ colour_index: 0.82 });
+  const xSun = (v: number) => v >= 100 ? sig(v, 2) : v >= 1 ? v.toFixed(1) : v >= 0.01 ? sig(v, 2) : sig(v, 1);
+  const Kfmt = (T: number) => `${Math.round(T).toLocaleString("en")} K`;
+  let gid = 0;
+
+  // one chart kit: every strip is W wide, its track on y 12, its labels on y 33
+  type Strip = {
+    lo: number; hi: number; log?: boolean; value?: number; dot?: string;
+    band?: [number, number]; band2?: [number, number]; grad?: [string, number][]; shade?: [number, number];
+    refs?: { v: number; label: string; colour?: string }[]; ends: [string, string]; mid?: string; tipText?: string;
+  };
+  function strip(s: Strip) {
+    const f = (v: number) => s.log ? Math.log10(v) : v;
+    const X = (v: number) => 4 + (Math.min(f(s.hi), Math.max(f(s.lo), f(v))) - f(s.lo)) / (f(s.hi) - f(s.lo)) * (W - 8);
+    const id = `shg${++gid}`;
+    const grad = s.grad ? `<defs><linearGradient id="${id}">${s.grad.map(([c, at]) => `<stop offset="${at}%" stop-color="${c}"/>`).join("")}</linearGradient></defs>` : "";
+    const track = s.grad ? `<rect x="4" y="9" width="${W - 8}" height="6" rx="3" fill="url(#${id})"/>` : `<rect x="4" y="11" width="${W - 8}" height="2" rx="1" fill="rgba(255,255,255,0.18)"/>`;
+    const shade = s.shade ? `<rect x="${X(s.shade[0])}" y="11" width="${X(s.shade[1]) - X(s.shade[0])}" height="2" fill="rgba(255,255,255,0.5)"/>` : "";
+    const band = s.band ? `<rect x="${X(s.band[0])}" y="6" width="${Math.max(2, X(s.band[1]) - X(s.band[0]))}" height="12" rx="3" fill="rgba(255,255,255,0.16)"/>` : "";
+    const band2 = s.band2 ? `<rect x="${X(s.band2[0])}" y="9" width="${Math.max(2, X(s.band2[1]) - X(s.band2[0]))}" height="6" rx="2" fill="rgba(255,255,255,0.4)"/>` : "";
+    const refs = (s.refs ?? []).map((r) => `<line x1="${X(r.v)}" y1="3" x2="${X(r.v)}" y2="21" stroke="${r.colour ?? "#8c8c8c"}" stroke-width="1.2"/>
+      <text x="${X(r.v) + 3}" y="3" fill="#8c8c8c" font-size="9.5">${r.label}</text>`).join("");
+    const mark = s.value === undefined ? "" : s.dot ? `<circle cx="${X(s.value)}" cy="12" r="4.5" fill="${s.dot}" stroke="#fff" stroke-width="1"/>`
+      : `<rect x="${X(s.value) - 1.5}" y="5" width="3" height="14" rx="1" fill="#fff" stroke="#000" stroke-width="0.8"/>`;
+    return `<svg class="viz" viewBox="0 -8 ${W} 44"${tip(s.tipText ?? "")}>${grad}${track}${shade}${band}${band2}${refs}${mark}
+      <text x="4" y="33" fill="#8c8c8c" font-size="10">${s.ends[0]}</text>
+      ${s.mid ? `<text x="${W / 2}" y="33" fill="#8c8c8c" font-size="10" text-anchor="middle">${s.mid}</text>` : ""}
+      <text x="${W - 4}" y="33" fill="#8c8c8c" font-size="10" text-anchor="end">${s.ends[1]}</text></svg>`;
+  }
+
+  // what the sheet reads off a record
+  function read(r: Rec) {
+    const f = ctx.facts(r);
+    const how: Record<string, string> = {};
+    for (const [l, , h] of ctx.derived(r, f)) how[l] = h.replace(/<[^>]+>/g, "");
+    const size = starSize(r, T_of, f.rel);
+    const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
+    const l = Math.atan2(r.y, r.x), b = Math.atan2(r.z, Math.hypot(r.x, r.y));
+    const fromCentre = Math.hypot(r.x - ctx.R0, r.y, r.z);
+    return { f, how, size, T: size.T, L: size.L, R: size.R, eye, l, b, fromCentre, col: swatch(r) };
+  }
+  type Read = ReturnType<typeof read>;
+
+  // the distance range itself is neutral: it shows distance, not error
+  const distStrip = (r: Rec, k: Read) => {
+    const { f } = k;
+    const far = Number.isFinite(f.far) ? f.far : f.d * 4;
+    const lo = f.near - (far - f.near) * 0.04, hi = far + (far - f.near) * 0.04;
+    return strip({ lo, hi, value: f.d, band: [f.near, far], band2: r.distance_near_pc ? [r.distance_near_pc, r.distance_far_pc ?? hi] : undefined,
+      ends: [lyFine(f.near, f.rel), Number.isFinite(f.far) ? `${lyFine(f.far, f.rel)} ly` : "no far limit"], mid: `${lyFine(f.d, f.rel)} ly`,
+      tipText: `${k.how["Distance range the atlas vouches for"] ?? ""} ${k.how["Range from the stated error alone"] ? "The brighter band: " + k.how["Range from the stated error alone"] : ""}` });
+  };
+  // how sure: green, sure, to red, unsure, 0.1% to 300% (log), the slider's default at 10%
+  const certStrip = (k: Read) => strip({ lo: 0.001, hi: 3.16, log: true, value: Math.max(0.001, k.f.rel), grad: SURE_STOPS, refs: [{ v: 0.1, label: "10%, the default" }],
+    ends: ["0.1%", "300%"], tipText: k.how["How sure"] });
+  const sizeStrip = (k: Read) => strip({ lo: 0.01, hi: 1000, log: true, value: k.R ?? undefined, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
+    ends: ["1/100", "1,000 × Sun"], tipText: k.how["Size"] });
+  const tempStrip = (r: Rec, k: Read) => {
+    // the colours the atlas draws stars in, hottest on the left: blue, white, then orange
+    const stops: [string, number][] = []; for (let i = 0; i <= 16; i++) stops.push([swatch({ colour_index: -0.6 + (i / 16) * 5.6 }), (i / 16) * 100]);
+    return strip({ lo: -0.6, hi: 5, value: r.colour_index ?? 0.82, grad: stops, dot: k.col, refs: [{ v: 0.82, label: "Sun", colour: "#fff" }],
+      ends: [`${Math.round(T_of(-0.6) / 1000)},000 K, hotter`, `cooler, ${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K`], tipText: k.how["Temperature"] });
+  };
+  const seenStrip = (r: Rec, k: Read) => strip({ lo: -2, hi: 14, value: r.v_mag, shade: [-2, 6.5], dot: k.col, refs: [{ v: 6.5, label: "eye limit" }],
+    ends: ["V −2, brighter", "V 14, fainter"], tipText: k.how["Brightness seen from the Sun"] });
+  const lumStrip = (k: Read) => strip({ lo: 1e-4, hi: 1e6, log: true, value: k.L, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
+    ends: ["1/10,000", "1,000,000 × Sun"], tipText: k.how[k.size.total ? "Light it gives out" : "Brightness at 10 pc"] });
+
+  function plxChart(r: Rec, k: Read) {
+    const { f } = k;
+    const pub = r.parallax ?? r.hip_plx ?? f.plx, perr = r.parallax_error ?? r.hip_e_plx ?? 0;
+    const lo = Math.min(pub - perr, f.plx - f.allowed), hi = Math.max(pub + perr, f.plx + f.allowed);
+    const pad = (hi - lo) * 0.12 || 0.1;
+    const X = (v: number) => 4 + (v - (lo - pad)) / (hi - lo + 2 * pad) * (W - 8);
+    return `<svg class="viz" viewBox="0 -8 ${W} 54">
+      <rect x="4" y="5" width="${W - 8}" height="2" rx="1" fill="rgba(255,255,255,0.12)"/><rect x="4" y="19" width="${W - 8}" height="2" rx="1" fill="rgba(255,255,255,0.12)"/>
+      <g${tip(`Published parallax ${num(pub, 4)} ± ${num(perr, 4)} mas, one standard deviation.`)}><rect x="${X(pub - perr)}" y="4" width="${X(pub + perr) - X(pub - perr)}" height="4" rx="2" fill="#8c8c8c"/>
+      <circle cx="${X(pub)}" cy="6" r="3.5" fill="#8c8c8c"/><text x="4" y="-1" fill="#8c8c8c" font-size="9.5">published</text></g>
+      <g${tip(`${k.how["Corrected parallax"] ?? k.how["Parallax used"] ?? ""} ${k.how["Allowed parallax error"] ?? ""}`)}><rect x="${X(f.plx - f.allowed)}" y="15" width="${X(f.plx + f.allowed) - X(f.plx - f.allowed)}" height="10" rx="3" fill="rgba(255,255,255,0.22)"/>
+      <rect x="${X(f.plx) - 1}" y="12" width="2" height="16" fill="#fff"/></g>
+      <text x="4" y="43" fill="#8c8c8c" font-size="10">${num(lo, 3)}</text>
+      <text x="${W / 2}" y="43" fill="#8c8c8c" font-size="10" text-anchor="middle">used, with the allowed error</text>
+      <text x="${W - 4}" y="43" fill="#8c8c8c" font-size="10" text-anchor="end">${num(hi, 3)} mas</text></svg>`;
+  }
+  function skyChart(k: Read) {
+    const rx = W / 2 - 6, ry = rx / 2, cx = W / 2, cy = ry + 2, H = 2 * ry + 6;
+    const lam = ((k.l + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+    const ham = (lm: number, bb: number) => { const d = Math.sqrt(1 + Math.cos(bb) * Math.cos(lm / 2)); return [-Math.cos(bb) * Math.sin(lm / 2) / d, Math.sin(bb) / d]; };
+    const [hx, hy] = ham(lam, k.b);
+    const grid = [-Math.PI / 2, Math.PI / 2].map((m) => {
+      const pts: string[] = []; for (let i = 0; i <= 24; i++) { const bb = -Math.PI / 2 + (i / 24) * Math.PI; const [a, c] = ham(m, bb); pts.push(`${cx + a * rx},${cy - c * ry}`); }
+      return `<polyline points="${pts.join(" ")}" fill="none" stroke="rgba(255,255,255,0.1)"/>`;
+    }).join("");
+    return `<svg class="viz" viewBox="0 0 ${W} ${H + 14}"${tip(`In the sky, in galactic coordinates: longitude ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, latitude ${num(k.b * 180 / Math.PI, 1)}°. The line is the Milky Way's plane; the galaxy's centre is in the middle.`)}>
+      <ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.2)"/>${grid}
+      <line x1="${cx - rx}" y1="${cy}" x2="${cx + rx}" y2="${cy}" stroke="rgba(255,255,255,0.3)" stroke-dasharray="2 3"/>
+      <circle cx="${cx}" cy="${cy}" r="1.8" fill="#8c8c8c"/>
+      <circle cx="${cx + hx * rx}" cy="${cy - hy * ry}" r="4.5" fill="${k.col}" stroke="#fff" stroke-width="1"/>
+      <text x="4" y="${H + 12}" fill="#8c8c8c" font-size="10">the Milky Way's plane</text>
+      <text x="${cx}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="middle">centre</text>
+      <text x="${W - 4}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="end">l ${num((k.l * 180 / Math.PI + 360) % 360, 0)}°, b ${num(k.b * 180 / Math.PI, 0)}°</text></svg>`;
+  }
+  function galaxyChart(r: Rec, k: Read) {
+    const H = W / 2, d = Math.hypot(r.x, r.y), local = d < 1500;
+    const ext = local ? Math.max(50, d * 1.6) : 16000;      // half the height, pc
+    const cx0 = local ? 0 : ctx.R0, s = (H / 2 - 4) / ext;
+    const P = (x: number, y: number) => [W / 2 - y * s, H / 2 + 2 - (x - cx0) * s];  // toward the centre is up
+    const [ux, uy] = P(0, 0), [gx, gy] = P(ctx.R0, 0), [sx, sy] = P(r.x, r.y);
+    return `<svg class="viz" viewBox="0 0 ${W} ${H + 14}"${tip(local
+      ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up.`
+      : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(k.fromCentre)} light-years from the centre.`)}>
+      <rect x="0.5" y="2.5" width="${W - 1}" height="${H - 1}" rx="8" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.12)"/>
+      ${local ? `<line x1="${ux}" y1="${uy}" x2="${ux}" y2="8" stroke="rgba(255,255,255,0.3)" stroke-dasharray="2 3"/><text x="${ux + 5}" y="14" fill="#8c8c8c" font-size="9.5">to the centre</text>`
+              : `<circle cx="${gx}" cy="${gy}" r="${15000 * s}" fill="none" stroke="rgba(255,255,255,0.14)"/><circle cx="${gx}" cy="${gy}" r="2" fill="#8c8c8c"/>`}
+      <circle cx="${ux}" cy="${uy}" r="3" fill="none" stroke="${sunCol}" stroke-width="1.2"/>
+      <circle cx="${sx}" cy="${sy}" r="4.5" fill="${k.col}" stroke="#fff" stroke-width="1"/>
+      <text x="4" y="${H + 12}" fill="#8c8c8c" font-size="10">${local ? "the Sun in the middle" : "the centre in the middle"}</text>
+      <text x="${W - 4}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="end">${lyOf(ext * 2)} ly top to bottom</text></svg>`;
+  }
+
+  // ---------- the top: the star next to the Sun ----------
+  function nextToSun(k: Read) {
+    // the two discs to scale, the bigger one D across; no star disc when its size is not known
+    const D = 120, R = k.R, big = Math.max(1, R ?? 1);
+    const dsun = Math.max(1.5, D / big), ds = R === null ? 0 : Math.max(1.5, D * (R / big));
+    const star = R === null
+      ? `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
+         <text x="${W * 0.7}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
+      : `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
+    const discs = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.`)}>
+      <circle cx="${W * 0.3}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
+      <text x="${W * 0.3}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
+      <text x="${W * 0.7}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
+    // one shared axis, × Sun, for size, temperature and light
+    const lo = -4, hi = 6, X = (v: number) => 92 + (Math.min(hi, Math.max(lo, Math.log10(v))) - lo) / (hi - lo) * (W - 170);
+    const rows: [string, number | null, string][] = [
+      ["Size", R, R === null ? "N/A" : `${xSun(R)}×`],
+      ["Temperature", k.T / 5772, `${xSun(k.T / 5772)}×`],
+      ["Light", k.L, `${xSun(k.L)}×`]];
+    const n = rows.length;
+    const ticks = [-4, -2, 0, 2, 4, 6].map((e) => `<line x1="${X(10 ** e)}" y1="4" x2="${X(10 ** e)}" y2="${n * 22 + 2}" stroke="rgba(255,255,255,${e === 0 ? 0 : 0.07})"/>
+      <text x="${X(10 ** e)}" y="${n * 22 + 16}" fill="#8c8c8c" font-size="9.5" text-anchor="middle">${({ [-4]: "1/10k", [-2]: "1/100", 0: "Sun", 2: "100", 4: "10k", 6: "1M" } as Record<number, string>)[e]}</text>`).join("");
+    const axis = `<svg class="viz" viewBox="0 0 ${W} ${n * 22 + 20}">${ticks}
+      <line x1="${X(1)}" y1="2" x2="${X(1)}" y2="${n * 22 + 4}" stroke="${sunCol}" stroke-width="1.2"/>
+      ${rows.map(([l, v, t], i) => `<g><text x="0" y="${i * 22 + 16}" fill="#d0d0d0" font-size="11">${l}</text>
+        ${v === null ? "" : `<line x1="${X(1)}" y1="${i * 22 + 12}" x2="${X(v)}" y2="${i * 22 + 12}" stroke="rgba(255,255,255,0.45)" stroke-width="2"/>
+        <circle cx="${X(v)}" cy="${i * 22 + 12}" r="4.5" fill="${k.col}" stroke="#fff" stroke-width="1"/>`}
+        <text x="${W}" y="${i * 22 + 16}" fill="${v === null ? "#8c8c8c" : "#fff"}" font-size="11" text-anchor="end">${t}</text></g>`).join("")}</svg>`;
+    return `<section class="sh-sun">${discs}${axis}</section>`;
+  }
+
+  function html(r: Rec) {
+    const k = read(r), { f } = k;
+    const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
+    const pub = ctx.published(r);
+    return `<button class="x" title="Close (Esc)">×</button>
+      <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
+      ${f.others.length ? `<div class="sh-sub">${f.others.map(esc).join(", ")}</div>` : ""}</div></div>
+      ${nextToSun(k)}
+      ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
+      ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
+      ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? `<div class="sh-na">${esc(k.size.why)}</div>` : sizeStrip(k), k.how["Size"])}
+      ${row("Temperature", Kfmt(k.T), tempStrip(r, k))}
+      ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
+      ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
+      ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
+      ${row("In the sky", `l ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, b ${num(k.b * 180 / Math.PI, 1)}°`, skyChart(k))}
+      ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k))}
+      <h3>How the atlas got these</h3><div class="sh-rows">${ctx.derived(r, f).map(([l, v, h]) => `<div class="sh-v"${tip(h.replace(/<[^>]+>/g, ""))}><span>${l}</span><b>${v}</b></div>`).join("")}</div>
+      ${pub.length ? `<h3>Published values</h3><table class="sh-pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>` : ""}
+      <h3>Source</h3><table class="sh-src">${ctx.provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <div class="sh-links">${f.links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("")}</div>`;
+  }
+  return { html };
+}

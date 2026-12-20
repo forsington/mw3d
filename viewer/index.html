@@ -174,9 +174,10 @@
   #card .sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
   #card .big { font-size: 26px; margin-top: 14px; font-variant-numeric: tabular-nums; }
   #card .range { color: #b0b0b0; }
+  /* how sure the distance is: green, sure, to red, unsure; 0.1% → 10% → 300% on a log scale, 10% at 57% */
   #card .cert .track { position: relative; height: 4px; border-radius: 2px; margin: 8px 0 2px; width: 200px;
-    background: linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020); }
-  #card .cert .mark { position: absolute; top: -4px; width: 2px; height: 12px; background: #fff; }
+    background: linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a); }
+  #card .cert .mark { position: absolute; top: -4px; width: 2px; height: 12px; background: #fff; box-shadow: 0 0 0 1px #000; }
   #card .cert .ten { position: absolute; top: 6px; width: 1px; height: 4px; background: var(--dim); }
   #card table { border-collapse: collapse; width: 100%; font-size: 12px; }
   #card td { padding: 2px 6px 2px 0; vertical-align: top; }
@@ -213,8 +214,8 @@
   #tag .dimmer, #card .dimmer { color: #7c7c7c; }
   #tag .cert.mini { display: inline-block; vertical-align: middle; margin-right: 6px; }
   #tag .cert.mini .track { position: relative; height: 4px; border-radius: 2px; width: 70px; margin: 0;
-    background: linear-gradient(90deg,#8cbfff,#fff0c0,#ffb040,#ff4020); }
-  #tag .cert .mark { position: absolute; top: -3px; width: 2px; height: 10px; background: #fff; }
+    background: linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a); }
+  #tag .cert .mark { position: absolute; top: -3px; width: 2px; height: 10px; background: #fff; box-shadow: 0 0 0 1px #000; }
   #tag .cert .ten { display: none; }
   #widened { left: 50%; bottom: 112px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: rgba(6,6,6,0.96);
     border: 1px solid rgba(255,255,255,0.6); border-radius: 10px; padding: 5px 6px 5px 10px; color: #f2f2f2; white-space: nowrap; }
@@ -237,6 +238,49 @@
   #info figure canvas, #info figure svg { position: static; inset: auto; display: block; width: 100%; height: auto; border-radius: 8px; background: #000; cursor: default; }
   #info figcaption { font-size: 12px; color: var(--dim); margin-top: 4px; }
   #info svg text { font-family: inherit; font-size: 10.5px; fill: #8c8c8c; }
+
+  /* 1.1 star sheet (sheet.ts): the star next to the Sun, then one column, every chart the same width */
+  #card.sheet { color: #d8d8d8; }
+  #card .sh-head { display: flex; gap: 10px; align-items: flex-start; padding-right: 28px; }
+  #card .sh-head .dot { margin-top: 5px; }
+  #card .sh-head h2 { color: #fff; line-height: 1.25; }
+  #card .sh-sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  #card .sh-sun { margin: 18px 0 4px; }
+  #card .sh-sun svg.viz + svg.viz { margin-top: 10px; }
+  #card section.sh-row { margin-top: 18px; }
+  #card section.sh-row > .sh-v { padding: 0 0 2px; }
+  #card section.sh-row > .sh-v span { color: #fff; font-weight: 500; }
+  #card .sh-v { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: baseline; padding: 3px 0; }
+  #card .sh-v span { color: #b0b0b0; }
+  #card .sh-v b { font-weight: 500; color: #fff; text-align: right; font-variant-numeric: tabular-nums; }
+  #card .sh-v b i { font-style: normal; color: var(--dim); margin-left: 4px; }
+  #card .sh-na { color: var(--dim); font-size: 12px; padding: 4px 0 2px; }
+  #card .sh-rows .sh-v { border-top: 1px solid rgba(255,255,255,0.07); }
+  #card .sh-rows .sh-v b { font-size: 12px; }
+  #card.sheet h3 { margin: 24px 0 6px; color: #fff; }
+  #card.sheet svg.viz { width: 100%; height: auto; margin-top: 4px; }
+  #card .sh-pub td, #card .sh-src td { padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.07); }
+  #card .sh-pub td.n { text-align: right; padding-left: 8px; color: #fff; }
+  #card .sh-pub td.e { color: #b0b0b0; }
+  #card .sh-pub td.u { color: var(--dim); padding-left: 8px; }
+  #card .sh-src td:first-child { color: #b0b0b0; padding-right: 12px; white-space: nowrap; }
+  #card .sh-links { display: flex; flex-direction: column; gap: 4px; margin: 16px 0 8px; }
+
+  /* the structure panel: name, kind, the facts in one column, how it is drawn, the source */
+  #sinfo { width: 300px; padding: 14px 16px; }
+  #sinfo .sh-head { display: flex; gap: 10px; align-items: flex-start; padding-right: 24px; }
+  #sinfo .sh-head .dot { margin-top: 3px; }
+  #sinfo h2 { margin: 0; font-size: 17px; font-weight: 600; color: #fff; line-height: 1.25; }
+  #sinfo .sh-sub { color: var(--dim); font-size: 12px; margin-top: 2px; }
+  #sinfo h3 { margin: 16px 0 4px; font-size: 12px; font-weight: 600; color: #fff; }
+  #sinfo p { margin: 8px 0 0; }
+  #sinfo p.dim { color: var(--dim); margin: 0; }
+  #sinfo .sh-rows { margin-top: 10px; }
+  #sinfo .sh-v { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: baseline; padding: 3px 0; border-top: 1px solid rgba(255,255,255,0.07); }
+  #sinfo .sh-v span { color: #b0b0b0; }
+  #sinfo .sh-v b { font-weight: 500; color: #fff; text-align: right; font-variant-numeric: tabular-nums; }
+  #sinfo .btns { margin-top: 14px; }
+  #sinfo .fly { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; }
 
   /* ---------- phones: search on top, a tab bar under it, the panels above both ---------- */
   @media (max-width: 700px) {
