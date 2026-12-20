@@ -2182,23 +2182,36 @@ async function main() {
 
   // #45: places to look at. The owner cuts this draft on the issue. Stars go through the search, the rest are
   // structures picked by name and kind (the Orion cloud, not the constellation). Each one flies there and shows its line.
-  type Place = { name: string; line: string; kind: "star" | Kind };
-  const PLACES: Place[] = [
-    { name: "Proxima Centauri", kind: "star", line: "The nearest star to the Sun, 4.2 light-years away" },
-    { name: "Sirius", kind: "star", line: "The brightest star in the night sky, 8.6 light-years away" },
-    { name: "Betelgeuse", kind: "star", line: "A red supergiant at Orion's shoulder, one of the largest stars known" },
-    { name: "Polaris", kind: "star", line: "The North Star, almost straight above Earth's north pole" },
-    { name: "Hyades", kind: "open", line: "The nearest open cluster, the V of Taurus behind Aldebaran" },
-    { name: "Pleiades", kind: "open", line: "The Seven Sisters, a cluster about 100 million years old" },
-    { name: "Praesepe", kind: "open", line: "The Beehive, a smudge to the eye in Cancer" },
-    { name: "Orion", kind: "cloud", line: "The nearest big star-forming region, home of the Orion Nebula" },
-    { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
-    { name: "Omega Centauri", kind: "glob", line: "The most massive globular cluster in the Milky Way, about 3.6 million times the Sun's mass" },
-    { name: "47 Tucanae", kind: "glob", line: "A globular cluster bright to the eye beside the Small Magellanic Cloud" },
-    { name: "M13", kind: "glob", line: "The great globular cluster in Hercules; the 1974 Arecibo message was aimed at it" },
-    { name: "Galactic centre", kind: "arms", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
+  type Place = { name: string; line: string; kind: "star" | "solar" | Kind };
+  // #65: grouped into regions, like the chapters of an atlas
+  const REGIONS: [string, Place[]][] = [
+    ["Near the Sun", [
+      { name: "Voyager 1", kind: "solar", line: "The farthest spacecraft, past the heliopause since 2012, about a light-day out" },
+      { name: "Proxima Centauri", kind: "star", line: "The nearest star to the Sun, 4.2 light-years away" },
+      { name: "Sirius", kind: "star", line: "The brightest star in the night sky, 8.6 light-years away" },
+      { name: "Hyades", kind: "open", line: "The nearest open cluster, the V of Taurus behind Aldebaran" },
+      { name: "Pleiades", kind: "open", line: "The Seven Sisters, a cluster about 100 million years old" },
+      { name: "Praesepe", kind: "open", line: "The Beehive, a smudge to the eye in Cancer" },
+    ]],
+    ["Orion arm", [
+      { name: "Polaris", kind: "star", line: "The North Star, almost straight above Earth's north pole" },
+      { name: "Betelgeuse", kind: "star", line: "A red supergiant at Orion's shoulder, one of the largest stars known" },
+      { name: "Orion", kind: "cloud", line: "The nearest big star-forming region, home of the Orion Nebula" },
+      { name: "Helix Nebula", kind: "pn", line: "The shell a dying Sun-like star threw off, one of the nearest planetary nebulae" },
+      { name: "Gaia BH3", kind: "bh", line: "The heaviest black hole known to have formed from a star in the Milky Way, about 33 times the Sun's mass" },
+      { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
+    ]],
+    ["Toward the centre", [
+      { name: "Galactic centre", kind: "arms", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
+    ]],
+    ["The halo", [
+      { name: "Omega Centauri", kind: "glob", line: "The most massive globular cluster in the Milky Way, about 3.6 million times the Sun's mass" },
+      { name: "47 Tucanae", kind: "glob", line: "A globular cluster bright to the eye beside the Small Magellanic Cloud" },
+      { name: "M13", kind: "glob", line: "The great globular cluster in Hercules; the 1974 Arecibo message was aimed at it" },
+    ]],
   ];
   async function findPlace(p: Place): Promise<Rec | null> {
+    if (p.kind === "solar") return solar?.names().some((n) => n.name === p.name) ? { solar: p.name, label: p.name } : null;
     if (p.kind !== "star") {
       const id = structs?.find(p.name, p.kind);
       return id === null || id === undefined ? null : { structure: id, label: p.name };
@@ -2212,16 +2225,20 @@ async function main() {
   }
   function buildPlaces() {
     placesEl.innerHTML = "";
-    for (const p of PLACES) {
-      const b = document.createElement("button"); b.className = "place hidden";
-      b.innerHTML = `<b>${esc(p.name)}</b><span>${esc(p.line)}</span>`;
-      findPlace(p).then((h) => {
-        if (!h) return;
-        b.classList.remove("hidden");
-        b.onclick = () => { closePanels(); choose(h); toast(`${p.name}: ${p.line}`); };
-      });
-      placesEl.append(b);
+    for (const [region, places] of REGIONS) {
+      const h = document.createElement("h3"); h.textContent = region; placesEl.append(h);
+      for (const p of places) addPlace(p);
     }
+  }
+  function addPlace(p: Place) {
+    const b = document.createElement("button"); b.className = "place hidden";
+    b.innerHTML = `<b>${esc(p.name)}</b><span>${esc(p.line)}</span>`;
+    findPlace(p).then((h) => {
+      if (!h) return;
+      b.classList.remove("hidden");
+      b.onclick = () => { closePanels(); choose(h); toast(`${p.name}: ${p.line}`); };
+    });
+    placesEl.append(b);
   }
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
