@@ -8,6 +8,11 @@
 //   A2 Dock, reworked (owner picked A, 2026-12-20): the dock holds only what is used often, search and the views; the
 //      menu groups by what you want: Show (one list of layers, the rare ones behind More), Stars (certainty, colour),
 //      Camera (speed, exposure, folded), then About, Controls, Credits
+//   S1-S3 A2 in three space themes, each with icons on the views and Places in the dock:
+//      S1 Star chart: an old printed atlas, serif, cream and brass on navy, graduated sliders
+//      S2 Red light: the red torch of an observatory: red on black, corner marks, the overlay drawn in red too
+//      S3 Deep field: no box at all; the controls float on a fade at the bottom; the certainty slider carries the
+//         certainty colours
 // ?ctl shows the controls card at the start (the real one comes with issue #46). ?debug keeps the frame-rate readout.
 
 const TAKES = [
@@ -15,13 +20,37 @@ const TAKES = [
   { key: "B", name: "Top bar" },
   { key: "C", name: "Corners" },
   { key: "A2", name: "Dock, reworked" },
+  { key: "S1", name: "Star chart" },
+  { key: "S2", name: "Red light" },
+  { key: "S3", name: "Deep field" },
 ] as const;
 type Key = (typeof TAKES)[number]["key"];
 const params = new URLSearchParams(location.search);
 const asked = params.get("design")?.toUpperCase();
 const take = TAKES.find((t) => t.key === asked)?.key as Key | undefined;
 
-const SHORT: Record<string, string> = { sun: "Sun", flight: "Flight", out: "Pull out", top: "Top", side: "Side" };
+const SHORT: Record<string, string> = { sun: "Sky", flight: "Neighbourhood", out: "Galaxy", top: "Top", side: "Side" };
+const TINY: Record<string, string> = { sun: "Sky", flight: "Nearby", out: "Galaxy", top: "Top", side: "Side" };
+const svg = (body: string) => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round">${body}</svg>`;
+const ICON: Record<string, string> = {
+  sun: svg('<circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/>'),
+  flight: svg('<circle cx="12" cy="12" r="8" stroke-dasharray="2 2.4"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="7.5" cy="9" r=".8" fill="currentColor"/><circle cx="15.5" cy="15.5" r=".8" fill="currentColor"/>'),
+  out: svg('<ellipse cx="12" cy="12" rx="9" ry="4.2" transform="rotate(-20 12 12)"/><circle cx="12" cy="12" r="2" fill="currentColor"/>'),
+  top: svg('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5" stroke-dasharray="1.5 2"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/>'),
+  side: svg('<ellipse cx="12" cy="12" rx="10" ry="1.6"/><ellipse cx="12" cy="12" rx="3.2" ry="2.6" fill="currentColor" stroke="none"/>'),
+  places: svg('<path d="M12 21s-6.5-5.8-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.2 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.2"/>'),
+  menu: svg('<path d="M4 7h16M4 12h16M4 17h16"/>'),
+};
+// a mock of the places list (the real one is issue #45): the stars fly through the search, the rest are not wired yet
+const PLACES: [string, string, boolean][] = [
+  ["Sirius", "The brightest star in our sky, 8.6 light-years away", true],
+  ["Proxima Centauri", "The nearest star to the Sun, 4.2 light-years", true],
+  ["Betelgeuse", "The red supergiant at Orion's shoulder", true],
+  ["Polaris", "The North Star", true],
+  ["Pleiades", "The Seven Sisters, a young cluster 440 light-years away", false],
+  ["Omega Centauri", "The biggest globular cluster, 17,000 light-years away", false],
+  ["Galactic centre", "Where the galaxy turns round, 26,000 light-years away", false],
+];
 
 const CSS = `
 /* ---------- all takes ---------- */
@@ -114,6 +143,103 @@ body.dzA2 #dzmenu section > .dzbtn { margin-top: 6px; padding-left: 0; }
   body.dzA2 #search { order: 2; }
   body.dzA2 #dzmenubtn { order: 3; }
   body.dzA2 #dzmenu { left: 0; right: 0; transform: none; width: auto; }
+}
+
+/* ---------- S: space themes (on top of A2) ---------- */
+body.dzS { --ink: #dfe6f2; --dim: #8a94a6; --acc: #ffffff; --bg: #070910; --line: rgba(255,255,255,0.1); }
+body.dzS #dzdock, body.dzS #dzmenu, body.dzS #dzplaces, body.dzS #dzctl, body.dzS #search .list {
+  background: var(--bg); border: 1px solid var(--line); color: var(--ink); backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+body.dzS #dzdock { padding: 4px 6px; gap: 2px; }
+body.dzS #dzdock .sep { background: var(--line); }
+body.dzS .ico { width: 20px; height: 20px; display: block; }
+body.dzS #views button, body.dzS .dzico { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 5px 9px 4px;
+  font-size: 11.5px; color: var(--dim); background: none; border: none; border-radius: 6px; }
+body.dzS #views button:hover, body.dzS .dzico:hover { color: var(--ink); background: none; }
+body.dzS #views button.on, body.dzS .dzico.on { color: var(--acc); background: none; }
+body.dzS #views .vtiny { display: none; }
+body.dzS #views #infobtn { display: none; }
+body.dzS #search .sico { opacity: 0.8; }
+body.dzS #search input { background: none !important; }
+body.dzS #search { position: relative; width: 200px; }
+body.dzS #search .sico { position: absolute; left: 8px; top: 50%; transform: translateY(-50%); color: var(--dim); pointer-events: none; }
+body.dzS #search .sico .ico { width: 16px; height: 16px; }
+body.dzS #search input { padding-left: 30px; background: none; border: none; color: var(--ink); font: inherit; width: 100%; box-sizing: border-box; height: 38px; }
+body.dzS #search input::placeholder { color: var(--dim); }
+body.dzS #dzmenu h4, body.dzS #dzmenu details summary { color: var(--dim); }
+body.dzS #dzmenu section + section { border-top-color: var(--line); }
+body.dzS input[type=checkbox], body.dzS input[type=range] { accent-color: var(--acc); }
+body.dzS #where { color: var(--dim); font-size: 13px; }
+#dzplaces { display: none; position: fixed; z-index: 6; left: 50%; bottom: 100px; transform: translateX(-50%); width: 360px;
+  border-radius: 12px; padding: 6px; max-height: 60vh; overflow-y: auto; text-shadow: none; }
+#dzplaces.open { display: block; }
+.dzplace { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: none; border: none; border-radius: 6px; padding: 7px 10px; cursor: pointer; }
+.dzplace b { display: block; font-weight: 500; }
+.dzplace span { display: block; font-size: 12px; color: var(--dim); margin-top: 1px; }
+.dzplace:hover { background: rgba(255,255,255,0.06); }
+.dzplace.off { opacity: 0.55; cursor: default; }
+@media (max-width: 700px) {
+  body.dzS #dzdock { left: 0; right: 0; bottom: 30px; border-radius: 0; border-left: none; border-right: none; padding: 4px 4px 6px; }
+  body.dzS #search { order: 1; width: 100%; flex: none; border-bottom: 1px solid var(--line); margin-bottom: 2px; }
+  body.dzS #dzdock { flex-wrap: wrap; }
+  body.dzS #views { order: 2; flex: 1 1 0; min-width: 0; width: auto; justify-content: space-around; }
+  body.dzS #dzplacesbtn { order: 3; } body.dzS #dzmenubtn { order: 4; }
+  body.dzS #views button, body.dzS .dzico { padding: 4px 4px 2px; font-size: 10.5px; }
+  body.dzS #views .vlab { display: none; } body.dzS #views .vtiny { display: inline; }
+  #dzplaces, body.dzS #dzmenu { left: 8px; right: 8px; bottom: 128px; transform: none; width: auto; border-radius: 12px; max-height: calc(100vh - 200px); }
+}
+
+/* S1 Star chart: a printed atlas: serif, cream and brass on navy, a double rule, graduated sliders */
+body.dzS1 { --ink: #ebe2cb; --dim: #a69d86; --acc: #d4ad62; --bg: #0b1122; --line: rgba(212,173,98,0.34); }
+body.dzS1 #dzdock, body.dzS1 #dzmenu, body.dzS1 #dzplaces, body.dzS1 #dzctl, body.dzS1 #search .list, body.dzS1 #where, body.dzS1 #tag {
+  font-family: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif; }
+body.dzS1 #dzdock, body.dzS1 #dzmenu, body.dzS1 #dzplaces { border-radius: 2px; outline: 1px solid rgba(212,173,98,0.16); outline-offset: 3px; }
+body.dzS1 #views button, body.dzS1 .dzico { font-size: 12.5px; }
+body.dzS1 #views button.on .vlab, body.dzS1 #views button.on .vtiny { border-bottom: 1px solid var(--acc); }
+body.dzS1 #where { font-style: italic; font-size: 15px; color: var(--ink); }
+body.dzS1 #dzmenu h4 { font-style: italic; font-size: 14px; color: var(--acc); font-weight: 400; }
+body.dzS1 #search input::placeholder { font-style: italic; }
+body.dzS1 #overlay text { font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif; }
+body.dzS1 input[type=range] { -webkit-appearance: none; appearance: none; height: 16px; background: none; }
+body.dzS1 input[type=range]::-webkit-slider-runnable-track { height: 12px;
+  background: linear-gradient(var(--acc), var(--acc)) center / 100% 1px no-repeat,
+    repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 10%) bottom / 100% 6px no-repeat; }
+body.dzS1 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 3px; height: 14px; margin-top: -1px; background: var(--acc); border: none; }
+
+/* S2 Red light: an observatory's red torch: red on black, corner marks, the overlay in red too */
+body.dzS2 { --ink: #ff6a57; --dim: #a4453a; --acc: #ff8a78; --bg: #0c0405; --line: rgba(255,106,87,0.22); }
+body.dzS2 #dzdock, body.dzS2 #dzmenu, body.dzS2 #dzplaces, body.dzS2 #dzctl { border-radius: 3px; font-variant-numeric: tabular-nums; }
+body.dzS2 #dzdock::before { content: ""; position: absolute; inset: -6px; pointer-events: none;
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 12px 1px no-repeat, linear-gradient(var(--ink), var(--ink)) top left / 1px 12px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 12px 1px no-repeat, linear-gradient(var(--ink), var(--ink)) top right / 1px 12px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 12px 1px no-repeat, linear-gradient(var(--ink), var(--ink)) bottom left / 1px 12px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 12px 1px no-repeat, linear-gradient(var(--ink), var(--ink)) bottom right / 1px 12px no-repeat; }
+body.dzS2 #views button.on { color: var(--acc); }
+body.dzS2 #views button.on .ico { filter: drop-shadow(0 0 4px rgba(255,90,70,0.7)); }
+body.dzS2 #overlay { filter: grayscale(1) sepia(1) saturate(7) hue-rotate(-42deg) brightness(0.85); }
+body.dzS2 #where, body.dzS2 #tag { color: var(--ink); }
+body.dzS2 #tag { background: var(--bg) !important; border-color: var(--line) !important; backdrop-filter: none !important; }
+body.dzS2 #dzmenu h4 { color: var(--ink); font-weight: 600; }
+body.dzS2 input[type=range] { -webkit-appearance: none; appearance: none; height: 14px; background: none; }
+body.dzS2 input[type=range]::-webkit-slider-runnable-track { height: 1px; background: var(--dim); }
+body.dzS2 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 11px; height: 11px; margin-top: -5px; border-radius: 50%; background: var(--bg); border: 1.5px solid var(--ink); }
+
+/* S3 Deep field: no box; the controls float on a fade at the bottom; the certainty slider carries the certainty colours */
+body.dzS3 { --ink: #e6ebf5; --dim: #7d889c; --acc: #ffffff; --bg: #05070c; --line: rgba(255,255,255,0.08); }
+#dzfade { position: fixed; left: 0; right: 0; bottom: 0; height: 190px; z-index: 2; pointer-events: none;
+  background: linear-gradient(rgba(2,3,6,0), rgba(2,3,6,0.75) 55%, rgba(2,3,6,0.95)); }
+body.dzS3 #dzdock { background: none; border: none; }
+body.dzS3 #dzdock .sep { background: rgba(255,255,255,0.12); }
+body.dzS3 #search input { border-bottom: 1px solid rgba(255,255,255,0.18); border-radius: 0; height: 34px; }
+body.dzS3 #views button, body.dzS3 .dzico { padding: 5px 12px 4px; }
+body.dzS3 #views button.on .ico { filter: drop-shadow(0 0 5px rgba(190,210,255,0.8)); }
+body.dzS3 #dzmenu, body.dzS3 #dzplaces { border-radius: 16px; }
+body.dzS3 input[type=range] { -webkit-appearance: none; appearance: none; height: 14px; background: none; }
+body.dzS3 input[type=range]::-webkit-slider-runnable-track { height: 2px; border-radius: 1px; background: rgba(255,255,255,0.25); }
+body.dzS3 #certainty input[type=range]::-webkit-slider-runnable-track { background: linear-gradient(90deg, #9cc7ff, #f4f1e8 35%, #ffb24a 70%, #ff5638); }
+body.dzS3 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; margin-top: -5px; border-radius: 50%; background: #fff; border: none; }
+@media (max-width: 700px) {
+  body.dzS3 #dzdock { background: none; border: none; }
 }
 
 /* ---------- B: Top bar ---------- */
@@ -222,7 +348,10 @@ function buildA2Menu(menu: HTMLElement, sec: (t: string, ...k: (Node | string)[]
 
 function build(k: Key) {
   document.body.classList.add("dz", "dz" + k);
-  if (k === "A2") document.body.classList.add("dzA");
+  const a2 = k === "A2" || k[0] === "S";
+  if (a2) document.body.classList.add("dzA", "dzA2");
+  if (k[0] === "S") document.body.classList.add("dzS");
+  ($("search").querySelector("input") as HTMLInputElement).placeholder = "Search /";
   if (params.has("debug")) document.body.classList.add("debug");
   document.head.append(el("style", {}, CSS));
 
@@ -238,12 +367,12 @@ function build(k: Key) {
   document.body.append(menu); // attached first: the atlas finds its controls by id
   const sec = (title: string, ...kids: (Node | string)[]) => { const s = el("section", {}, title ? `<h4>${title}</h4>` : ""); s.append(...kids); return s; };
   const colour = el("button", { class: "dzbtn" }); colour.onclick = () => ($("certainty").querySelector("button") as HTMLButtonElement)?.click();
-  const syncColour = () => { colour.textContent = ($("certainty").querySelector("button")?.textContent ?? "Colour").replace("Colour: ", "Colour: "); };
+  const syncColour = () => { colour.textContent = ($("certainty").querySelector("button")?.textContent ?? "Colour").replace("Colour: true", "Star colours: real").replace("Colour: certainty", "Star colours: by certainty"); };
   new MutationObserver(syncColour).observe($("certainty"), { childList: true }); syncColour();
   const about = el("button", { class: "dzbtn" }, "About this atlas"); about.onclick = () => { menu.classList.remove("open"); $("infobtn").click(); };
   const ctlBtn = el("button", { class: "dzbtn" }, "Controls"); ctlBtn.onclick = () => { menu.classList.remove("open"); openCtl(); };
   const credits = el("a", { class: "dzbtn", href: "credits.html" }, "Credits");
-  if (k === "A2") buildA2Menu(menu, sec, colour, about, ctlBtn, credits);
+  if (a2) buildA2Menu(menu, sec, colour, about, ctlBtn, credits);
   else menu.append(
     sec("Markers", $("markers")),
     sec("Structures", $("structures")),
@@ -251,7 +380,7 @@ function build(k: Key) {
     sec("Exposure", $("exposure")),
     sec("", el("div", { class: "row" })),
   );
-  if (k !== "A2") menu.lastElementChild!.querySelector(".row")!.append(colour, about, ctlBtn, credits);
+  if (!a2) menu.lastElementChild!.querySelector(".row")!.append(colour, about, ctlBtn, credits);
   // open the marker and structure lists once, so the menu shows the checkboxes
   for (const id of ["markers", "structures"]) {
     // the structure list is built only once its data has loaded, so open it whenever it first appears closed
@@ -267,12 +396,50 @@ function build(k: Key) {
   menuBtn.onclick = (e) => { e.stopPropagation(); ctl.classList.remove("open"); menu.classList.toggle("open"); menuBtn.classList.toggle("on", menu.classList.contains("open")); };
   addEventListener("keydown", (e) => { if (e.key === "Escape") { menu.classList.remove("open"); menuBtn.classList.remove("on"); ctl.classList.remove("open"); } });
   document.addEventListener("pointerdown", (e) => {
-    if (!menu.contains(e.target as Node) && e.target !== menuBtn) { menu.classList.remove("open"); menuBtn.classList.remove("on"); }
+    if (!menu.contains(e.target as Node) && !menuBtn.contains(e.target as Node)) { menu.classList.remove("open"); menuBtn.classList.remove("on"); }
   });
 
-  if (k === "A2") {
+  if (a2) {
     const dock = el("div", { id: "dzdock", class: "dzbox" });
-    dock.append($("search"), el("span", { class: "sep" }), $("views"), el("span", { class: "sep" }), menuBtn);
+    const sp = k[0] === "S";
+    const placesBtn = el("button", { class: "dzbtn dzico", id: "dzplacesbtn", title: "Places to look at" }, sp ? ICON.places + "<span>Places</span>" : "Places");
+    if (sp) {
+      menuBtn.innerHTML = ICON.menu + "<span>Menu</span>"; menuBtn.classList.add("dzico");
+      for (const b of document.querySelectorAll<HTMLButtonElement>("#views button[data-view]")) {
+        const v = b.dataset.view!;
+        b.innerHTML = `${ICON[v]}<span class="vlab">${SHORT[v]}</span><span class="vtiny">${TINY[v]}</span>`;
+        b.title = `${SHORT[v]} (${["sun", "flight", "out", "top", "side"].indexOf(v) + 1})`;
+      }
+      const ic = el("span", { class: "sico" }, svg('<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>'));
+      $("search").prepend(ic);
+      if (k === "S3") document.body.append(el("div", { id: "dzfade" }));
+    }
+    // which view is showing: the last one picked, the sky at the start
+    const vb = [...document.querySelectorAll<HTMLButtonElement>("#views button[data-view]")];
+    const mark = (v: string) => vb.forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+    vb.forEach((b) => b.addEventListener("click", () => mark(b.dataset.view!)));
+    addEventListener("keydown", (e) => { const a = document.activeElement; if (a?.tagName !== "INPUT" && e.key.length === 1 && "12345".includes(e.key)) mark(["sun", "flight", "out", "top", "side"][+e.key - 1]); });
+    mark("sun");
+    const places = el("div", { id: "dzplaces" });
+    for (const [name, line, live] of PLACES) {
+      const b = el("button", { class: "dzplace" + (live ? "" : " off"), title: live ? "" : "Mock: not wired yet (issue #45)" }, `<b>${name}</b><span>${line}</span>`);
+      if (live) b.onclick = () => {
+        places.classList.remove("open"); placesBtn.classList.remove("on");
+        const inp = $("search").querySelector("input") as HTMLInputElement;
+        inp.value = name; inp.dispatchEvent(new Event("input"));
+        let n = 0; const t = setInterval(() => {
+          const list = $("search").querySelector(".list")!;
+          if (list.childElementCount || ++n > 30) { clearInterval(t); inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); inp.blur(); }
+        }, 100);
+      };
+      places.append(b);
+    }
+    document.body.append(places);
+    placesBtn.onclick = (e) => { e.stopPropagation(); menu.classList.remove("open"); menuBtn.classList.remove("on"); places.classList.toggle("open"); placesBtn.classList.toggle("on", places.classList.contains("open")); };
+    document.addEventListener("pointerdown", (e) => { if (!places.contains(e.target as Node) && !placesBtn.contains(e.target as Node)) { places.classList.remove("open"); placesBtn.classList.remove("on"); } });
+    menuBtn.addEventListener("click", () => { places.classList.remove("open"); placesBtn.classList.remove("on"); });
+    addEventListener("keydown", (e) => { if (e.key === "Escape") { places.classList.remove("open"); placesBtn.classList.remove("on"); } });
+    dock.append($("search"), el("span", { class: "sep" }), $("views"), el("span", { class: "sep" }), placesBtn, menuBtn);
     document.body.append(dock);
   } else if (k === "A") {
     const dock = el("div", { id: "dzdock", class: "dzbox" });

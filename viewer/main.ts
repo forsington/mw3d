@@ -731,7 +731,8 @@ async function main() {
       const ahead = norm3(lookTo);
       to = mul3(ahead, -0.01);   // the Sun dead centre
     } else if (view === "flight") {
-      to = [900, -1400, 260]; lookTo = [1800, 1200, -40];
+      // PROTOTYPE #38: Neighbourhood, about 1,500 ly out and above, looking back at the Sun
+      to = [300, -260, 230]; lookTo = [0, 0, 0];
     } else if (view === "top") {
       // issue #27: 50,000 ly above the Sun toward galactic north (+z), looking down at it, the galactic centre (+x)
       // up on screen. A hair toward the anticentre: straight down has no heading, and the camera needs one
@@ -1282,7 +1283,7 @@ async function main() {
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
       const dly = len3(cam.pos) * PC_IN_LY;
-      where.textContent = dly < 0.01 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
+      where.textContent = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }
     frameN++;
     requestAnimationFrame(frame);
