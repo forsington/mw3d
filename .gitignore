@@ -3,6 +3,7 @@
 *.parquet
 *.csv
 !viewer/star_sizes_published.csv
+!viewer/black_holes.csv
 *.csv.gz
 *.ecsv
 *.fits
