@@ -6,7 +6,18 @@ import { openStars } from "./starcache";
 
 const slow = new URLSearchParams(location.search).has("slow");
 
-const STARS_TOTAL = 16712768 * 16; // stars.bin, used until loadStars is told the real size from meta.json
+export const STARS_IN_FILE = 16712768; // stars in stars.bin, for the landing page, before meta.json is read
+const STARS_TOTAL = STARS_IN_FILE * 16; // used until loadStars is told the real size
+
+/** #42: how many stars from the start of stars.bin this device holds in one storage binding, keeping one row for the
+ *  Sun. Most phones take the whole file; Android phones limited to 128 MiB per binding (most Snapdragon 8 Gen 1 to 3)
+ *  take the brightest 8,388,607, a prefix of the same file. ?maxbuf=<bytes> pretends a lower limit, to test this
+ *  on a desktop. */
+export function starsThatFit(limits: { maxStorageBufferBindingSize: number; maxBufferSize: number }, inFile: number): number {
+  const fake = Number(new URLSearchParams(location.search).get("maxbuf"));
+  const bytes = Math.min(limits.maxStorageBufferBindingSize, limits.maxBufferSize, fake > 0 ? fake : Infinity);
+  return Math.max(0, Math.min(inFile, Math.floor(bytes / 16) - 1));
+}
 const el = (tag: string, cls?: string, text?: string) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -67,8 +78,11 @@ function beacon() {
   try { navigator.sendBeacon("/api/enter"); } catch { /* counting is best effort */ }
 }
 
-/** Stream stars.bin into onData in whole 16-byte records, in order, showing progress; retries on failure. */
-export async function loadStars(url: string, total: number, onData: (records: Uint8Array, offset: number) => void) {
+/** Stream stars.bin into onData in whole 16-byte records, in order, showing progress; retries on failure.
+ *  total is what this device holds; whole the file's size. A device that holds only a prefix asks for just that
+ *  prefix (HTTP Range) and skips Cache Storage, which cannot keep a partial response. */
+export async function loadStars(url: string, total: number, onData: (records: Uint8Array, offset: number) => void, whole = total) {
+  const part = total < whole;
   beginLoading();
   requestAnimationFrame(() => requestAnimationFrame(beacon)); // the device is up and the frame loop is starting
   let off = 0, shown = 0, queued = false;
@@ -82,7 +96,8 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
     try {
       // #29: the first try goes through Cache Storage (a returning visitor revalidates, downloads nothing); a retry resumes
       // ?slow: preview the bar as a first-time visitor on a slower line sees it (no cache, about 20 MB/s)
-      const res = off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : slow ? await fetch(url, { cache: "no-store" }) : await openStars();
+      const res = part ? await fetch(url, { headers: { Range: `bytes=${off}-${total - 1}` }, cache: "no-store" })
+        : off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : slow ? await fetch(url, { cache: "no-store" }) : await openStars();
       if (!res.ok || !res.body) throw new Error(`${url}: HTTP ${res.status}`);
       let skip = res.status === 206 ? 0 : off; // the server sent the whole file again: read past what is in
       const reader = res.body.getReader();
@@ -93,10 +108,12 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
         let chunk = value;
         if (skip) { const k = Math.min(skip, chunk.length); chunk = chunk.subarray(k); skip -= k; }
         if (carry.length) { const c = new Uint8Array(carry.length + chunk.length); c.set(carry); c.set(chunk, carry.length); chunk = c; }
+        if (chunk.length > total - off) chunk = chunk.subarray(0, total - off); // never past what the device holds
         const usable = chunk.length - (chunk.length % 16);
         if (usable) { onData(chunk.subarray(0, usable), off); off += usable; show(); }
         if (slow && usable) await new Promise((r) => setTimeout(r, usable / 20e3));
         carry = chunk.slice(usable);
+        if (off >= total) { reader.cancel().catch(() => {}); break; }
       }
       if (off < total) throw new Error(`${url}: ended at ${off} of ${total} bytes`);
       break;
