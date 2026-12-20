@@ -44,4 +44,5 @@ Moved out of 1.0 so it can launch sooner (grilled 2026-12-19).
 
 ## Engineering
 
+- **Draw the overlay on the GPU.** Labels, structure outlines and constellation lines are an SVG rebuilt every frame, and painting it is the remaining cost. Sky from the Sun at launch, all layers on / off: Zen 80 / 120 fps, Safari 40 / 60. Off, both run at their ceiling. Draw the lines and labels in WebGPU (or at least only when the camera moves) to close that gap.
 - **CI for the pipeline and the viewer.** Tests and checks on every pull request. Today pull requests merge without it.
