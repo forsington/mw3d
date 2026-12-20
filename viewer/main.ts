@@ -1022,7 +1022,8 @@ async function main() {
     {
       const c = structs?.counts(); const el = document.getElementById("fig-layers")!;
       if (c) {
-        const rows: [Kind, string][] = [["const", "Constellations"], ["glob", "Globular clusters"], ["open", "Open clusters"], ["assoc", "Young associations"], ["cloud", "Star-forming clouds"]];
+        const rows: [Kind, string][] = [["const", "Constellations"], ["glob", "Globular clusters"], ["open", "Open clusters"], ["assoc", "Young associations"], ["cloud", "Star-forming clouds"],
+          ["planet", "Stars with planets"], ["wd", "White dwarfs"], ["bh", "Black holes"], ["pn", "Planetary nebulae"]];
         const max = Math.max(...rows.map(([k]) => c[k])), x0 = 130, rh = 26;
         el.innerHTML = rows.map(([k, name], i) => {
           const y = 10 + i * rh, w = (W - x0 - 50) * c[k] / max;
@@ -1123,7 +1124,8 @@ async function main() {
   const SHOW_MAIN: Layer[] = [["s", "const", "Constellations"], ["m", "labels", "Star names"], ["m", "rings", "Distance rings"],
     ["s", "arms", "Spiral arms"], ["s", "bubble", "Local Bubble"], ["m", "centre", "Galactic centre"], ["m", "sun", "Sun"]];
   const SHOW_MORE: Layer[] = [["s", "glob", "Globular clusters"], ["s", "open", "Open clusters"], ["s", "assoc", "Young associations"],
-    ["s", "cloud", "Star-forming clouds"], ["s", "wave", "Radcliffe Wave"], ["m", "grid", "Longitude lines"]];
+    ["s", "cloud", "Star-forming clouds"], ["s", "wave", "Radcliffe Wave"], ["s", "planet", "Stars with planets"],
+    ["s", "wd", "White dwarfs"], ["s", "bh", "Black holes"], ["s", "pn", "Planetary nebulae"], ["m", "grid", "Longitude lines"]];
   function buildMarkers() {
     for (const [id, list] of [["show", SHOW_MAIN], ["showmore", SHOW_MORE]] as const) {
       const box = document.getElementById(id)!;
