@@ -9,6 +9,7 @@ import { enter, MESSAGE } from "./landing";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
+import { createOverlay, type Op } from "./overlay";
 
 type Meta = {
   count: number;
@@ -1145,8 +1146,8 @@ async function main() {
     t.append(s2); el.append(t);
   }
 
-  // ---------- markers (SVG, projected on the CPU) ----------
-  const svg = document.getElementById("overlay") as unknown as SVGSVGElement;
+  // ---------- markers (drawn on the overlay canvas, projected on the CPU; issue #43) ----------
+  const overlay = createOverlay(document.getElementById("overlay") as HTMLCanvasElement);
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
@@ -1167,12 +1168,15 @@ async function main() {
   const circle = (c: V3, r: number, n = 128): V3[] => Array.from({ length: n + 1 }, (_, i) => {
     const a = i / n * 2 * Math.PI; return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a), c[2]] as V3;
   });
+  // ?debug: what the overlay costs, building the ops and painting them (smoothed), and how many ops
+  const ovlMs = { build: 0, paint: 0, ops: 0 };
+  (window as any).mwOverlay = ovlMs;
   function drawMarkers() {
     const m = viewProj(cam.pos, canvas.clientWidth / canvas.clientHeight);
     const C = look.key === "C";
     const stroke = C ? "rgba(150,180,255,0.35)" : "rgba(200,210,230,0.22)";
     const text = C ? "rgba(190,205,240,0.85)" : "rgba(210,215,225,0.6)";
-    let out = "";
+    const out: Op[] = [];
     // ticket #30: marker labels are placed with the structures' labels, so no two overlap; prio ranks them
     const mlabels: MarkerLabel[] = [];
     const label = (p: V3, s: string, dx = 8, dy = -6, prio = 150) => {
@@ -1183,7 +1187,7 @@ async function main() {
     if (markersOn.rings) {
       const radii = C ? [1000, 2000, 5000, 10000] : [1000, 5000, 10000];
       for (const r of radii) {
-        out += `<path d="${polyline(circle([0, 0, 0], r), m)}" stroke="${stroke}" fill="none" stroke-dasharray="${C ? "" : "3 5"}"/>`;
+        out.push({ t: "path", d: polyline(circle([0, 0, 0], r), m), stroke, dash: C ? undefined : [3, 5] });
         const ly = Math.round(r * PC_IN_LY / 1000) * 1000;
         label([0, -r, 0], `${ly.toLocaleString("en")} ly`, 4, 14, 140);
       }
@@ -1191,20 +1195,20 @@ async function main() {
     if (markersOn.grid) {
       for (let l = 0; l < 360; l += 30) {
         const a = l * Math.PI / 180;
-        out += `<path d="${polyline(Array.from({ length: 41 }, (_, i) => [Math.cos(a) * i * 250, Math.sin(a) * i * 250, 0] as V3), m)}" stroke="${stroke}" stroke-width="0.7" fill="none"/>`;
+        out.push({ t: "path", d: polyline(Array.from({ length: 41 }, (_, i) => [Math.cos(a) * i * 250, Math.sin(a) * i * 250, 0] as V3), m), stroke, width: 0.7 });
         label([Math.cos(a) * 10300, Math.sin(a) * 10300, 0], `l ${l}°`, 0, 0, 130);
       }
     }
     if (markersOn.centre) {
       const q = project(centre, m);
-      if (q) out += `<path d="M${q[0] - 9} ${q[1]}h18M${q[0]} ${q[1] - 9}v18" stroke="${C ? "rgba(255,190,120,0.8)" : "rgba(255,200,150,0.55)"}"/>`;
+      if (q) out.push({ t: "path", d: `M${q[0] - 9} ${q[1]}h18M${q[0]} ${q[1] - 9}v18`, stroke: C ? "rgba(255,190,120,0.8)" : "rgba(255,200,150,0.55)" });
       label(centre, "Galactic centre", 10, -8, 390);
     }
     if (markersOn.sun) {
       const q = project([0, 0, 0], m);
       if (q && len3(cam.pos) > 0.05) {
-        out += `<circle cx="${q[0]}" cy="${q[1]}" r="6" stroke="rgba(255,220,140,0.8)" fill="none"/>`;
-        if (C) out += `<circle cx="${q[0]}" cy="${q[1]}" r="1.5" fill="rgba(255,220,140,0.9)"/>`;
+        out.push({ t: "circle", x: q[0], y: q[1], r: 6, stroke: "rgba(255,220,140,0.8)" });
+        if (C) out.push({ t: "circle", x: q[0], y: q[1], r: 1.5, fill: "rgba(255,220,140,0.9)" });
         label([0, 0, 0], "Sun", 9, -8, 395);
       }
     }
@@ -1218,11 +1222,13 @@ async function main() {
         const dx = B[0] - A[0], dy = B[1] - A[1], L = Math.hypot(dx, dy);
         if (L < 20 || L > 4000) continue;
         const g = 7 / L;
-        out += `<line x1="${A[0] + dx * g}" y1="${A[1] + dy * g}" x2="${B[0] - dx * g}" y2="${B[1] - dy * g}" stroke="${C ? "rgba(150,180,255,0.45)" : "rgba(160,180,220,0.3)"}"/>`;
+        out.push({ t: "line", x1: A[0] + dx * g, y1: A[1] + dy * g, x2: B[0] - dx * g, y2: B[1] - dy * g, stroke: C ? "rgba(150,180,255,0.45)" : "rgba(160,180,220,0.3)" });
       }
     }
     if (markersOn.labels) Object.entries(meta.named).forEach(([name, s], i) => label(s.pos, name, 8, -6, 250 - i * 0.01));   // brightest first
-    out += structs!.draw((p) => project(p, m), mlabels);
+    const tS = performance.now();
+    out.push(...structs!.draw((p) => project(p, m), mlabels));
+    ovlMs.build = ovlMs.build * 0.95 + (performance.now() - tS) * 0.05;
     // ticket #10: the selected star, always marked, whatever the markers say
     if (selected && selected.row >= 0 && Number.isFinite(selected.pos[0])) {
       const q = project(selected.pos, m);
@@ -1232,7 +1238,7 @@ async function main() {
         const sn = Math.min(Rpc / Math.max(len3(sub3(selected.pos, cam.pos)), 1e-30), 0.999);
         const disc = Number.isFinite(sn) ? sn / Math.sqrt(1 - sn * sn) / Math.tan(cam.fov / 2) * canvas.clientHeight / 2 : 0;
         const ring = Math.max(13, disc + 10);
-        out += `<circle cx="${q[0]}" cy="${q[1]}" r="${ring}" stroke="rgba(255,255,255,0.7)" stroke-width="1.2" fill="none"/>`;
+        out.push({ t: "circle", x: q[0], y: q[1], r: ring, stroke: "rgba(255,255,255,0.7)", width: 1.2 });
         if (!tagEl.classList.contains("hidden")) {
           // beside the star, but never off screen (a close disc would push it out)
           const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
@@ -1241,7 +1247,9 @@ async function main() {
         }
       }
     }
-    svg.innerHTML = out;
+    const tP = performance.now();
+    overlay.draw(out);
+    ovlMs.paint = ovlMs.paint * 0.95 + (performance.now() - tP) * 0.05; ovlMs.ops = out.length;
   }
 
   // ---------- frame ----------
@@ -1341,7 +1349,7 @@ async function main() {
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
-      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}`;
+      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
       const dly = len3(cam.pos) * PC_IN_LY;
       where.textContent = dly < 0.05 ? "At the Sun" : `${dly < 100 ? dly.toFixed(1) : Math.round(dly).toLocaleString("en")} light-years from the Sun`;
     }

@@ -1,4 +1,5 @@
 import { clippedPath } from "./clip";
+import { CAPS_SPACING, OVERLAY_FONT, type Linear, type Op, type Radial } from "./overlay";
 // PROTOTYPE (ticket #19, throwaway): how are structures labelled, and how are their zones drawn?
 // Three variants on the floating bar (?zones=A|B|C, ← →):
 //   A Outlines  every zone drawn as a thin wireframe, every label on (crowding culled)
@@ -31,6 +32,12 @@ const KINDS: { k: Kind; name: string; colour: string }[] = [
 ];
 const COL: Record<Kind, string> = Object.fromEntries(KINDS.map((k) => [k.k, k.colour])) as Record<Kind, string>;
 export const KIND_COLOUR = COL;
+// the zones' gradients, per kind (were SVG <radialGradient>s): s = a transparent sphere, clear in the middle and
+// gathering light toward the rim; g = a soft volume (B); h = its faint halo (B)
+const radial = (k: Kind, stops: [number, number][]): Radial => ({ radial: stops.map(([o, a]) => [o, `rgba(${COL[k]},${a})`]) });
+const S_GRAD = Object.fromEntries(KINDS.map((k) => [k.k, radial(k.k, [[0, 0.035], [0.7, 0.07], [0.93, 0.22], [1, 0.02]])])) as Record<Kind, Radial>;
+const G_GRAD = Object.fromEntries(KINDS.map((k) => [k.k, radial(k.k, [[0, 0.34], [0.55, 0.14], [1, 0]])])) as Record<Kind, Radial>;
+const H_GRAD = Object.fromEntries(KINDS.map((k) => [k.k, radial(k.k, [[0, 0.10], [0.8, 0.05], [1, 0]])])) as Record<Kind, Radial>;
 const kindOne = (it: Item) => it.extra?.centre ? "Sagittarius A*" : KIND_ONE[it.kind];
 const KIND_ONE: Record<Kind, string> = {
   const: "Constellation", glob: "Globular cluster", open: "Open cluster", assoc: "Young association", cloud: "Star-forming cloud",
@@ -128,8 +135,8 @@ function textWidth(s: string, size: number, italic: boolean, caps: boolean) {
   let w = widths.get(k);
   if (w === undefined) {
     measure ??= document.createElement("canvas").getContext("2d")!;
-    measure.font = `${italic ? "italic " : ""}${size}px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`;
-    w = measure.measureText(s).width + (caps ? s.length * 0.12 * size : 0);
+    measure.font = `${italic ? "italic " : ""}${size}px ${OVERLAY_FONT}`;
+    w = measure.measureText(s).width + (caps ? s.length * CAPS_SPACING * size : 0);
     widths.set(k, w);
   }
   return w;
@@ -372,12 +379,13 @@ export function createStructures(ctx: Ctx) {
 
   // ---------- drawing ----------
   type Proj = (p: V3) => [number, number] | null;
-  function draw(project: Proj, markerLabels: MarkerLabel[] = []): string {
-    if (!data) return "";
+  // the overlay's ops for this frame, in paint order (issue #43: drawn on a canvas, were an SVG string)
+  function draw(project: Proj, markerLabels: MarkerLabel[] = []): Op[] {
+    if (!data) return [];
     const cam = ctx.camPos(), W = ctx.width(), H = ctx.height();
     const f = H / 2 / Math.tan(ctx.fov() / 2);
     const sunD = len3(cam);
-    let defs = "", back = "", mid = "", front = "";
+    const back: Op[] = [], mid: Op[] = [], front: Op[] = [];
     let insideAssoc = 0; // B: standing inside a young association
     const labels: { it: Item; x: number; y: number; prio: number; anchor: "start" | "middle"; size: number; italic?: boolean; caps?: boolean; alpha: number; px?: number }[] = [];
     const hits: { it: Item; x: number; y: number; r: number }[] = [];
@@ -406,15 +414,6 @@ export function createStructures(ctx: Ctx) {
     const insideEll = (c: V3, axes: V3[]) => { const d = sub3(cam, c); return axes.reduce((s, a) => s + (dot3(d, a) / dot3(a, a)) ** 2, 0) < 1; };
     const offscreen = (x: number, y: number, r: number) => x + r < -50 || y + r < -50 || x - r > W + 50 || y - r > H + 50;
 
-    // a transparent sphere: clear in the middle, gathering light toward the rim, like glass seen edge-on
-    for (const k of KINDS) defs += `<radialGradient id="s-${k.k}"><stop offset="0" stop-color="rgb(${k.colour})" stop-opacity="0.035"/><stop offset="0.7" stop-color="rgb(${k.colour})" stop-opacity="0.07"/><stop offset="0.93" stop-color="rgb(${k.colour})" stop-opacity="0.22"/><stop offset="1" stop-color="rgb(${k.colour})" stop-opacity="0.02"/></radialGradient>`;
-    if (zones === "B") {
-      for (const k of KINDS) {
-        defs += `<radialGradient id="g-${k.k}"><stop offset="0" stop-color="rgb(${k.colour})" stop-opacity="0.34"/><stop offset="0.55" stop-color="rgb(${k.colour})" stop-opacity="0.14"/><stop offset="1" stop-color="rgb(${k.colour})" stop-opacity="0"/></radialGradient>`;
-        defs += `<radialGradient id="h-${k.k}"><stop offset="0" stop-color="rgb(${k.colour})" stop-opacity="0.10"/><stop offset="0.8" stop-color="rgb(${k.colour})" stop-opacity="0.05"/><stop offset="1" stop-color="rgb(${k.colour})" stop-opacity="0"/></radialGradient>`;
-      }
-      defs += `<filter id="soft" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="5"/></filter>`;
-    }
 
     // ----- Local Bubble -----
     if (on.bubble) {
@@ -433,12 +432,12 @@ export function createStructures(ctx: Ctx) {
           if (sunD > 320 || zones === "C") {
             for (let i = 3; i < rows - 1; i += 3) d += poly(Array.from({ length: cols + 1 }, (_, j) => P(i, j)));
             for (let j = 0; j < cols; j += 3) d += poly(Array.from({ length: rows }, (_, i) => P(i, j)));
-            back += `<path d="${d}" stroke="rgba(${COL.bubble},${op})" stroke-width="0.8" fill="none"/>`;
+            back.push({ t: "path", d, stroke: `rgba(${COL.bubble},${op})`, width: 0.8 });
           } else {
             // from inside, a full wireframe wraps the sky: only the edge in the galactic plane and 30 degrees either side
             const i0 = Math.round((0 - g.lat_from) / g.lat_step);
             for (const i of [i0 - 3, i0, i0 + 3]) d += poly(Array.from({ length: cols + 1 }, (_, j) => P(i, j)));
-            back += `<path d="${d}" stroke="rgba(${COL.bubble},${op * 1.3})" stroke-width="0.8" stroke-dasharray="1 5" fill="none"/>`;
+            back.push({ t: "path", d, stroke: `rgba(${COL.bubble},${op * 1.3})`, width: 0.8, dash: [1, 5] });
           }
         }
         if (showZone && zones !== "A") {
@@ -449,7 +448,7 @@ export function createStructures(ctx: Ctx) {
             if (q.some((s) => !s || Math.abs(s[0]) > 2e4 || Math.abs(s[1]) > 2e4)) continue;
             const qs = q as [number, number][];
             if (qs.every((s) => s[0] < 0) || qs.every((s) => s[0] > W) || qs.every((s) => s[1] < 0) || qs.every((s) => s[1] > H)) continue;
-            back += `<path d="M${qs.map((s) => s[0].toFixed(1) + " " + s[1].toFixed(1)).join("L")}Z" fill="rgba(${COL.bubble},${op})"/>`;
+            back.push({ t: "path", d: `M${qs.map((s) => s[0].toFixed(1) + " " + s[1].toFixed(1)).join("L")}Z`, fill: `rgba(${COL.bubble},${op})` });
           }
         }
         // inside the shell (its radius in the camera's direction from the Sun): no label, the bubble is all around
@@ -471,7 +470,7 @@ export function createStructures(ctx: Ctx) {
       const it = items.find((i) => i.extra?.centre)!, s = project(it.c);
       if (s && !offscreen(s[0], s[1], 0)) {
         const F = focus(it);
-        front += `<path d="M${s[0] - 3} ${s[1]}h6M${s[0]} ${s[1] - 3}v6" stroke="rgba(${COL.arms},${F ? 0.9 : 0.5})"/>`;
+        front.push({ t: "path", d: `M${s[0] - 3} ${s[1]}h6M${s[0]} ${s[1] - 3}v6`, stroke: `rgba(${COL.arms},${F ? 0.9 : 0.5})` });
         labels.push({ it, x: s[0] + 7, y: s[1] + 4, prio: 74, anchor: "start", size: 11, alpha: 1, px: 0 });
         hits.push({ it, x: s[0], y: s[1], r: 10 });
       }
@@ -486,24 +485,24 @@ export function createStructures(ctx: Ctx) {
           // the bar
           const e = ellipse(it.c, it.axes);
           if (e) {
-            if (zones === "A" || (zones === "C" && F)) mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${e.rx}" ry="${e.ry}" transform="rotate(${e.ang} ${e.x} ${e.y})" stroke="rgba(${COL.arms},${(F ? 0.8 : 0.45) * a})" stroke-dasharray="5 4" fill="none"/>`;
-            if (zones === "B") mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${e.rx}" ry="${e.ry}" transform="rotate(${e.ang} ${e.x} ${e.y})" fill="url(#g-arms)" opacity="${a * (F ? 1 : 0.8)}"/>`;
-            if (zones === "C") front += `<circle cx="${e.x}" cy="${e.y}" r="2" fill="rgba(${COL.arms},${0.6 * a})"/>`;
+            if (zones === "A" || (zones === "C" && F)) mid.push({ t: "ellipse", x: e.x, y: e.y, rx: e.rx, ry: e.ry, ang: e.ang, stroke: `rgba(${COL.arms},${(F ? 0.8 : 0.45) * a})`, dash: [5, 4] });
+            if (zones === "B") mid.push({ t: "ellipse", x: e.x, y: e.y, rx: e.rx, ry: e.ry, ang: e.ang, fill: G_GRAD.arms, alpha: a * (F ? 1 : 0.8) });
+            if (zones === "C") front.push({ t: "circle", x: e.x, y: e.y, r: 2, fill: `rgba(${COL.arms},${0.6 * a})` });
             labels.push({ it, x: e.x, y: e.y - (zones === "B" ? 0 : 10), prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B", px: f * 3000 / Math.max(len3(sub3(it.c, cam)), 1) });
             hits.push({ it, x: e.x, y: e.y, r: Math.max(12, Math.min(e.ry, 60)) });
           }
           continue;
         }
         if (zones === "A" || (zones === "C" && F)) {
-          mid += `<path d="${poly(it.edges![0])}${poly(it.edges![1])}" stroke="rgba(${COL.arms},${(F ? 0.8 : 0.4) * a})" fill="none" stroke-width="0.9"/>`;
-          if (it.ext?.length) mid += `<path d="${it.ext.map(poly).join("")}" stroke="rgba(${COL.arms},${(F ? 0.6 : 0.28) * a})" fill="none" stroke-width="0.9" stroke-dasharray="5 5"/>`;
+          mid.push({ t: "path", d: poly(it.edges![0]) + poly(it.edges![1]), stroke: `rgba(${COL.arms},${(F ? 0.8 : 0.4) * a})`, width: 0.9 });
+          if (it.ext?.length) mid.push({ t: "path", d: it.ext.map(poly).join(""), stroke: `rgba(${COL.arms},${(F ? 0.6 : 0.28) * a})`, width: 0.9, dash: [5, 5] });
         }
-        if (zones === "C" && !F) mid += `<path d="${poly(it.pts!)}" stroke="rgba(${COL.arms},${0.18 * a})" fill="none" stroke-width="0.8" stroke-dasharray="2 6"/>`;
+        if (zones === "C" && !F) mid.push({ t: "path", d: poly(it.pts!), stroke: `rgba(${COL.arms},${0.18 * a})`, width: 0.8, dash: [2, 6] });
         if (zones === "B") {
           const e1 = it.edges![0].map(project), e2 = it.edges![1].map(project);
           if (e1.every(Boolean) && e2.every(Boolean)) {
             const ring = [...(e1 as [number, number][]), ...(e2 as [number, number][]).reverse()];
-            mid += `<path d="M${ring.map((s) => s[0].toFixed(1) + " " + s[1].toFixed(1)).join("L")}Z" fill="rgba(${COL.arms},${(F ? 0.35 : 0.22) * a})" filter="url(#soft)"/>`;
+            mid.push({ t: "path", d: `M${ring.map((s) => s[0].toFixed(1) + " " + s[1].toFixed(1)).join("L")}Z`, fill: `rgba(${COL.arms},${(F ? 0.35 : 0.22) * a})`, blur: 5 });
           }
         }
         const s = project(it.c);
@@ -521,9 +520,10 @@ export function createStructures(ctx: Ctx) {
       const it = items.find((i) => i.kind === "wave")!;
       const a = clamp01((30000 - sunD) / 10000), F = focus(it);
       const d = poly(it.pts!);
-      if (zones === "A") mid += `<path d="${d}" stroke="rgba(${COL.wave},${(F ? 0.9 : 0.55) * a})" stroke-width="${F ? 1.6 : 1.1}" fill="none"/>`;
-      else if (zones === "B") mid += `<path d="${d}" stroke="rgba(${COL.wave},${(F ? 0.5 : 0.3) * a})" stroke-width="12" stroke-linecap="round" fill="none" filter="url(#soft)"/><path d="${d}" stroke="rgba(${COL.wave},${0.25 * a})" stroke-width="1" fill="none"/>`;
-      else mid += `<path d="${d}" stroke="rgba(${COL.wave},${(F ? 0.8 : 0.16) * a})" stroke-width="${F ? 1.4 : 0.8}" ${F ? "" : `stroke-dasharray="2 6"`} fill="none"/>`;
+      if (zones === "A") mid.push({ t: "path", d, stroke: `rgba(${COL.wave},${(F ? 0.9 : 0.55) * a})`, width: F ? 1.6 : 1.1 });
+      else if (zones === "B") mid.push({ t: "path", d, stroke: `rgba(${COL.wave},${(F ? 0.5 : 0.3) * a})`, width: 12, cap: "round", blur: 5 },
+        { t: "path", d, stroke: `rgba(${COL.wave},${0.25 * a})`, width: 1 });
+      else mid.push({ t: "path", d, stroke: `rgba(${COL.wave},${(F ? 0.8 : 0.16) * a})`, width: F ? 1.4 : 0.8, dash: F ? undefined : [2, 6] });
       const s = project(it.c);
       if (s) { labels.push({ it, x: s[0], y: s[1] - 8, prio: 72, anchor: "middle", size: 11, alpha: a, caps: zones === "B", px: sunD > 400 ? f * 1350 / Math.max(len3(sub3(it.c, cam)), 1) : 0 }); hits.push({ it, x: s[0], y: s[1], r: 12 }); }
       const pr = it.pts!.map(project);
@@ -561,29 +561,29 @@ export function createStructures(ctx: Ctx) {
           const big = e ? Math.max(e.rx, e.ry) : rOut;
           const fill = so * Math.min(1, 320 / Math.max(big, 1)) * (F ? 1.6 : 1);
           if (e) {
-            mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${Math.max(e.rx, 1.5)}" ry="${Math.max(e.ry, 1.5)}" transform="rotate(${e.ang} ${e.x} ${e.y})" fill="url(#s-${it.kind})" opacity="${Math.min(1, fill).toFixed(3)}" stroke="rgba(${col},${(so * 0.25).toFixed(3)})" stroke-width="0.7"/>`;
+            mid.push({ t: "ellipse", x: e.x, y: e.y, rx: Math.max(e.rx, 1.5), ry: Math.max(e.ry, 1.5), ang: e.ang, fill: S_GRAD[it.kind], alpha: Math.min(1, fill), stroke: `rgba(${col},${(so * 0.25).toFixed(3)})`, width: 0.7 });
           } else {
-            if (rOut >= 1.5) mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rOut.toFixed(1)}" fill="url(#s-${it.kind})" opacity="${Math.min(1, fill).toFixed(3)}" stroke="rgba(${col},${(so * 0.2).toFixed(3)})" stroke-width="0.6"/>`;
-            if (rIn >= 1.2) mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rIn.toFixed(1)}" fill="url(#s-${it.kind})" opacity="${Math.min(1, fill * 1.8).toFixed(3)}"/>`;
-            else if (zones === "A") front += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="1.1" fill="rgba(${col},${so})"/>`;
+            if (rOut >= 1.5) mid.push({ t: "circle", x: C[0], y: C[1], r: rOut, fill: S_GRAD[it.kind], alpha: Math.min(1, fill), stroke: `rgba(${col},${(so * 0.2).toFixed(3)})`, width: 0.6 });
+            if (rIn >= 1.2) mid.push({ t: "circle", x: C[0], y: C[1], r: rIn, fill: S_GRAD[it.kind], alpha: Math.min(1, fill * 1.8) });
+            else if (zones === "A") front.push({ t: "circle", x: C[0], y: C[1], r: 1.1, fill: `rgba(${col},${so})` });
           }
         } else {
           // B: soft volumes, a halo for the tidal radius and a brighter core
           // a zone that fills the screen fades, or it would wash everything out
           const op = (F ? 1 : 0.85) * a * Math.min(1, 260 / Math.max(e ? e.rx : rOut, 1));
-          if (e) mid += `<ellipse cx="${e.x}" cy="${e.y}" rx="${Math.max(e.rx, 1.5)}" ry="${Math.max(e.ry, 1.5)}" transform="rotate(${e.ang} ${e.x} ${e.y})" fill="url(#g-${it.kind})" opacity="${op}"/>`;
+          if (e) mid.push({ t: "ellipse", x: e.x, y: e.y, rx: Math.max(e.rx, 1.5), ry: Math.max(e.ry, 1.5), ang: e.ang, fill: G_GRAD[it.kind], alpha: op });
           else {
-            if (rOut >= 1.5) back += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${rOut.toFixed(1)}" fill="url(#h-${it.kind})" opacity="${op}"/>`;
-            mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${Math.max(rIn * 1.6, it.kind === "glob" ? 4 : 2.2).toFixed(1)}" fill="url(#g-${it.kind})" opacity="${Math.min(1, op * 1.5)}"/>`;
+            if (rOut >= 1.5) back.push({ t: "circle", x: C[0], y: C[1], r: rOut, fill: H_GRAD[it.kind], alpha: op });
+            mid.push({ t: "circle", x: C[0], y: C[1], r: Math.max(rIn * 1.6, it.kind === "glob" ? 4 : 2.2), fill: G_GRAD[it.kind], alpha: Math.min(1, op * 1.5) });
           }
         }
       }
       if (zones === "C") {
         // a glyph per kind
-        const x = C[0].toFixed(1), y = C[1].toFixed(1), g = `rgba(${col},${(F ? 1 : 0.7) * a})`;
-        if (it.kind === "glob") front += `<circle cx="${x}" cy="${y}" r="2.6" stroke="${g}" fill="none"/>`;
-        else if (it.kind === "open") front += `<circle cx="${x}" cy="${y}" r="1.6" fill="${g}"/>`;
-        else front += `<path d="M${C[0]} ${C[1] - 3}l3 3l-3 3l-3 -3z" stroke="${g}" fill="none"/>`;
+        const g = `rgba(${col},${(F ? 1 : 0.7) * a})`;
+        if (it.kind === "glob") front.push({ t: "circle", x: C[0], y: C[1], r: 2.6, stroke: g });
+        else if (it.kind === "open") front.push({ t: "circle", x: C[0], y: C[1], r: 1.6, fill: g });
+        else front.push({ t: "path", d: `M${C[0]} ${C[1] - 3}l3 3l-3 3l-3 -3z`, stroke: g });
       }
       if (inside && zones === "B" && it.kind === "assoc") insideAssoc = Math.max(insideAssoc, a);
       const big = Number.isFinite(rOut) ? rOut : 0;
@@ -607,10 +607,10 @@ export function createStructures(ctx: Ctx) {
       if (a <= 0) continue;
       const C = project(it.c); if (!C || offscreen(C[0], C[1], 0)) continue;
       const F = focus(it);
-      if (zones === "A") front += `<path d="M${C[0] - 2.5} ${C[1]}h5M${C[0]} ${C[1] - 2.5}v5" stroke="rgba(${COL.cloud},${(F ? 0.9 : 0.55) * a})"/>`;
+      if (zones === "A") front.push({ t: "path", d: `M${C[0] - 2.5} ${C[1]}h5M${C[0]} ${C[1] - 2.5}v5`, stroke: `rgba(${COL.cloud},${(F ? 0.9 : 0.55) * a})` });
       // B: no size in the catalogue, so a small soft spot of a fixed 15 pc
-      if (zones === "B") mid += `<circle cx="${C[0].toFixed(1)}" cy="${C[1].toFixed(1)}" r="${Math.max(4, Math.min(18, f * 15 / Math.max(len3(sub3(it.c, cam)), 1))).toFixed(1)}" fill="url(#g-cloud)" opacity="${0.7 * a}"/>`;
-      if (zones === "C") front += `<path d="M${C[0] - 2} ${C[1] - 2}l4 4M${C[0] + 2} ${C[1] - 2}l-4 4" stroke="rgba(${COL.cloud},${(F ? 1 : 0.6) * a})"/>`;
+      if (zones === "B") mid.push({ t: "circle", x: C[0], y: C[1], r: Math.max(4, Math.min(18, f * 15 / Math.max(len3(sub3(it.c, cam)), 1))), fill: G_GRAD.cloud, alpha: 0.7 * a });
+      if (zones === "C") front.push({ t: "path", d: `M${C[0] - 2} ${C[1] - 2}l4 4M${C[0] + 2} ${C[1] - 2}l-4 4`, stroke: `rgba(${COL.cloud},${(F ? 1 : 0.6) * a})` });
       if (zones !== "B" || it.famous || F) labels.push({ it, x: C[0] + (zones === "B" ? 0 : 6), y: C[1] + 4, prio: it.famous ? 35 : 5, anchor: zones === "B" ? "middle" : "start", size: zones === "B" ? 10 : 10.5, italic: true, caps: zones === "B", alpha: a, px: f * 10 / Math.max(len3(sub3(it.c, cam)), 1) });
       hits.push({ it, x: C[0], y: C[1], r: 8 });
     }
@@ -620,18 +620,18 @@ export function createStructures(ctx: Ctx) {
       // full out to 15 pc, gone by 200 pc: away from the Sun the figures come apart into noise (owner, 2026-12-20)
       const a = clamp01(1 - Math.log(Math.max(sunD, 15) / 15) / Math.log(200 / 15));
       // the figures only hold from the Sun: anywhere else they come apart, so they turn dotted and fainter
-      const away = sunD > 0.3, dots = away ? ` stroke-dasharray="1.2 4" stroke-linecap="round"` : "";
+      const away = sunD > 0.3;
       if (a > 0) {
         const S = data.constellation_stars, mq = ctx.maxQ(), n = ctx.loaded();
         const scr = new Map<number, [number, number] | null>();
         const sp = (h: number) => { if (!scr.has(h)) { const s = S[h]; scr.set(h, s ? project([s[1], s[2], s[3]]) : null); } return scr.get(h)!; };
         const drawn = (h: number) => { const s = S[h]; return !!s && s[4] <= mq && s[0] < n; };
-        let gid = 0;
         for (const it of items) if (it.kind === "const") {
           const F = focus(it);
           const base = zones === "A" ? 0.4 : zones === "B" ? 0.22 : 0.2;
           const op = (F ? 0.75 : base) * a * (away ? 0.4 : 1);
-          let d = "", dash = "", rings = "";
+          let d = "", dash = "";
+          const rings: [number, number][] = [];
           for (const l of it.lines!) for (let i = 0; i + 1 < l.length; i++) {
             const ha = l[i], hb = l[i + 1];
             const A = sp(ha), B = sp(hb);
@@ -647,20 +647,19 @@ export function createStructures(ctx: Ctx) {
             if (zones === "A") {
               // a hidden end: dashed, with a hollow ring where the star would be
               dash += `M${x1.toFixed(1)} ${y1.toFixed(1)}L${x2.toFixed(1)} ${y2.toFixed(1)}`;
-              if (!da) rings += `<circle cx="${A[0].toFixed(1)}" cy="${A[1].toFixed(1)}" r="3.2"/>`;
-              if (!db) rings += `<circle cx="${B[0].toFixed(1)}" cy="${B[1].toFixed(1)}" r="3.2"/>`;
+              if (!da) rings.push(A);
+              if (!db) rings.push(B);
             } else if (zones === "B" && (da || db)) {
               // fade out towards the hidden star
               const [sx, sy, ex, ey] = da ? [x1, y1, B[0], B[1]] : [x2, y2, A[0], A[1]];
-              const id = `cf${gid++}`;
-              defs += `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}"><stop offset="0" stop-color="rgb(${COL.const})" stop-opacity="${op}"/><stop offset="0.75" stop-color="rgb(${COL.const})" stop-opacity="0"/></linearGradient>`;
-              mid += `<line x1="${sx.toFixed(1)}" y1="${sy.toFixed(1)}" x2="${ex.toFixed(1)}" y2="${ey.toFixed(1)}" stroke="url(#${id})"/>`;
+              const fade: Linear = { linear: [[0, `rgba(${COL.const},${op})`], [0.75, `rgba(${COL.const},0)`]], x1: sx, y1: sy, x2: ex, y2: ey };
+              mid.push({ t: "line", x1: sx, y1: sy, x2: ex, y2: ey, stroke: fade });
             }
             // C: a segment with a hidden end is left out
           }
-          if (d) mid += `<path d="${d}" stroke="rgba(${COL.const},${op})" stroke-width="${F ? 1.4 : away ? 0.9 : 0.9}" fill="none"${dots}/>`;
-          if (dash) mid += `<path d="${dash}" stroke="rgba(${COL.const},${op})" stroke-width="1" stroke-dasharray="3 3" fill="none"/>`;
-          if (rings) mid += `<g stroke="rgba(${COL.const},${Math.min(1, op * 1.4)})" fill="none" stroke-width="1">${rings}</g>`;
+          if (d) mid.push({ t: "path", d, stroke: `rgba(${COL.const},${op})`, width: F ? 1.4 : away ? 0.9 : 0.9, ...(away ? { dash: [1.2, 4], cap: "round" as const } : {}) });
+          if (dash) mid.push({ t: "path", d: dash, stroke: `rgba(${COL.const},${op})`, width: 1, dash: [3, 3] });
+          for (const [x, y] of rings) mid.push({ t: "circle", x, y, r: 3.2, stroke: `rgba(${COL.const},${Math.min(1, op * 1.4)})` });
           const s = project(it.c);
           if (s && !offscreen(s[0], s[1], 0)) {
             labels.push({ it, x: s[0], y: s[1], prio: 75, anchor: "middle", size: zones === "C" ? 10 : 10.5, caps: true, alpha: a * (zones === "A" ? 0.8 : zones === "B" ? 0.7 : 0.6), px: 10 * (Math.PI / 3) / ctx.fov() });   // the other figures' names come in when zoomed
@@ -746,7 +745,7 @@ export function createStructures(ctx: Ctx) {
     // fade in and out; a new label waits until whatever it would cover has faded
     const fading = ranked.filter((c) => !keep.has(c.key) && (labelState.get(c.key)?.vis ?? 0) > 0.02);
     const covers = (a: Box, b: Box) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
-    let txt = "";
+    const txt: Op[] = [];
     let labelHit: Item | null = null;
     const next = new Map<string, { on: boolean; vis: number; want: number }>();
     for (const c of ranked) {
@@ -758,7 +757,8 @@ export function createStructures(ctx: Ctx) {
       next.set(c.key, { on, vis, want: on ? 0 : want.get(c.key) ?? 0 });
       if (vis <= 0.001) continue;
       const op = c.op * vis;
-      txt += `<text x="${c.x.toFixed(1)}" y="${c.y.toFixed(1)}" fill="rgba(${c.fill},${op.toFixed(3)})" stroke="rgba(0,0,0,${(op * 0.55).toFixed(3)})" font-size="${c.size}" text-anchor="${c.anchor}"${c.italic ? ` font-style="italic"` : ""}${c.caps ? ` letter-spacing="0.12em"` : ""}>${esc(c.text)}</text>`;
+      txt.push({ t: "text", x: c.x, y: c.y, text: c.text, size: c.size, anchor: c.anchor, italic: c.italic, caps: c.caps,
+        fill: `rgba(${c.fill},${op.toFixed(3)})`, halo: `rgba(0,0,0,${(op * 0.55).toFixed(3)})` });
       const [x0, y0, x1, y1] = c.box;
       if (c.it && vis > 0.5 && mx >= x0 - 4 && mx <= x1 + 4 && my >= y0 - 4 && my <= y1 + 4) labelHit = c.it;
     }
@@ -781,10 +781,10 @@ export function createStructures(ctx: Ctx) {
 
     if (insideAssoc > 0) {
       // standing inside an association: its colour gathers faintly at the screen's edge
-      defs += `<radialGradient id="vig" cx="0.5" cy="0.5" r="0.75"><stop offset="0.55" stop-color="rgb(${COL.assoc})" stop-opacity="0"/><stop offset="1" stop-color="rgb(${COL.assoc})" stop-opacity="0.16"/></radialGradient>`;
-      back = `<rect x="0" y="0" width="${W}" height="${H}" fill="url(#vig)" opacity="${insideAssoc}"/>` + back;
+      back.unshift({ t: "rect", x: 0, y: 0, w: W, h: H, alpha: insideAssoc,
+        fill: { radial: [[0.55, `rgba(${COL.assoc},0)`], [1, `rgba(${COL.assoc},0.16)`]], cx: 0.5, cy: 0.5, r: 0.75 } });
     }
-    return (defs ? `<defs>${defs}</defs>` : "") + back + mid + front + txt;
+    return [...back, ...mid, ...front, ...txt];
   }
 
   return {
