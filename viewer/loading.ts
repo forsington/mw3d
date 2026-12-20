@@ -7,7 +7,6 @@ import { openStars } from "./starcache";
 const slow = new URLSearchParams(location.search).has("slow");
 
 export const STARS_IN_FILE = 16712768; // stars in stars.bin, for the landing page, before meta.json is read
-const STARS_TOTAL = STARS_IN_FILE * 16; // used until loadStars is told the real size
 
 /** #42: how many stars from the start of stars.bin this device holds in one storage binding, keeping one row for the
  *  Sun. Most phones take the whole file; Android phones limited to 128 MiB per binding (most Snapdragon 8 Gen 1 to 3)
@@ -37,7 +36,7 @@ function landingGone(landing: HTMLElement) {
 function counter(landing: HTMLElement): Bar {
   document.documentElement.classList.add("filling");
   landingGone(landing);
-  const box = el("div"), count = el("div", "n", `0 of ${millions(STARS_TOTAL / 16)} million stars`), line = el("div", "line"), fill = el("i");
+  const box = el("div"), count = el("div", "n", `0 of ${millions(FIRST_VIEW_STARS)} million stars`), line = el("div", "line"), fill = el("i");
   box.id = "fill";
   line.append(fill);
   box.append(count, line);
@@ -78,20 +77,33 @@ function beacon() {
   try { navigator.sendBeacon("/api/enter"); } catch { /* counting is best effort */ }
 }
 
+/** #72: the atlas opens once the brightest 8,388,607 stars are in, the same prefix a 128 MiB phone holds; the rest
+ *  streams in behind, drawn as it arrives. */
+export const FIRST_VIEW_STARS = 8388607;
+
 /** Stream stars.bin into onData in whole 16-byte records, in order, showing progress; retries on failure.
  *  total is what this device holds; whole the file's size. A device that holds only a prefix asks for just that
- *  prefix (HTTP Range) and skips Cache Storage, which cannot keep a partial response. */
+ *  prefix (HTTP Range) and skips Cache Storage, which cannot keep a partial response. The loading bar counts up to
+ *  the first view (FIRST_VIEW_STARS) and then gives way; past it a failure retries quietly before asking. */
 export async function loadStars(url: string, total: number, onData: (records: Uint8Array, offset: number) => void, whole = total) {
-  const part = total < whole;
+  const part = total < whole, first = Math.min(total, FIRST_VIEW_STARS * 16);
+  let opened = false, quiet = 0;
+  const open = () => {
+    if (opened) return;
+    opened = true;
+    bar!.progress(first, first);
+    document.getElementById("loading")?.classList.add("hidden");
+    requestAnimationFrame(() => requestAnimationFrame(() => bar!.done())); // after the first frame with these stars
+  };
   beginLoading();
   requestAnimationFrame(() => requestAnimationFrame(beacon)); // the device is up and the frame loop is starting
   let off = 0, shown = 0, queued = false;
   const show = () => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; if (off !== shown) { shown = off; bar!.progress(off, total); } });
+    requestAnimationFrame(() => { queued = false; if (!opened && off !== shown) { shown = off; bar!.progress(Math.min(off, first), first); } });
   };
-  bar!.progress(0, total);
+  bar!.progress(0, first);
   for (;;) {
     try {
       // #29: the first try goes through Cache Storage (a returning visitor revalidates, downloads nothing); a retry resumes
@@ -110,7 +122,7 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
         if (carry.length) { const c = new Uint8Array(carry.length + chunk.length); c.set(carry); c.set(chunk, carry.length); chunk = c; }
         if (chunk.length > total - off) chunk = chunk.subarray(0, total - off); // never past what the device holds
         const usable = chunk.length - (chunk.length % 16);
-        if (usable) { onData(chunk.subarray(0, usable), off); off += usable; show(); }
+        if (usable) { onData(chunk.subarray(0, usable), off); off += usable; show(); if (off >= first) open(); }
         if (slow && usable) await new Promise((r) => setTimeout(r, usable / 20e3));
         carry = chunk.slice(usable);
         if (off >= total) { reader.cancel().catch(() => {}); break; }
@@ -119,10 +131,11 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
       break;
     } catch (e) {
       console.error(e);
+      // the atlas is open: try again behind it a few times before asking
+      if (opened && quiet < 5) { quiet++; await new Promise((r) => setTimeout(r, 3000 * quiet)); continue; }
+      quiet = 0;
       await failed();
     }
   }
-  bar!.progress(total, total);
-  document.getElementById("loading")?.classList.add("hidden");
-  requestAnimationFrame(() => requestAnimationFrame(() => bar!.done())); // after the first frame with every star
+  open();
 }
