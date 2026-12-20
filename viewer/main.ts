@@ -1332,17 +1332,39 @@ async function main() {
         const disc = Number.isFinite(sn) ? sn / Math.sqrt(1 - sn * sn) / Math.tan(cam.fov / 2) * canvas.clientHeight / 2 : 0;
         const ring = Math.max(13, disc + 10);
         out.push({ t: "circle", x: q[0], y: q[1], r: ring, stroke: "rgba(255,255,255,0.7)", width: 1.2 });
-        if (!tagEl.classList.contains("hidden")) {
-          // beside the star, but never off screen (a close disc would push it out)
-          const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
-          tagEl.style.left = `${Math.max(12, Math.min(q[0] + ring + 9, W0 - tw - 12))}px`;
-          tagEl.style.top = `${Math.max(56, Math.min(q[1] - 18, H0 - th - 110))}px`;
-        }
+        if (!tagEl.classList.contains("hidden")) placeTag(q, ring);
       }
     }
     const tP = performance.now();
     overlay.draw(out);
     ovlMs.paint = ovlMs.paint * 0.95 + (performance.now() - tP) * 0.05; ovlMs.ops = out.length;
+  }
+
+  // the tag never covers its star: beside it, right or left, else below or above, whichever fits on screen whole.
+  // Clamping a tag that did not fit pushed it over the star, on a phone after every fly-to (owner, 2026-12-20).
+  // The side it took last stays while it still fits, so the tag does not hop about as the view turns.
+  let tagSide = "R";
+  function placeTag(q: [number, number], ring: number) {
+    const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
+    const gap = ring + 9, x0 = 12, x1 = W0 - tw - 12, y0 = 56, y1 = H0 - th - 110;
+    const at: Record<string, [number, number]> = {
+      R: [q[0] + gap, q[1] - 18], L: [q[0] - gap - tw, q[1] - 18],
+      B: [q[0] - tw / 2, q[1] + gap], T: [q[0] - tw / 2, q[1] - gap - th],
+    };
+    const clampX = (x: number) => Math.max(x0, Math.min(x, x1)), clampY = (y: number) => Math.max(y0, Math.min(y, y1));
+    const fits = (k: string) => at[k][0] >= x0 && at[k][0] <= x1 && at[k][1] >= y0 && at[k][1] <= y1;
+    // beside the star the tag may slide up or down to stay on screen, and above or below it may slide sideways
+    const slides = (k: string) => (k === "R" || k === "L") ? at[k][0] >= x0 && at[k][0] <= x1 : at[k][1] >= y0 && at[k][1] <= y1;
+    const order = [tagSide, "R", "L", "B", "T"];
+    let side = order.find(fits) ?? order.find(slides);
+    if (!side) {
+      // nothing fits (a disc filling the screen): the spot on screen farthest from the star
+      const clear = (k: string) => { const cx = clampX(at[k][0]), cy = clampY(at[k][1]);
+        return Math.hypot(Math.max(cx - q[0], 0, q[0] - cx - tw), Math.max(cy - q[1], 0, q[1] - cy - th)); };
+      side = ["R", "L", "B", "T"].reduce((a, k) => clear(k) > clear(a) ? k : a);
+    }
+    tagSide = side;
+    tagEl.style.left = `${clampX(at[side][0])}px`; tagEl.style.top = `${clampY(at[side][1])}px`;
   }
 
   // ---------- frame ----------
