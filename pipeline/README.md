@@ -64,6 +64,16 @@ Columns of `stars.parquet`:
 - DuckDB keeps every byte it reads from a remote file in memory unless told not to. `fetch_bulk.py` switches that off, limits DuckDB to 4 GB and stops itself if the process holds more than 8 GB. The first run without this held 41 GB and pushed the Mac out of memory.
 - The ESA archive's query service can return part of a result with status OK. `fetch_hipparcos.py` counts first and refuses a fetch that does not match.
 
+## Disk
+
+Catalogue data never enters git: everything is written under `data/`, which is ignored.
+
+To serve the atlas: 3.5 GB, in `data/look/` and `data/structures/`. Of that, the star cards are 3.3 GB, `stars.bin` 255 MB, the names 0.8 MB and the structures 84 KB. The browser downloads `stars.bin` and the structures. The cards and names stay on the server and answer through `/api`.
+
+To build from scratch: about 400 GB read over the network, of which 6.3 GB is kept in `data/` (3.1 GB of fetched rows and 3.2 GB of stars). Add the 3.5 GB above. The build also needs about 9 GB of working files for a while; `uv run build_stars.py clean` deletes them.
+
+The structure markers read `data/structures/`, which the [structure-markers research](https://github.com/forsington/milkywayatlas/blob/research/structure-markers/docs/research/structure-markers.md) fetched. The scripts that fetch it are not in the repo yet.
+
 ## Credit
 
 Gaia data: ESA/Gaia/DPAC, [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/). Hipparcos data: ESA, same licence. Values are selected and transformed as described above. `CIE_xyz_1931_2deg.csv` is the CIE 1931 colour matching functions, used by the colour test.
