@@ -1970,7 +1970,9 @@ async function main() {
       // structures are searchable too, listed first
       // structures whose name starts with the query come first, then stars, then looser structure matches
       const st = structs?.search(q) ?? [], as = (x: typeof st[number]) => ({ structure: x.id, label: x.label, long: x.kind });
-      hits = [...st.filter((x) => x.strong).map(as), ...(Array.isArray(r) ? r : []), ...st.filter((x) => !x.strong).map(as)].slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
+      // a star named exactly as typed comes first: "Polaris" is the star, not the Polaris cloud
+      const stars = Array.isArray(r) ? r : [], exact = stars.some((h: Rec) => h.label?.toLowerCase() === q.trim().toLowerCase());
+      hits = (exact ? [...stars, ...st.map(as)] : [...st.filter((x) => x.strong).map(as), ...stars, ...st.filter((x) => !x.strong).map(as)]).slice(0, 10); hitIdx = Math.max(0, hits.findIndex((h) => h.row !== null && h.row !== undefined || h.sun || h.structure !== undefined)); renderHits();
     }, 80);
   });
   sInput.addEventListener("keydown", (e) => {
