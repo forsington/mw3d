@@ -6,10 +6,11 @@ Sources: the owner's notes (2026-12-19) and the [prototype map](https://github.c
 
 ## 1.1
 
-Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and tablets, the overlay on a canvas, the expanded info panel, places to look at, the controls card, GitHub Sponsors, the README with a GIF.
+Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and tablets, the overlay on a canvas, the expanded info panel, places to look at, the controls card, the README with a GIF.
 
 ## Later
 
+- **Sponsors.** Dropped from 1.1 (2026-12-20). The Gaia and Hipparcos data are CC BY-NC 3.0 IGO, and ESA's archive terms ask for authorisation before any use that "directly or indirectly generates a financial gain". Only with ESA's written OK.
 - **A louder launch.** A public post. Before it: check the server's bandwidth, and consider a smaller download or a CDN.
 - **A fallback for browsers without WebGPU.**
 - **Visit counts in the owner's weekly review.**
