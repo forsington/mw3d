@@ -11,6 +11,7 @@ import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
+import { createMapsPrototype } from "./maps-prototype";
 
 type Meta = {
   count: number;
@@ -151,6 +152,7 @@ struct Frame {
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
   drawn: u32, extra: u32, sun: u32, pad1: u32,     // issue #28: count = drawn + 2, see starRow
+  sel: vec4f, mapMode: u32, selMask: u32, selMode: u32, pad2: u32,   // PROTOTYPE #66: maps and the chart's selection
 };
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
 // (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
@@ -180,6 +182,9 @@ struct Star { pos: vec3f, packed: u32 };
 struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
 struct Sprites { count: atomic<u32>, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
 @group(0) @binding(5) var<storage, read_write> sprites: Sprites;
+// PROTOTYPE #66: one byte a star (4 to a word) for the chosen map, and its colour table (luminance 1, or less to dim)
+@group(0) @binding(6) var<storage, read> mapv: array<u32>;
+@group(0) @binding(7) var<storage, read> mapc: array<vec4f, 256>;
 const SPRITE_FADE = 10.0;  // brighter than magnitude -2.5, brighter than any star in the Sun's sky: the dot starts handing over to the sprite
 const SPRITE_FLUX = 100.0; // by magnitude -5 the sprite has it all, so there is no pop
 
@@ -258,6 +263,17 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let rel = pow(10.0, f32(q) / 255.0 * 3.5 - 3.0);
   var rgb = colours[ci].rgb;
   if (frame.certainty == 2u) { rgb = hues[q].rgb; }
+  if (frame.mapMode != 0u || frame.selMode == 2u) {
+    let w = i >> 2u;
+    var v = 255u;
+    if (w < arrayLength(&mapv)) { v = (mapv[w] >> ((i & 3u) * 8u)) & 0xffu; }
+    if (frame.mapMode != 0u) { rgb = mapc[v].rgb; }
+    if (frame.selMode == 2u && (v >= 32u || ((frame.selMask >> v) & 1u) == 0u)) { rgb *= 0.05; }
+  }
+  if (frame.selMode == 1u) {
+    let bprp = f32(ci) / 255.0 * 5.6 - 0.6;
+    if (bprp < frame.sel.x || bprp > frame.sel.y || M < frame.sel.z || M > frame.sel.w) { rgb *= 0.05; }
+  }
   let d = max(length(st.pos), 1e-6);
   let fsun = pow(10.0, -0.4 * M) * 100.0 / (d * d);   // flux at the Sun, 1 = magnitude 0
   let salt = pcg(i ^ frame.seed) ;
@@ -650,7 +666,7 @@ async function main() {
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const frameBuf = device.createBuffer({ size: 240, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
@@ -679,6 +695,20 @@ async function main() {
       alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } }] },
     primitive: { topology: "triangle-list" },
   });
+  // PROTOTYPE #66: the map buffer (one byte a star) and its colour table; a map file replaces mapBuf when picked
+  const mapBytes = Math.ceil((N + 1) / 4) * 4;
+  let mapBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const mapColBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const mapsProto = createMapsPrototype({
+    setMap(bytes: ArrayBuffer | null) {
+      mapBuf.destroy();
+      mapBuf = device.createBuffer({ size: bytes ? mapBytes : 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      if (bytes) { const b = new Uint8Array(mapBytes).fill(255); b.set(new Uint8Array(bytes, 0, Math.min(bytes.byteLength, N))); device.queue.writeBuffer(mapBuf, 0, b); }
+      W = 0; resize();
+    },
+    setColours(t: Float32Array) { device.queue.writeBuffer(mapColBuf, 0, t); },
+    closeOthers() { closePanels(); },
+  });
   const spriteBG = device.createBindGroup({ layout: spritePipe.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: spriteBuf } }] });
   let closeMode = Number(params.get("close") ?? 2); // 0 off, 1 lens, 2 soft (the owner's pick)
@@ -695,7 +725,8 @@ async function main() {
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
-      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }] });
+      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } },
+      { binding: 6, resource: { buffer: mapBuf } }, { binding: 7, resource: { buffer: mapColBuf } }] });
     meterBG = device.createBindGroup({ layout: meterPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } },
       { binding: 2, resource: { buffer: histBuf } }] });
@@ -1371,7 +1402,7 @@ async function main() {
   }
 
   // ---------- frame ----------
-  const fdata = new ArrayBuffer(208);
+  const fdata = new ArrayBuffer(240);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   const t0 = performance.now();
@@ -1424,6 +1455,7 @@ async function main() {
     // the .w slots carry the camera position's low part (cam.pos - camHigh): far from the Sun a float32 step is
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
+    { const m = mapsProto.state; ff.set(m.sel, 52); fu[56] = m.mapMode; fu[57] = m.mask; fu[58] = m.selMode; }
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     const enc = device.createCommandEncoder();
