@@ -809,7 +809,7 @@ async function main() {
     if (e.key === "k") { structs!.toggleAll(); return; }
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
-    if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (!structs!.escape()) closeCard(); return; }
+    if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (unplacedOpen()) hideUnplaced(); else if (!structs!.escape()) closeCard(); return; }
     if (e.key === "1") go("sun");
     if (e.key === "2") go("near");
     if (e.key === "3") go("out");
@@ -1742,7 +1742,31 @@ async function main() {
     requestAnimationFrame(step);
   }
 
+  // #70: a star the atlas cannot place opens a card with what is known, and the camera stays where it is.
+  // It borrows the structure panel, which is free while no structure is picked.
+  // open while the panel holds its marker; a structure drawn into the panel replaces it
+  const unplacedOpen = () => { const el = document.getElementById("sinfo")!; return !el.classList.contains("hidden") && !!el.querySelector(".unplaced"); };
+  function showUnplaced(h: Rec) {
+    const el = document.getElementById("sinfo")!, f: Rec = h.facts ?? {};
+    const num = (v: number, d: number) => Number(v).toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
+    const rows: [string, string][] = [];
+    if (f.v_mag !== undefined) rows.push(["Brightness seen from here", `V ${num(f.v_mag, 2)}`]);
+    if (f.sptype) rows.push(["Spectral type", f.sptype]);
+    if (f.parallax !== undefined) rows.push(["Parallax", `${num(f.parallax, 2)} mas` + (f.parallax_error !== undefined ? ` \u00b1 ${num(f.parallax_error, 2)}` : "")]);
+    if (f.ra !== undefined && f.dec !== undefined) rows.push(["In the sky", `RA ${num(f.ra, 2)}\u00b0, Dec ${num(f.dec, 2)}\u00b0`]);
+    const also = [...(h.also ?? [])].filter(Boolean).slice(0, 3).join(", ");
+    el.innerHTML = `<button class="x" title="Close (Esc)">\u00d7</button>` +
+      `<div class="sh-head unplaced"><div><h2>${esc(h.label)}</h2>${also ? `<div class="sh-sub">${esc(also)}</div>` : ""}</div></div>` +
+      `<p>${esc(h.why)}</p>` +
+      (rows.length ? `<div class="sh-rows">${rows.map(([k, v]) => `<div class="sh-v"><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>` : "") +
+      `<h3>Source</h3><p class="dim">${esc(h.source ?? "")}${h.id && !h.hip ? `, ${esc(h.id)}` : ""}</p>`;
+    el.classList.remove("hidden");
+    el.querySelector<HTMLButtonElement>(".x")!.onclick = hideUnplaced;
+  }
+  function hideUnplaced() { if (unplacedOpen()) document.getElementById("sinfo")!.classList.add("hidden"); }
+
   function renderCard() {
+    if (selected) hideUnplaced();
     cardEl.className = "ui hidden"; tagEl.className = "ui hidden";
     document.getElementById("tip")?.classList.add("hidden");
     document.body.classList.toggle("sheet-open", false);
@@ -2032,7 +2056,11 @@ async function main() {
     if (h.sun) {
       sInput.value = ""; hits = []; renderHits(); sInput.blur(); selectSun(true); return;
     }
-    if (h.row === null || h.row === undefined) { toast(`${h.label}: ${h.why}`); return; }
+    if (h.row === null || h.row === undefined) {
+      if (h.unplaced) { sInput.value = ""; hits = []; renderHits(); sInput.blur(); closeCard(); showUnplaced(h); }
+      else toast(`${h.label}: ${h.why}`);
+      return;
+    }
     sInput.value = ""; hits = []; renderHits(); sInput.blur();
     // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
     if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
