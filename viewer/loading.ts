@@ -1,17 +1,11 @@
 // The loading bar (#32): real download progress of stars.bin, from Enter until the stars are in and drawn.
-// Three takes for the owner to pick from, ?bar=A|B|C:
-//   A  a hairline where the Enter button was; the landing picture stays until the atlas is ready
-//   B  the picture dims and one line in the middle counts the stars arriving
-//   C  the atlas shows at once and fills in, brightest stars first, with a thin line along the bottom (default)
+// The owner's pick (2026-12-20), a mix of the three takes: the live atlas fills in behind, brightest stars first,
+// while one centred line counts the stars arriving with a hairline under it.
 // A failed download shows a message and a retry button; the retry picks up where it stopped (HTTP Range).
 import { openStars } from "./starcache";
 
-type Take = "A" | "B" | "C";
-const asked = new URLSearchParams(location.search).get("bar")?.toUpperCase();
 const slow = new URLSearchParams(location.search).has("slow");
-const take: Take = asked === "A" || asked === "B" || asked === "C" ? asked : "C";
 
-const MIB = 1048576;
 const STARS_TOTAL = 16712768 * 16; // stars.bin, used until loadStars is told the real size from meta.json
 const el = (tag: string, cls?: string, text?: string) => {
   const e = document.createElement(tag);
@@ -29,45 +23,23 @@ function landingGone(landing: HTMLElement) {
   landing.addEventListener("transitionend", () => landing.remove(), { once: true });
 }
 
-function takeA(landing: HTMLElement): Bar {
-  const line = el("div", "line"), fill = el("i"), text = el("div", "size", "0 of 255 MB");
-  line.append(fill);
-  landing.querySelector(".act")!.replaceChildren(line, text);
-  return {
-    progress(b, total) {
-      fill.style.width = `${(100 * b / total).toFixed(2)}%`;
-      text.textContent = `${Math.floor(b / MIB)} of ${Math.round(total / MIB)} MB`;
-    },
-    done: () => landingGone(landing),
-  };
-}
-
-function takeB(landing: HTMLElement): Bar {
-  const count = el("div", "count", `0 of ${millions(STARS_TOTAL / 16)} million stars`);
-  landing.classList.add("dark");
-  landing.append(count);
-  return {
-    progress(b, total) { count.textContent = `${millions(b / 16)} million of ${millions(total / 16)} million stars`; },
-    done: () => landingGone(landing),
-  };
-}
-
-function takeC(landing: HTMLElement): Bar {
+function counter(landing: HTMLElement): Bar {
   document.documentElement.classList.add("filling");
   landingGone(landing);
-  const strip = el("div"), fill = el("i"), text = el("div", "n");
-  strip.id = "fill";
-  strip.append(fill, text);
-  document.body.append(strip);
+  const box = el("div"), count = el("div", "n", `0 of ${millions(STARS_TOTAL / 16)} million stars`), line = el("div", "line"), fill = el("i");
+  box.id = "fill";
+  line.append(fill);
+  box.append(count, line);
+  document.body.append(box);
   return {
     progress(b, total) {
       fill.style.width = `${(100 * b / total).toFixed(2)}%`;
-      text.textContent = `${millions(b / 16)} million of ${millions(total / 16)} million stars`;
+      count.textContent = `${millions(b / 16)} million of ${millions(total / 16)} million stars`;
     },
     done() {
       document.documentElement.classList.remove("filling");
-      strip.classList.add("gone");
-      strip.addEventListener("transitionend", () => strip.remove(), { once: true });
+      box.classList.add("gone");
+      box.addEventListener("transitionend", () => box.remove(), { once: true });
     },
   };
 }
@@ -76,7 +48,7 @@ function takeC(landing: HTMLElement): Bar {
 export function beginLoading() {
   if (bar) return;
   const landing = document.getElementById("landing")!;
-  bar = take === "A" ? takeA(landing) : take === "B" ? takeB(landing) : takeC(landing);
+  bar = counter(landing);
 }
 
 function failed(): Promise<void> {
