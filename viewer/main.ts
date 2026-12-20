@@ -1083,7 +1083,7 @@ async function main() {
       const lab = document.createElement("span"); lab.className = "lab";
       const inp = document.createElement("input"); inp.type = "range"; inp.min = "0"; inp.max = "100"; inp.step = "0.5";
       inp.value = String(sliderPos);
-      inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); if (widened) { widened = null; showWidened(); renderCard(); } };
+      inp.oninput = () => { sliderPos = Number(inp.value); updateCertaintyCount(); };
       const c = document.createElement("span"); c.className = "count";
       // 1.1: what the slider keeps and how many, the slider, then its two ends
       const e0 = document.createElement("span"); e0.className = "end"; e0.textContent = "Surest distances";
@@ -1665,7 +1665,6 @@ async function main() {
   const T_of = (bprp: number) => { const c = Math.min(5, Math.max(-0.6, bprp)); return 5040 / (0.4929 + 0.5092 * c - 0.0353 * c * c); };
   const lumOf = (absV: number) => Math.pow(10, -0.4 * (absV - 4.83));
   const lumStr = (L: number) => L >= 100 ? `${sig(L, 2)} × Sun` : L >= 1 ? `${L.toFixed(1)} × Sun` : `${sig(L, 2)} × Sun`;
-  let widened: null | { row: number; from: number; to: number; name: string } = null;
 
   function tagD(r: Rec) {
     const f = facts(r);
@@ -1705,8 +1704,8 @@ async function main() {
     tipEl.style.left = `${Math.min(innerWidth - w - 8, e.clientX + 12)}px`;
     tipEl.style.top = `${e.clientY + 16 + hh > innerHeight ? e.clientY - hh - 8 : e.clientY + 16}px`;
   });
-  // the widened slider: animated, and a note by the slider until dismissed
-  const noteEl = document.getElementById("widened")!;
+  // a searched star past the slider: the slider moves, animated, until the star is drawn. No note: the slider shows
+  // where it is (owner, 2026-12-20)
   function animateSlider(to: number, done?: () => void) {
     const from = sliderPos, t0 = performance.now();
     const step = (now: number) => {
@@ -1717,15 +1716,6 @@ async function main() {
       if (t < 1) requestAnimationFrame(step); else done?.();
     };
     requestAnimationFrame(step);
-  }
-  function showWidened() {
-    document.body.classList.toggle("widened", !!widened);
-    if (!widened) { noteEl.classList.add("hidden"); return; }
-    noteEl.classList.remove("hidden");
-    noteEl.innerHTML = `<span>Slider at ${pctStr(relFromSlider(widened.to))} to show ${esc(widened.name)}</span>
-      <button class="back">Put back</button><button class="ok">OK</button>`;
-    noteEl.querySelector<HTMLButtonElement>(".back")!.onclick = () => { const f = widened!.from; widened = null; showWidened(); animateSlider(f); renderCard(); };
-    noteEl.querySelector<HTMLButtonElement>(".ok")!.onclick = () => { widened = null; showWidened(); renderCard(); };
   }
 
   function renderCard() {
@@ -1997,7 +1987,7 @@ async function main() {
     // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
     if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
     const to = widenTarget(h.row);
-    if (to !== null) { widened = { row: h.row, from: sliderPos, to, name: h.label }; animateSlider(to); showWidened(); }
+    if (to !== null) animateSlider(to);
     openRow(h.row, "jump");
   }
 
