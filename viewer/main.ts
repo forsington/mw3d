@@ -90,6 +90,13 @@ const cam = { pos: [0, 0, 0] as V3, yaw: 0, pitch: 0, fov: 60 * Math.PI / 180, s
 function forward(): V3 {
   return [Math.cos(cam.pitch) * Math.cos(cam.yaw), Math.cos(cam.pitch) * Math.sin(cam.yaw), Math.sin(cam.pitch)];
 }
+// is a point inside the view (in front of the camera and within the frame)?
+function onScreen(p: V3, aspect: number): boolean {
+  const { f, r, u } = basis(), d = sub3(p, cam.pos), z = dot3(d, f);
+  if (z <= 1e-12) return false;
+  const t = Math.tan(cam.fov / 2);
+  return Math.abs(dot3(d, u) / z) <= t && Math.abs(dot3(d, r) / z) <= t * aspect;
+}
 function basis() {
   const f = forward();
   const r = norm3(cross3(f, [0, 0, 1]));
@@ -838,7 +845,10 @@ async function main() {
     // and the step back that follows it, or the view flicks away and back
     if (Math.abs(e.clientX - lx) > 200 || Math.abs(e.clientY - ly) > 200) { lx = e.clientX; ly = e.clientY; return; }
     const k = cam.fov / canvas.clientHeight;
-    const T = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    // the selection is the pivot only while it is on screen: after a view change it can sit behind the camera or far
+    // outside the frame, and orbiting round it then swung the view about an unseen point (owner, 2026-12-20)
+    const T0 = structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const T = T0 && onScreen(T0, canvas.clientWidth / Math.max(1, canvas.clientHeight)) ? T0 : null;
     const v = T ? sub3(cam.pos, T) : null;
     if (T && v && len3(v) > 1e-9) {
       // a star is selected: dragging pivots the view round it, keeping the distance
