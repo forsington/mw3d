@@ -14,6 +14,7 @@ Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and table
 - **A louder launch.** A public post. Before it: check the server's bandwidth, and consider a smaller download or a CDN.
 - **A fallback for browsers without WebGPU.**
 - **Visit counts in the owner's weekly review.**
+- **Show how different stars are in size.** Filed 2026-12-20. Stars range from red dwarfs a tenth of the Sun's size to supergiants like Betelgeuse, hundreds of times bigger. Find a way to see and compare that, for example the picked star beside the Sun at true scale, or a size scale in the star sheet. The radius each star is drawn at, from its brightness and colour, already exists in the viewer.
 
 ## New
 
