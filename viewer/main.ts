@@ -9,6 +9,7 @@ import { enter } from "./landing";
 import { loadStars } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
+import "./design-prototype"; // PROTOTYPE #38, throwaway: ?design=A|B|C
 
 type Meta = {
   count: number;
