@@ -11,6 +11,7 @@ import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
+import { HERO_WGSL, HERO_BYTES, starSwitcher, modeFromUrl, bb } from "./star-prototype";   // PROTOTYPE #68
 
 type Meta = {
   count: number;
@@ -437,7 +438,12 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   var I = exp(-r * r / (core * core)) * (1.0 + 0.4 * k) * (1.0 - resolved)
         + 0.16 * k * exp(-r / (core * 2.5))
         + 0.035 * k * exp(-r / (core * 9.0));
+  // PROTOTYPE #68: pad1 carries the take (top 4 bits) and the hero star's row
+  let heroMode = frame.pad1 >> 28u;
+  let isHero = heroMode != 0u && sp.id == (frame.pad1 & 0x0fffffffu);
+  if (heroMode != 0u) { I += 0.045 * k * exp(-r / (core * 22.0)) + 0.02 * k * exp(-r * r / (core * core * 900.0)); }   // bloom
   var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
+  if (isHero) { col *= 1.0 - resolved; }
   if (frame.pad0 == 1u) {
     // lens: four diffraction spikes and a faint halo ring, like a reflector's photograph
     let a = abs(inp.off);
@@ -450,7 +456,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   }
   col *= fade;
   var out = vec4f(1.0 - exp(-col), 0.0);
-  if (resolved > 0.0) {
+  if (resolved > 0.0 && !isHero) {
     let R = max(sp.rpx, 0.5);
     let t = frame.time;
     let o = h33(vec3f(f32(sp.id % 9973u), f32(sp.id / 9973u), 7.0));
@@ -681,6 +687,23 @@ async function main() {
   });
   const spriteBG = device.createBindGroup({ layout: spritePipe.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: spriteBuf } }] });
+  // PROTOTYPE #68: the hero star, drawn in its own pass after the sprites
+  const heroMod = device.createShaderModule({ code: COMMON + HERO_WGSL });
+  const heroPipe = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: heroMod, entryPoint: "vs" },
+    fragment: { module: heroMod, entryPoint: "fs", targets: [{ format, blend: {
+      color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+      alpha: { srcFactor: "one", dstFactor: "one", operation: "add" } } }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const heroBuf = device.createBuffer({ size: HERO_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const heroBG = device.createBindGroup({ layout: heroPipe.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: heroBuf } }] });
+  const heroData = new ArrayBuffer(HERO_BYTES), hf = new Float32Array(heroData), hu = new Uint32Array(heroData);
+  let starMode = modeFromUrl();
+  starSwitcher(() => starMode, (m) => { starMode = m; });
+  let heroRpc = NaN;
   let closeMode = Number(params.get("close") ?? 2); // 0 off, 1 lens, 2 soft (the owner's pick)
   let lightBuf: GPUBuffer | null = null;
   let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup;
@@ -1424,6 +1447,8 @@ async function main() {
     // the .w slots carry the camera position's low part (cam.pos - camHigh): far from the Sun a float32 step is
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
+    const heroOn = heroFrame() && starMode > 0;   // heroFrame always runs, so heroRpc is known for the checks
+    fu[51] = starMode > 0 ? ((starMode << 28) | ((heroOn ? selected!.row : 0x0fffffff) & 0x0fffffff)) >>> 0 : 0;
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     const enc = device.createCommandEncoder();
@@ -1440,6 +1465,7 @@ async function main() {
     });
     rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3);
     if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
+    if (heroOn) { rp.setPipeline(heroPipe); rp.setBindGroup(0, heroBG); rp.draw(6); }
     rp.end();
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
@@ -1788,6 +1814,40 @@ async function main() {
     const M = r.sun ? 4.83 : r.abs_mag_v, c = r.sun ? 0.82 : r.colour_index;
     if (!Number.isFinite(M) || !Number.isFinite(c)) return NaN;
     return Math.sqrt(lumOf(M)) * (5772 / T_of(c)) ** 2 * 2.2546e-8;
+  }
+  // PROTOTYPE #68: the hero star is the selected one, sized as the sheet sizes it (published sizes included)
+  function heroFrame(): boolean {
+    heroRpc = NaN;
+    const s = selected;
+    if (!s || !s.rec || !Number.isFinite(s.pos[0])) return false;
+    const r = s.rec;
+    let Rsun = NaN;
+    try { Rsun = starSize(r, T_of, r.sun ? 0 : facts(r).rel).R ?? NaN; } catch { /* no facts */ }
+    if (!Number.isFinite(Rsun)) Rsun = radiusPc(r) / 2.2546e-8;
+    if (!Number.isFinite(Rsun)) return false;
+    const Rpc = Rsun * 2.2546e-8;
+    heroRpc = Rpc;
+    const d = sub3(s.pos, cam.pos), dist = len3(d);
+    if (dist <= Rpc * 1.0005) return false;
+    const { f, r: rt, u } = basis();
+    const z = dot3(d, f);
+    if (z <= 0) return false;
+    const fy = 1 / Math.tan(cam.fov / 2);
+    const px = (dot3(d, rt) / z * fy * (H / W) * 0.5 + 0.5) * W, py = (0.5 - dot3(d, u) / z * fy * 0.5) * H;
+    const sn = Math.min(Rpc / dist, 0.9999);
+    const rpx = sn / Math.sqrt(1 - sn * sn) * fy * H * 0.5;
+    if (rpx < 3) return false;
+    const ci = r.sun ? 0.82 : r.colour_index;
+    const T = r.sun ? 5772 : (r.temperature_k ?? T_of(ci));
+    const k = Math.max(0, Math.min(255, Math.round((Math.min(5, Math.max(-0.6, ci)) + 0.6) / 5.6 * 255)));
+    void k;
+    const c = bb(T), lo = bb(T * 0.7), hi = bb(T * 1.3);
+    hf[0] = px; hf[1] = py; hf[2] = rpx; hu[3] = starMode;
+    hf[4] = c[0]; hf[5] = c[1]; hf[6] = c[2]; hf[7] = T;
+    hf.set(lo, 12); hf.set(hi, 16);
+    hf[8] = Rsun; hf[9] = Math.min(1, Math.max(0, (rpx - 3) / 9)); hf[10] = starMode === 2 ? 3.2 : 4.5; hf[11] = ((s.row * 2654435761) >>> 0) / 4294967296;
+    device.queue.writeBuffer(heroBuf, 0, heroData);
+    return true;
   }
   function approachSelected() {
     // G: fly in to 10 radii, where the disc fills about a tenth of the view
@@ -2144,7 +2204,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; } }; // for headless checks
+  (window as any).mw = { cam, selectSun, jumpTo, get selected() { return selected; }, get heroRpc() { return heroRpc; }, lookAt }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);
