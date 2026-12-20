@@ -6,6 +6,7 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
+import { createSheet, starSize, SIZE_T } from "./sheet";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
@@ -1594,6 +1595,11 @@ async function main() {
     if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
     if (r.v_mag !== undefined) out.push(["Brightness seen from the Sun", `V ${num(r.v_mag, 2)}`, `From ${esc(r.v_from)}${r.v_from === "g_and_colour" ? " (G converted with the colour)" : ""}. No dust correction.`]);
     if (r.abs_mag_v !== undefined) out.push(["Brightness at 10 pc", `V ${num(r.abs_mag_v, 2)}`, `V − 5 log₁₀(distance ÷ 10 pc).`]);
+    const sz = starSize(r, T_of, f.rel);
+    if (sz.total) out.push(["Light it gives out", lumStr(sz.L), `All wavelengths: brightness at 10 pc plus the bolometric correction for its temperature (Torres 2010, from Flower 1996), against the Sun's 4.83.`]);
+    out.push(["Size", sz.R === null ? "N/A" : `${sig(sz.R, 2)} × Sun`, sz.R === null
+      ? `${sz.why}. Sized only between ${SIZE_T[0].toLocaleString("en")} and ${SIZE_T[1].toLocaleString("en")} K, within 20% distance error and 1,000 light-years.`
+      : `√(light) ÷ (temperature ÷ 5,772 K)², the radius a ball that hot needs to give out that much light.`]);
     out.push(["Placement", `x ${sig(r.x, 5)}, y ${sig(r.y, 5)}, z ${sig(r.z, 5)} pc`, `Sun-centred galactic: x toward the galaxy's centre, z toward its north pole. From position and distance.`]);
     return out;
   }
@@ -1658,12 +1664,11 @@ async function main() {
   const T_of = (bprp: number) => { const c = Math.min(5, Math.max(-0.6, bprp)); return 5040 / (0.4929 + 0.5092 * c - 0.0353 * c * c); };
   const lumOf = (absV: number) => Math.pow(10, -0.4 * (absV - 4.83));
   const lumStr = (L: number) => L >= 100 ? `${sig(L, 2)} × Sun` : L >= 1 ? `${L.toFixed(1)} × Sun` : `${sig(L, 2)} × Sun`;
-  function hows(r: Rec, f: ReturnType<typeof facts>) { const m: Record<string, string> = {}; for (const [l, , h] of derived(r, f)) m[l] = h.replace(/<[^>]+>/g, ""); return m; }
   let widened: null | { row: number; from: number; to: number; name: string } = null;
 
   function tagD(r: Rec) {
     const f = facts(r);
-    const L = lumOf(r.abs_mag_v);
+    const L = starSize(r, T_of, f.rel).L;
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
@@ -1676,121 +1681,8 @@ async function main() {
       <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
-  // small pictures, all SVG, 160 wide unless said
-  function rangeViz(f: ReturnType<typeof facts>, r: Rec, h: Record<string, string>) {
-    const W = 340, far = Number.isFinite(f.far) ? f.far : f.d * 4;
-    const lo = f.near * 0.85, hi = far * 1.08;
-    const X = (pc: number) => 10 + (Math.min(pc, hi) - lo) / (hi - lo) * (W - 20);
-    const sn = r.distance_near_pc, sf = r.distance_far_pc ?? Infinity;   // null: no far limit
-    // the end values only when they clear the centre one (they printed on top of each other)
-    const ends = X(f.d) - X(f.near) >= 40 && (!Number.isFinite(f.far) || X(far) - X(f.d) >= 40);
-    return `<svg class="viz" width="${W}" height="46" viewBox="0 0 ${W} 46">
-      <line x1="10" y1="20" x2="${W - 10}" y2="20" stroke="#3a4150"/>
-      <g${tip(h["Distance range the atlas vouches for"] ?? "")}><rect x="${X(f.near)}" y="13" width="${X(far) - X(f.near)}" height="14" rx="3" fill="rgba(140,190,255,0.22)"/>
-      ${Number.isFinite(f.far) ? "" : `<text x="${W - 12}" y="24" fill="#8b94a3" font-size="10" text-anchor="end">no far limit</text>`}</g>
-      ${sn ? `<g${tip(h["Range from the stated error alone"] ?? "")}><rect x="${X(sn)}" y="16" width="${Math.max(1, X(sf) - X(sn))}" height="8" rx="2" fill="rgba(140,190,255,0.55)"/></g>` : ""}
-      <g${tip(h["Distance"] ?? "")}><line x1="${X(f.d)}" y1="8" x2="${X(f.d)}" y2="32" stroke="#fff" stroke-width="2"/></g>
-      ${ends ? `<text x="${X(f.near)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(f.near)}</text>` : ""}
-      <text x="${X(f.d)}" y="44" fill="#d8dce4" font-size="10" text-anchor="middle">${lyOf(f.d)}${ends ? "" : " ly"}</text>
-      ${ends && Number.isFinite(f.far) ? `<text x="${X(far)}" y="44" fill="#8b94a3" font-size="10" text-anchor="middle">${lyOf(far)} ly</text>` : ""}
-    </svg>`;
-  }
-  function skyViz(r: Rec) {
-    const l = Math.atan2(r.y, r.x), b = Math.atan2(r.z, Math.hypot(r.x, r.y));
-    const lam = ((l + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
-    const ham = (lm: number, bb: number) => { const d = Math.sqrt(1 + Math.cos(bb) * Math.cos(lm / 2)); return [-2 * Math.SQRT2 * Math.cos(bb) * Math.sin(lm / 2) / d, Math.SQRT2 * Math.sin(bb) / d]; };
-    const [hx, hy] = ham(lam, b);
-    const sx = (v: number) => 80 + v * 26, sy = (v: number) => 42 - v * 26;
-    return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(`In the sky, in galactic coordinates: longitude ${num((l * 180 / Math.PI + 360) % 360, 1)}°, latitude ${num(b * 180 / Math.PI, 1)}°. The line is the Milky Way's plane; the galaxy's centre is in the middle.`)}>
-      <ellipse cx="80" cy="42" rx="${2 * Math.SQRT2 * 26}" ry="${Math.SQRT2 * 26}" fill="rgba(255,255,255,0.03)" stroke="#3a4150"/>
-      <line x1="${80 - 2 * Math.SQRT2 * 26}" y1="42" x2="${80 + 2 * Math.SQRT2 * 26}" y2="42" stroke="#5a6478" stroke-dasharray="2 3"/>
-      <circle cx="80" cy="42" r="1.5" fill="#ffc890"/>
-      <circle cx="${sx(hx)}" cy="${sy(hy)}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-    </svg>`;
-  }
-  function galaxyViz(r: Rec) {
-    // seen from the galaxy's north pole; the Sun at the middle when the star is near, else the whole disc
-    const d = Math.hypot(r.x, r.y);
-    const local = d < 1500;
-    const ext = local ? Math.max(50, d * 1.6) : 16000;
-    const cx = local ? 0 : R0, cy = 0;
-    const S = (x: number, y: number) => [80 + (y - cy) / ext * 70 * -1 * -1, 42 - (x - cx) / ext * 38 * 1];
-    // x toward the centre points up
-    const P = (x: number, y: number) => [80 - (y - cy) / ext * 70, 42 - (x - cx) / ext * 38];
-    void S;
-    const [ux, uy] = P(0, 0), [gx, gy] = P(R0, 0), [stx, sty] = P(r.x, r.y);
-    return `<svg class="viz" width="160" height="84" viewBox="0 0 160 84"${tip(local
-      ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up. The box is ${lyOf(ext * 2)} light-years wide.`
-      : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(Math.hypot(r.x - R0, r.y))} light-years from the centre.`)}>
-      ${local ? `<line x1="80" y1="42" x2="80" y2="6" stroke="#5a6478" stroke-dasharray="2 3"/>`
-              : `<circle cx="${gx}" cy="${gy}" r="34" fill="rgba(255,220,180,0.04)" stroke="#3a4150"/><circle cx="${gx}" cy="${gy}" r="2" fill="#ffc890"/>`}
-      <circle cx="${ux}" cy="${uy}" r="2.5" fill="none" stroke="#ffdc8c"/>
-      <circle cx="${stx}" cy="${sty}" r="3.5" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-    </svg>`;
-  }
-  function tempViz(r: Rec, h: Record<string, string>) {
-    const W = 160, stops = [];
-    for (let k = 0; k <= 16; k++) { const ci = -0.6 + (k / 16) * 5.6; stops.push(`<stop offset="${(k / 16) * 100}%" stop-color="${swatch({ colour_index: ci })}"/>`); }
-    const pos = (ci: number) => 6 + (1 - (Math.min(5, Math.max(-0.6, ci)) + 0.6) / 5.6) * (W - 12);
-    return `<svg class="viz" width="${W}" height="40" viewBox="0 0 ${W} 40"${tip(h["Temperature"] ?? "")}>
-      <defs><linearGradient id="tg">${stops.join("")}</linearGradient></defs>
-      <rect x="6" y="8" width="${W - 12}" height="8" rx="4" fill="url(#tg)"/>
-      <line x1="${pos(0.82)}" y1="5" x2="${pos(0.82)}" y2="19" stroke="#ffdc8c" stroke-width="1"/><text x="${pos(0.82) + 3}" y="4" fill="#8b94a3" font-size="9">Sun</text>
-      <path d="M${pos(r.colour_index ?? 0.8)} 20l-4 7h8z" fill="#fff"/>
-      <text x="6" y="38" fill="#6c7484" font-size="9">${Math.round(T_of(-0.6) / 1000)}k K</text><text x="${W - 6}" y="38" fill="#6c7484" font-size="9" text-anchor="end">${Math.round(T_of(5) / 100) * 100} K</text>
-    </svg>`;
-  }
-  function brightViz(r: Rec, h: Record<string, string>) {
-    const W = 160;
-    const mx = (m: number) => 6 + (Math.min(14, Math.max(-2, m)) + 2) / 16 * (W - 12);
-    const L = lumOf(r.abs_mag_v);
-    const lx = (v: number) => 6 + (Math.min(6, Math.max(-3, Math.log10(v))) + 3) / 9 * (W - 12);
-    return `<svg class="viz" width="${W}" height="64" viewBox="0 0 ${W} 64">
-      <g${tip(h["Brightness seen from the Sun"] ?? "")}><line x1="6" y1="12" x2="${W - 6}" y2="12" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
-      <line x1="6" y1="12" x2="${mx(6.5)}" y2="12" stroke="#5a6478" stroke-width="4" stroke-linecap="round"/>
-      <text x="${mx(6.5) + 3}" y="5" fill="#6c7484" font-size="9">eye limit</text>
-      <circle cx="${mx(r.v_mag)}" cy="12" r="4" fill="#fff"/></g>
-      <g${tip(`${h["Brightness at 10 pc"] ?? ""} Compared with the Sun's ${num(4.83, 2)}: ${lumStr(L)}.`)}><line x1="6" y1="42" x2="${W - 6}" y2="42" stroke="#3a4150" stroke-width="4" stroke-linecap="round"/>
-      <line x1="${lx(1)}" y1="36" x2="${lx(1)}" y2="48" stroke="#ffdc8c"/><text x="${lx(1) + 3}" y="35" fill="#8b94a3" font-size="9">Sun</text>
-      <circle cx="${lx(L)}" cy="42" r="4" fill="${swatch(r)}" stroke="#fff" stroke-width="0.8"/>
-      <text x="${W - 6}" y="58" fill="#8b94a3" font-size="9" text-anchor="end">${lumStr(L)}</text></g>
-    </svg>`;
-  }
-  function plxViz(r: Rec, f: ReturnType<typeof facts>, h: Record<string, string>) {
-    const W = 340;
-    const pub = r.parallax ?? r.hip_plx ?? f.plx, perr = r.parallax_error ?? r.hip_e_plx ?? 0;
-    const lo = Math.min(pub - perr, f.plx - f.allowed), hi = Math.max(pub + perr, f.plx + f.allowed);
-    const pad = (hi - lo) * 0.12 || 0.1;
-    const X = (v: number) => 10 + (v - (lo - pad)) / (hi - lo + 2 * pad) * (W - 20);
-    return `<svg class="viz" width="${W}" height="62" viewBox="0 0 ${W} 62">
-      <g${tip(`Published parallax ${num(pub, 4)} ± ${num(perr, 4)} mas (one standard deviation).`)}><line x1="${X(pub - perr)}" y1="14" x2="${X(pub + perr)}" y2="14" stroke="#9aa3b3" stroke-width="2"/>
-      <circle cx="${X(pub)}" cy="14" r="3" fill="#9aa3b3"/></g>
-      <g${tip(`${h["Corrected parallax"] ?? h["Parallax used"] ?? ""} ${h["Allowed parallax error"] ?? ""}`)}><rect x="${X(f.plx - f.allowed)}" y="30" width="${X(f.plx + f.allowed) - X(f.plx - f.allowed)}" height="8" rx="3" fill="rgba(140,190,255,0.3)"/>
-      <circle cx="${X(f.plx)}" cy="34" r="3.5" fill="#fff"/></g>
-      <text x="${X(lo - pad * 0.8)}" y="56" fill="#6c7484" font-size="9">${num(lo, 3)}</text><text x="${X(hi + pad * 0.8)}" y="56" fill="#6c7484" font-size="9" text-anchor="end">${num(hi, 3)} mas</text>
-    </svg>`;
-  }
-
-  function sheetD(r: Rec) {
-    const f = facts(r), h = hows(r, f);
-    const pub = published(r);
-    return `<button class="x" title="Close (Esc)">×</button>
-      <div class="head"><span class="dot" style="background:${swatch(r)}"></span><div><h2>${esc(f.title)}</h2>
-      <div class="sub">${f.others.map(esc).join(", ")}</div></div></div>
-      <div class="big"${tip(h["Distance"] ?? "")}>${lyOf(f.d)} light-years <span class="pcs">${sig(f.d, 4)} pc</span></div>
-      ${rangeViz(f, r, h)}
-      <div class="range"${tip(h["How sure"] ?? "")}>sure within ${pctStr(f.rel)}${certBar(f.rel)}</div>
-      <div class="vgrid">
-        <div><h3>In the sky</h3>${skyViz(r)}</div>
-        <div><h3>In the galaxy</h3>${galaxyViz(r)}</div>
-        <div><h3>Temperature</h3><div class="vn">${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K</div>${tempViz(r, h)}</div>
-        <div><h3>Brightness</h3><div class="vn">V ${num(r.v_mag, 2)}</div>${brightViz(r, h)}</div>
-      </div>
-      <h3>Parallax</h3>${plxViz(r, f, h)}
-      <h3>Published values</h3><table class="pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>
-      <h3>Source</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
-      <div class="links">${linksHtml(f)}</div>`;
-  }
+  let sheetRow = -1;
+  const starSheet = createSheet({ facts, published, provenance, derived, esc, num, sig, lyOf, pctStr, swatch, T_of, R0 });
   const SUN_REC = { sun: true };
   function sunTag() {
     return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
@@ -1843,7 +1735,10 @@ async function main() {
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
     if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard); return; }
     if (cardLook.key === "D") {
-      if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheetD(r); }
+      if (more) {
+        cardEl.className = "ui sheet"; cardEl.innerHTML = starSheet.html(r);
+        if (sheetRow !== selected.row) { cardEl.scrollTop = 0; sheetRow = selected.row; }   // a new star opens at its top
+      }
       else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); }; }
     } else if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
     else if (cardLook.key === "B") {

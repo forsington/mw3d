@@ -301,54 +301,61 @@ export function createStructures(ctx: Ctx) {
     if (it.kind === "arms") return "Fitted model";
     return ly(len3(it.c));
   }
+  // the info panel, in the star sheet's form: name and kind, a line or two, the facts in one column, how it is drawn, the source
   function infoHtml(it: Item) {
-    const rows: string[] = [];
-    const src = (s: string) => `<div class="src">${s}</div>`;
+    const facts: [string, string][] = [], notes: string[] = [];
     let how = "", source = "";
     const d = len3(it.c);
     if (it.kind === "const") {
       const s = constStats(it);
-      rows.push(`${s.stars} stars, ${s.segs} lines`);
-      if (s.hidden) rows.push(`${s.hidden} lines end at hidden stars.`);
+      facts.push(["Stars", String(s.stars)], ["Lines", String(s.segs)]);
+      if (s.hidden) notes.push(`${s.hidden} lines end at hidden stars.`);
       source = "Stellarium modern_iau figures (Sky & Telescope for the IAU), CC BY-SA 4.0";
     } else if (it.kind === "glob") {
-      rows.push(`${ly(d)} from the Sun`, `Half its mass within ${ly(it.r1!)}`, `Tidal radius ${ly(it.r2!)}`);
+      facts.push(["Distance", ly(d)], ["Half its mass within", ly(it.r1!)], ["Tidal radius", ly(it.r2!)]);
       how = "Inner zone: half-mass radius. Outer zone: tidal radius. Its stars keep their own distances, so most lie outside the zone: the streak along the line of sight is distance error, not real stars.";
       source = "Baumgardt et al., globular cluster database v4 (2023)";
     } else if (it.kind === "open") {
-      rows.push(`${ly(d)} from the Sun`, `Half its members within ${ly(it.r1!)}`, `Tidal radius ${ly(it.r2!)}`);
-      if (it.extra?.n) rows.push(`${Number(it.extra.n).toLocaleString("en")} members${it.extra.age ? `, about ${Number(it.extra.age).toLocaleString("en")} million years old` : ""}`);
+      facts.push(["Distance", ly(d)], ["Half its members within", ly(it.r1!)], ["Tidal radius", ly(it.r2!)]);
+      if (it.extra?.n) facts.push(["Members", Number(it.extra.n).toLocaleString("en")]);
+      if (it.extra?.age) facts.push(["Age", `about ${Number(it.extra.age).toLocaleString("en")} million years`]);
       how = "Inner zone: radius holding half the members. Outer zone: tidal radius.";
       source = "Hunt & Reffert 2024 (A&A 686, A42)";
     } else if (it.kind === "assoc") {
       const ax = it.axes!.map((a) => len3(a) * 2).sort((a, b) => b - a);
-      rows.push(`${ly(d)} from the Sun`, `About ${ax.map((a) => Math.round(a * PC_IN_LY)).join(" by ")} light-years`);
+      facts.push(["Distance", ly(d)], ["Size", `${ax.map((a) => Math.round(a * PC_IN_LY)).join(" by ")} light-years`]);
       how = "The ellipsoid holds the group's members to one standard deviation.";
       source = "BANYAN Σ (Gagné et al. 2018), MIT";
     } else if (it.kind === "cloud") {
-      rows.push(`${ly(d)} from the Sun`);
+      facts.push(["Distance", ly(d)]);
       how = "Distance only: the catalogue gives no size, so no zone is drawn.";
       source = "Zucker et al. 2020 (A&A 633, A51)";
     } else if (it.kind === "wave") {
-      rows.push("A 2.7 kpc ripple of dense gas holding many of the nearby star-forming clouds", "Up to about 500 light-years above and below the plane");
+      notes.push("A 2.7 kpc ripple of dense gas holding many of the nearby star-forming clouds.");
+      facts.push(["Height", "up to about 500 light-years above and below the plane"]);
       how = "The line is the best-fit curve through the clouds.";
       source = "Alves et al. 2020; Konietzka et al. 2024 fit, CC0";
     } else if (it.kind === "bubble") {
-      rows.push("A cavity of hot, thin gas round the Sun", "Its inner edge lies 250 to 1,000 light-years away");
+      notes.push("A cavity of hot, thin gas round the Sun.");
+      facts.push(["Inner edge", "250 to 1,000 light-years away"]);
       how = "The surface is the inner edge of its dust shell, smoothed.";
       source = "Pelgrims et al. 2020, from the Lallement et al. 2019 dust map, CC0";
     } else if (it.extra?.centre) {
-      rows.push(`${ly(d)} from the Sun`);
+      facts.push(["Distance", ly(d)]);
       how = "A point where the black hole Sagittarius A* sits, at the distance the atlas uses for the centre.";
       source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
+    } else if (it.name === "Bar") {
+      facts.push(["Half-length", "16,000 light-years"], ["Angle", "about 30° to the line from the Sun to the centre"]);
+      how = "A model fitted to red clump stars."; source = "Wegg et al. 2015";
     } else {
-      if (it.name === "Bar") { rows.push("Half-length 16,000 light-years, about 30 degrees to the line from the Sun to the centre"); source = "Wegg et al. 2015"; how = "A model fitted to red clump stars."; }
-      else { rows.push(`About ${ly(it.extra!.width * 1000)} wide`); source = "Reid et al. 2019, log-periodic fit to masers"; how = "A model fitted to masers."; }
+      facts.push(["Width", `about ${ly(it.extra!.width * 1000)}`]);
+      how = "A model fitted to masers."; source = "Reid et al. 2019, log-periodic fit to masers";
     }
-    return `<div class="h"><span class="sw" style="background:rgb(${COL[it.kind]})"></span><b>${esc(it.name)}</b></div>
-      <div class="k">${kindOne(it)}${it.also && !it.extra?.centre ? `, ${esc(it.also)}` : ""}</div>
-      ${rows.map((r) => `<div>${esc(r)}</div>`).join("")}
-      ${how ? `<div class="how">${esc(how)}</div>` : ""}${src(esc(source))}`;
+    return `<div class="sh-head"><span class="dot" style="background:rgb(${COL[it.kind]})"></span><div><h2>${esc(it.name)}</h2>
+      <div class="sh-sub">${kindOne(it)}${it.also && !it.extra?.centre ? `, ${esc(it.also)}` : ""}</div></div></div>
+      ${notes.map((n) => `<p>${esc(n)}</p>`).join("")}
+      <div class="sh-rows">${facts.map(([l, v]) => `<div class="sh-v"><span>${esc(l)}</span><b>${esc(v)}</b></div>`).join("")}</div>
+      ${how ? `<h3>How it is drawn</h3><p class="dim">${esc(how)}</p>` : ""}<h3>Source</h3><p class="dim">${esc(source)}</p>`;
   }
 
   const tipEl = document.getElementById("stip")!, infoEl = document.getElementById("sinfo")!;
@@ -356,7 +363,7 @@ export function createStructures(ctx: Ctx) {
     if (!picked) { infoEl.classList.add("hidden"); return; }
     infoEl.classList.remove("hidden");
     const canFly = picked.kind !== "const" && picked.kind !== "bubble";
-    infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly" title="Fly to it (or double-click it)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>` : "");
+    infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly" title="Fly to it (or double-click it)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg><span>Fly there</span></button></div>` : "");
     infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = unpick;
     infoEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", fly);
   }
