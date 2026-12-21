@@ -4,10 +4,12 @@
 // an hour, which would drift under a camera parked beside it).
 import { AU_PC, KM_PC, LIGHT_HOUR_AU, PLANETS, PROBES, CROSSINGS, julian, planetPc, orbitPc, bodyAxes, probePc,
   probeKmS, eclAuToGalPc, type V3, type Planet } from "./ephem";
+import { MOON_KM, MOON_SHARE, moonPc, moonOrbitPc, moonAxes } from "./moon";
 import type { Op } from "./overlay";
 import type { MarkerLabel } from "./structures";
 import { toLens, covers, box, ellipse, polygon, outline, type Lens } from "./silhouette";
 import earthUrl from "./planets/earth.jpg?url";
+import moonUrl from "./planets/moon.jpg?url";
 import mercuryUrl from "./planets/mercury.jpg?url";
 import marsUrl from "./planets/mars.jpg?url";
 import jupiterUrl from "./planets/jupiter.jpg?url";
@@ -21,11 +23,12 @@ const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 // NASA's maps, one per planet; Venus and Uranus show no markings in visible light, so they are their colour
 // (what Venus's cloud tops and Uranus's haze look like to Mariner 10 and Voyager 2)
 const MAPS: Record<string, string | null> = {
-  Mercury: mercuryUrl, Venus: null, Earth: earthUrl, Mars: marsUrl, Jupiter: jupiterUrl, Saturn: saturnUrl, Uranus: null, Neptune: neptuneUrl,
+  Mercury: mercuryUrl, Venus: null, Earth: earthUrl, Moon: moonUrl, Mars: marsUrl, Jupiter: jupiterUrl, Saturn: saturnUrl, Uranus: null, Neptune: neptuneUrl,
 };
 export const MAP_CREDITS: [string, string][] = [
   ["Mercury", "MESSENGER global mosaic, PIA16298 (NASA/Johns Hopkins University Applied Physics Laboratory/Carnegie Institution of Washington)"],
   ["Earth", "Blue Marble Next Generation, December (NASA Earth Observatory, Reto Stöckli)"],
+  ["Moon", "CGI Moon Kit (NASA's Scientific Visualization Studio), from Lunar Reconnaissance Orbiter images"],
   ["Mars", "NASA 3D Resources, Mars (Viking colour mosaic)"],
   ["Jupiter", "Cassini's map of Jupiter, PIA07782 (NASA/JPL/Space Science Institute)"],
   ["Saturn", "NASA 3D Resources, Saturn, its colour toned down toward Cassini's true-colour views"],
@@ -146,7 +149,21 @@ fn lin(c: vec3f) -> vec3f { return pow(c, vec3f(2.2)); }
 
 export function createSolar(ctx: Ctx) {
   const jd = julian(Date.now());
-  const planets = PLANETS.map((p) => ({ p, pos: planetPc(p, jd), Rpc: p.radiusKm * KM_PC, axes: bodyAxes(p, jd), orbit: orbitPc(p, jd) }));
+  // round: the middle of its orbit; a: the orbit's size, parsecs; from: how wide the orbit is on screen (CSS pixels)
+  // before the body and its orbit show
+  type Body = { p: Pick<Planet, "name" | "radiusKm" | "colour" | "periodYr" | "dayHours">; pos: V3; Rpc: number;
+    axes: { x: V3; y: V3; z: V3 }; orbit: V3[]; round: V3; a: number; from: number };
+  const planets: Body[] = PLANETS.map((p) => ({ p, pos: planetPc(p, jd), Rpc: p.radiusKm * KM_PC, axes: bodyAxes(p, jd), orbit: orbitPc(p, jd),
+    round: [0, 0, 0], a: p.el[0] * AU_PC, from: 18 }));
+  // the Moon, last. JPL's elements place the point the Earth and the Moon swing round, so the Earth sits a little off it
+  const EARTH = PLANETS.findIndex((p) => p.name === "Earth"), MOON = PLANETS.length;
+  {
+    const E = planets[EARTH], m = moonPc(jd);
+    E.pos = E.pos.map((v, i) => v - m[i] * MOON_SHARE) as V3;
+    const at = (v: V3) => v.map((x, i) => x + E.pos[i]) as V3;
+    planets.push({ p: { name: "Moon", radiusKm: MOON_KM, colour: [176, 172, 166], periodYr: 27.3217 / 365.25, dayHours: 27.3217 * 24 },
+      pos: at(m), Rpc: MOON_KM * KM_PC, axes: moonAxes(jd), orbit: moonOrbitPc(jd).map(at), round: E.pos, a: 384400 * KM_PC, from: 40 });
+  }
   const probes = PROBES.map((p) => ({ p, pos: probePc(p, jd) }));
   const crossings = CROSSINGS.map((c) => ({ c, pos: eclAuToGalPc(c.pos) }));
   let picked: SolarHit | null = null, owns = false;
@@ -164,8 +181,8 @@ export function createSolar(ctx: Ctx) {
   });
   const viewBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const BALL = 112;   // bytes per Ball
-  const ballBuf = device.createBuffer({ size: BALL * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const withMap = PLANETS.filter((p) => MAPS[p.name]).map((p) => p.name);
+  const ballBuf = device.createBuffer({ size: BALL * planets.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const withMap = planets.map((P) => P.p.name).filter((n) => MAPS[n]);
   const MW = 1024, MH = 512;
   const tex = device.createTexture({ size: [MW, MH, withMap.length], format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -203,10 +220,11 @@ export function createSolar(ctx: Ctx) {
   function update() {
     const cam = ctx.camPos(), L = lens(), { r, u, f, w: W, h: H } = L;
     const th = Math.tan(ctx.fov() / 2), aspect = W / Math.max(1, H);
-    const data = new ArrayBuffer(BALL * 8), fl = new Float32Array(data);
+    const data = new ArrayBuffer(BALL * planets.length), fl = new Float32Array(data);
     let n = 0;
-    for (const P of planets) {
-      const rel = sub3(P.pos, cam), d = len3(rel);
+    // farthest first, so the Moon passes in front of the Earth and behind it
+    const order = planets.map((P) => { const rel = sub3(P.pos, cam); return { P, rel, d: len3(rel) }; }).sort((a, b) => b.d - a.d);
+    for (const { P, rel, d } of order) {
       if (pxRadius(outer(P), d) < 1.5 || d < P.Rpc * 1.0001) continue;
       // the quad: the box round the outline (the shader cuts the disc)
       const q = box(L, toLens(L, rel), outer(P));
@@ -263,17 +281,33 @@ export function createSolar(ctx: Ctx) {
     }
     // an orbit shows once it is more than a few dozen pixels across; each planet with it
     for (const [i, P] of planets.entries()) {
-      const a = P.p.el[0] * AU_PC, span = a / Math.max(dSun, 1e-30) * focal;
-      if (span < 18) continue;
-      const fade = Math.min(1, (span - 18) / 30);
+      const span = P.a / Math.max(len3(sub3(P.round, cam)), 1e-30) * focal;
+      if (span < P.from) continue;
+      const fade = Math.min(1, (span - P.from) / 30);
       const sel = picked?.kind === "planet" && picked.i === i;
-      out.push({ t: "path", d: path(P.orbit), stroke: `rgba(255,255,255,${(sel ? 0.45 : 0.24) * fade})`, width: sel ? 1.2 : 1 });
+      const line = { stroke: `rgba(255,255,255,${(sel ? 0.45 : 0.24) * fade})`, width: sel ? 1.2 : 1 };
+      if (i !== MOON) out.push({ t: "path", d: path(P.orbit), ...line });
+      else {
+        // the near half of the Moon's orbit passes in front of the Earth, the far half behind it
+        const dE = len3(sub3(P.round, cam)), near = P.orbit.map((v) => len3(sub3(v, cam)) < dE);
+        for (const side of [true, false]) {
+          let d = "", run: V3[] = [];
+          for (let k = 0; k < P.orbit.length; k++) {
+            if (near[k] === side) { if (!run.length && k) run.push(P.orbit[k - 1]); run.push(P.orbit[k]); }
+            else if (run.length) { d += path(run); run = []; }
+          }
+          d += path(run);
+          out.push({ t: "path", d, ...line, front: side ? dE * (1 - 1e-9) : undefined });
+        }
+      }
       const q = project(P.pos); if (!q) continue;
-      const dc = len3(sub3(P.pos, cam)), disc = pxRadius(P.Rpc, dc);
+      const relP = sub3(P.pos, cam), dc = len3(relP), disc = pxRadius(P.Rpc, dc);
       if (hidden(q, dc)) continue;
       if (disc < 2.5) out.push({ t: "circle", x: q[0], y: q[1], r: 2.6, fill: css(P.p.colour, 0.95 * fade), front: true });
-      const lift = Math.max(disc, 3) + 4;
-      labels.push({ text: P.p.name, x: q[0] + lift + 2, y: q[1] - lift, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12, front: true });
+      // the name sits up and to the right, just off the disc (off its ring when it is picked)
+      const e = disc > 2.5 ? ellipse(eye, toLens(eye, relP), P.Rpc) : null, off = sel ? 14 : 5;
+      const lx = e ? e.x + (Math.max(e.rx, e.ry) + off) * 0.72 : q[0] + 6, ly = e ? e.y - (Math.min(e.rx, e.ry) + off) * 0.72 : q[1] - 6;
+      labels.push({ text: P.p.name, x: lx, y: ly, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12, front: true });
       marks.push({ hit: { kind: "planet", i }, x: q[0], y: q[1] });
     }
     // the probes and the heliopause crossings, once they stand clear of the Sun
@@ -329,7 +363,14 @@ export function createSolar(ctx: Ctx) {
   function cardHtml(h: SolarHit) {
     const au = len3(posOf(h)) / AU_PC;
     let dot = "#fff", title = "", sub = "", rows = "", how = "", src = "";
-    if (h.kind === "planet") {
+    if (h.kind === "planet" && h.i === MOON) {
+      const P = planets[MOON], km = len3(sub3(P.pos, planets[EARTH].pos)) / KM_PC;
+      dot = css(P.p.colour, 1); title = P.p.name; sub = "The Earth's moon";
+      rows = row("From the Earth today", `${Math.round(km).toLocaleString("en")} km`) + row("Light takes", `${fmt(km / 299792.458, 1)} seconds`) +
+        row("Radius", `${P.p.radiusKm.toLocaleString("en", { maximumFractionDigits: 0 })} km`) + row("Once round the Earth", "27.3 days");
+      how = "Placed for today from the theory of its orbit. It turns once each time round, so the same side always faces the Earth. Up close, NASA's map of it.";
+      src = `J. Meeus, Astronomical Algorithms, after the lunar theory ELP-2000/82. Map: ${MAP_CREDITS.find(([n]) => n === "Moon")![1]}`;
+    } else if (h.kind === "planet") {
       const P = planets[h.i].p;
       dot = css(P.colour, 1); title = P.name; sub = "Planet";
       rows = row("From the Sun", `${fmt(au, au < 10 ? 2 : 1)} AU`) + row("Light takes", lightTime(au).replace(/^/, "")) +
@@ -417,7 +458,7 @@ export function createSolar(ctx: Ctx) {
         return pts.some(([x, y]) => covers(eye, h.c, h.R, x, y) || (h.ring && inPoly(h.ring, x, y)));
       });
     },
-    holes: () => holes.flatMap((h) => h.ring ? [h.poly, h.ring] : [h.poly]),
+    holes: () => holes.flatMap((h) => (h.ring ? [h.poly, h.ring] : [h.poly]).map((poly) => ({ poly, d: h.d }))),
     // the distance to the nearest planet's surface, the Sun or a probe: flight speed follows it near the Sun
     nearest(p: V3): number {
       let d = len3(p);
@@ -451,7 +492,7 @@ export function createSolar(ctx: Ctx) {
       return true;
     },
     // names for search: the planets, then the probes
-    names(): { name: string; kind: string }[] { return [...planets.map((P) => ({ name: P.p.name, kind: "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" }))]; },
+    names(): { name: string; kind: string }[] { return [...planets.map((P, i) => ({ name: P.p.name, kind: i === MOON ? "The Earth's moon" : "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" }))]; },
     escape(): boolean { return release(); },
     pivot(): V3 | null { return picked ? posOf(picked) : null; },
     stopDist(): number { return picked ? (picked.kind === "planet" ? planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? 2.6 : 1.3) : 0.01 * AU_PC) : 0; },

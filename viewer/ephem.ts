@@ -100,10 +100,12 @@ export function planetEcl(p: Planet, T: number, Mdeg?: number): V3 {
 }
 export const centuries = (jd: number) => (jd - 2451545.0) / 36525;
 export const planetPc = (p: Planet, jd: number): V3 => eclAuToGalPc(planetEcl(p, centuries(jd)));
-// one turn of the orbit, as it is now
-export function orbitPc(p: Planet, jd: number, n = 256): V3[] {
-  const T = centuries(jd);
-  return Array.from({ length: n + 1 }, (_, i) => eclAuToGalPc(planetEcl(p, T, i / n * 360)));
+// one turn of the orbit, as it is now. It starts and ends at the planet, with the points bunched there: evenly spaced
+// ones cut the corner beside the Earth by almost twice its radius
+export function orbitPc(p: Planet, jd: number, n = 400): V3[] {
+  const T = centuries(jd), M0 = p.el[3] + p.rate[3] * T - (p.el[4] + p.rate[4] * T);
+  return Array.from({ length: n + 1 }, (_, i) => { const s = i / n * 2; return s <= 1 ? s ** 3 * 180 : 360 - (2 - s) ** 3 * 180; })
+    .map((a) => eclAuToGalPc(planetEcl(p, T, M0 + a)));
 }
 // the body's axes in the atlas frame: z its north pole, x its prime meridian (IAU WGCCRE: W measured from the node of
 // the body's equator on the ICRF equator)
