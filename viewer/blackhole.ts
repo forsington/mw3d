@@ -642,7 +642,9 @@ export function createBlackHoles(ctx: Ctx) {
     const th = Math.tan(30 * Math.PI / 180) * Math.min(1, ctx.width() / Math.max(1, ctx.height()));
     return (h.gas ? 10.5 / th / (phone || th < 0.5 ? 1.0 : 0.82) : 8.6 / th) * h.rs;
   }
+  const width = (h: Hole) => { const km = h.rs / KM_PC * 2; return km < 1e6 ? `${Math.round(km).toLocaleString("en")} km` : `${Math.round(km / 1e6)} million km`; };
   return {
+    width: (name: string) => { const h = holes.find((x) => x.name === name); return h ? width(h) : ""; },
     off, place, move, sync, begin, finish, after, veil,
     // the eye settles to the dark: the stars come up as the hole fills the view, more where no gas outshines them
     lift: () => near ? 1 + (near.gas === 1 ? 0.4 : 1.3) * veil() : 1,
@@ -651,6 +653,13 @@ export function createBlackHoles(ctx: Ctx) {
     mark: (name: string) => near?.name === name ? 1 - smooth(7, 18, ringPx()) : 1,
     // how far it reaches on screen, in CSS pixels: its gas, or with none the ring of bent stars
     reach: (name: string) => near?.name === name ? Math.max(ringPx(), near.gas ? 13 * near.rs / Math.max(len3(rel), 1e-30) * focal() : 0) : 0,
+    // what its small card keeps clear of, from its centre in CSS pixels: the disc or the ring of bent stars to the sides
+    // and above and below
+    shape(name: string) {
+      if (near?.name !== name) return { wide: 13, tall: 13 };
+      const k = near.rs / Math.max(len3(rel), 1e-30) * focal(), ring = ringPx(), least = (v: number) => Math.max(13, v);
+      return near.gas ? { wide: least(near.gas === 2 ? 11 * k : 15 * k), tall: least(6.5 * k) } : { wide: least(ring * 1.08), tall: least(ring * 1.08) };
+    },
     // the hole the view turns round, once it is what fills the screen
     pivot: (): V3 | null => near && veil() > 0.5 ? near.c : null,
     is: (T: V3) => !!holeAt(T),
@@ -676,7 +685,7 @@ export function createBlackHoles(ctx: Ctx) {
     drawn(name: string): string {
       const h = holes.find((x) => x.name === name);
       if (!h) return "Its mass is not measured, so it is marked and not drawn.";
-      const km = h.rs / KM_PC * 2, size = `It is ${km < 1e6 ? `${Math.round(km).toLocaleString("en")} km` : `${Math.round(km / 1e6)} million km`} across, from its mass.`;
+      const size = `It is ${width(h)} across, from its mass.`;
       if (h.gas === 0) return `${size} No gas is seen falling in, so none is drawn.`;
       return `${size} ${h.gas === 1 ? "The hot gas falling in" : "The thin hot gas round it"} is drawn ${TILT_NOTE}, slowed down, in visible colours.`;
     },

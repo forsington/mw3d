@@ -97,6 +97,14 @@ const cam = { pos: [0, 0, 0] as V3, yaw: 0, pitch: 0, fov: 60 * Math.PI / 180, s
 function forward(): V3 {
   return [Math.cos(cam.pitch) * Math.cos(cam.yaw), Math.cos(cam.pitch) * Math.sin(cam.yaw), Math.sin(cam.pitch)];
 }
+// where a point is on the screen, in CSS pixels, from its offset: exact close to a black hole, where the overlay's own
+// numbers from the Sun are kilometres coarse
+function screenAt(p: V3): [number, number] | null {
+  const { f, r, u } = basis(), d = mul3(off(p), -1), z = dot3(d, f);
+  if (z <= 1e-16) return null;
+  const el = document.getElementById("gpu") as HTMLCanvasElement, k = el.clientHeight / 2 / Math.tan(cam.fov / 2);
+  return [el.clientWidth / 2 + dot3(d, r) / z * k, el.clientHeight / 2 - dot3(d, u) / z * k];
+}
 // is a point inside the view (in front of the camera and within the frame)?
 // size: the tangent of the angle it spans from its centre, so a body whose centre is just outside still counts
 function onScreen(p: V3, aspect: number, size = 0): boolean {
@@ -1336,7 +1344,7 @@ async function main() {
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
-    flyToHole, jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas, holeDrawn: (name) => bh?.drawn(name) ?? "", holeMark: (name) => bh?.mark(name) ?? 1, holeReach: (name) => bh?.reach(name) ?? 0,
+    flyToHole, jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas, holeDrawn: (name) => bh?.drawn(name) ?? "", holeWide: (name) => bh?.width(name) ?? "", holeMark: (name) => bh?.mark(name) ?? 1, holeReach: (name) => bh?.reach(name) ?? 0, tag: document.getElementById("tag")!, nudge: (t) => nudgeIntoView(t),
     onLayers: () => buildMarkers(),
     over: (x, y) => solar?.over(x, y) ?? false, blocks: (b) => solar?.blocks(b) ?? false,
   });
@@ -1456,12 +1464,22 @@ async function main() {
   // Clamping a tag that did not fit pushed it over the star, on a phone after every fly-to (owner, 2026-12-20).
   // The side it took last stays while it still fits, so the tag does not hop about as the view turns.
   let tagSide = "R";
-  function placeTag(q: [number, number], ring: number) {
+  // a picked black hole's small card: beside its bent light and its disc where there is room, else in the corner its
+  // panel opens in. Every frame, since up close the overlay is not drawn
+  function placeHoleTag() {
+    const h = tagEl.classList.contains("hidden") ? null : structs!.held(), q = h && screenAt(h.c);
+    if (!h || !q) return;
+    const s = bh!.shape(h.name);
+    if (placeTag(q, s.wide, s.tall)) return;
+    tagEl.style.left = `${canvas.clientWidth - tagEl.offsetWidth - 14}px`; tagEl.style.top = canvas.clientWidth > 700 ? "14px" : "56px";
+  }
+  // above, below: how far the thing itself reaches up and down, where that is less than to the sides (a black hole's disc)
+  function placeTag(q: [number, number], ring: number, tall = ring): boolean {
     const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
     const gap = ring + 9, x0 = 12, x1 = W0 - tw - 12, y0 = 56, y1 = H0 - th - 110;
     const at: Record<string, [number, number]> = {
       R: [q[0] + gap, q[1] - 18], L: [q[0] - gap - tw, q[1] - 18],
-      B: [q[0] - tw / 2, q[1] + gap], T: [q[0] - tw / 2, q[1] - gap - th],
+      B: [q[0] - tw / 2, q[1] + tall + 9], T: [q[0] - tw / 2, q[1] - tall - 9 - th],
     };
     const clampX = (x: number) => Math.max(x0, Math.min(x, x1)), clampY = (y: number) => Math.max(y0, Math.min(y, y1));
     const fits = (k: string) => at[k][0] >= x0 && at[k][0] <= x1 && at[k][1] >= y0 && at[k][1] <= y1;
@@ -1469,6 +1487,7 @@ async function main() {
     const slides = (k: string) => (k === "R" || k === "L") ? at[k][0] >= x0 && at[k][0] <= x1 : at[k][1] >= y0 && at[k][1] <= y1;
     const order = [tagSide, "R", "L", "B", "T"];
     let side = order.find(fits) ?? order.find(slides);
+    const clearOf = !!side;
     if (!side) {
       // nothing fits (a disc filling the screen): the spot on screen farthest from the star
       const clear = (k: string) => { const cx = clampX(at[k][0]), cy = clampY(at[k][1]);
@@ -1477,6 +1496,7 @@ async function main() {
     }
     tagSide = side;
     tagEl.style.left = `${clampX(at[side][0])}px`; tagEl.style.top = `${clampY(at[side][1])}px`;
+    return clearOf;
   }
 
   // ---------- frame ----------
@@ -1601,6 +1621,7 @@ async function main() {
     }
 
     if (frameN % 2 === 0) drawMarkers();
+    placeHoleTag();
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
@@ -2177,9 +2198,12 @@ async function main() {
     const touch = e.pointerType === "touch", slop = touch ? 12 : 5;
     if (touch) touchedAt = performance.now();
     if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < slop && performance.now() - downAt.t < 400) {
-      if (bh!.veil() > 0.5) structs!.choose(bh!.near()!.hole.name);   // #76: what is behind it is not where it looks to be
+      if (bh!.veil() > 0.5) {   // #76: what is behind it is not where it looks to be
+        if (selected || solar?.pivot()) { solar?.release(); closeCard(); }
+        structs!.choose(bh!.near()!.hole.name);
+      }
       else if (solar?.click(e.clientX, e.clientY, touch ? 24 : 12)) { /* a planet, a probe or a heliopause crossing */ }
-      else if (structs!.click()) { solar?.release(); closeCard(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
+      else if (structs!.click()) { solar?.release(); closeCard(); structs!.refreshInfo(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
       else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
       if (touch) {
         const now = performance.now();
