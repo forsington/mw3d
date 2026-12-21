@@ -541,7 +541,7 @@ export function createBlackHoles(ctx: Ctx) {
       const x = c < 3 ? m[0][c] : tr[0], y = c < 3 ? m[1][c] : tr[1], z = c < 3 ? m[2][c] : tr[2];
       o[c * 4] = x; o[c * 4 + 1] = y; o[c * 4 + 2] = c < 3 ? 0 : n; o[c * 4 + 3] = -z;
     }
-    o[20] = o[21] = g.N; o[35] = 1;
+    o[20] = o[21] = g.N; o[35] = 1; new Uint32Array(out)[51] = 0xffffffff;   // [51]: the star star.ts draws, in the frame itself only
     // these pictures are coarser than the screen, so each of their pixels gathers more sky: evened out, or a seam shows
     o[19] = f[19] * (g.N / (2 * f[21] / 2 * f[35])) ** 2;
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);
