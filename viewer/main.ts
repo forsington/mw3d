@@ -1792,7 +1792,7 @@ async function main() {
     if (r.distance_near_pc) out.push(["Range from the stated error alone", `${lyOf(r.distance_near_pc)} to ${lyOf(r.distance_far_pc)} ly`, `1000 ÷ (parallax ± stated error), one standard deviation.`]);
     out.push(["How sure", `within ${pctStr(f.rel)}`, `Allowed error ÷ parallax. Drawn at the default slider when 10% or less.`]);
     if (r.colour_index !== undefined) out.push(["Colour index", `${num(r.colour_index, 3)}`, `From ${esc(r.colour_from)}${r.colour_from === "bp_rp" ? " (Gaia BP − RP)" : ""}.`]);
-    if (r.temperature_k !== undefined) out.push(["Temperature", `${Math.round(r.temperature_k).toLocaleString("en")} K`, `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
+    if (r.temperature_k !== undefined) out.push(["Temperature", r.colour_from === "none" ? "N/A" : tempStr(r), r.colour_from === "none" ? `No colour was measured, so there is nothing to work it out from. Drawn in the Sun's colour.` : `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
     if (r.v_mag !== undefined) out.push(["Brightness seen from the Sun", `V ${num(r.v_mag, 2)}`, `From ${esc(r.v_from)}${r.v_from === "g_and_colour" ? " (G converted with the colour)" : ""}. No dust correction.`]);
     if (r.abs_mag_v !== undefined) out.push(["Brightness at 10 pc", `V ${num(r.abs_mag_v, 2)}`, `V − 5 log₁₀(distance ÷ 10 pc).`]);
     const sz = starSize(r, T_of, f.rel);
@@ -1837,11 +1837,13 @@ async function main() {
       <h3>Source</h3><table class="prov">${provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
       <div class="links">${linksHtml(f)}</div>`;
   }
+  // no colour measured: the record holds the Sun's temperature, only to draw it with
+  function tempStr(r: Rec) { return r.colour_from === "none" ? "Temperature N/A" : `${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K`; }
   function tag(r: Rec) {
     const f = facts(r);
     return `<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       <div class="t2">${lyOf(f.d)} ly, within ${pctStr(f.rel)}</div>
-      <div class="t2">V ${num(r.v_mag, 1)}, ${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K</div>
+      <div class="t2">V ${num(r.v_mag, 1)}, ${tempStr(r)}</div>
       <button class="more">More</button>`;
   }
   function story(r: Rec) {
@@ -1875,7 +1877,7 @@ async function main() {
       <div class="t2">${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
       <div class="t2">${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
       <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
-      <div class="t2">${Math.round(r.temperature_k ?? 0).toLocaleString("en")} K${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
+      <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
       <div class="t2">${lumStr(L)}</div>
       <div class="t2 dimmer">${esc(r.catalogue)}</div>
       <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
@@ -2184,14 +2186,17 @@ async function main() {
       pickRead.unmap(); pickBusy = false;
       if (r[0] === 0 || r[1] === 0xffffffff) { flyWhenReady = false; return; }   // a double-click on empty sky flies nowhere
       if (selected?.row === r[1]) { if (flyWhenReady && selected.rec && Number.isFinite(selected.pos[0])) flyToSelected(); return; }
-      if (r[1] === SUN_ROW) selectSun(false); else openRow(r[1]);
+      pickRow(r[1]);
     });
   }
   let flyWhenReady = false;
+  const onStar = (x: number, y: number) => star!.state.row >= 0 && (solar?.onStar(x, y) ?? false);
+  const pickRow = (row: number) => { if (row === SUN_ROW) selectSun(false); else openRow(row); };
   // a pick still on the GPU belongs to this double-click: wait for it, or the flight goes to the previous selection
   const double = (x: number, y: number, touch: boolean) => {
     if (bh!.veil() > 0.5) { flyToHole(bh!.near()!.hole.c); return; }
     if (solar?.dblclick(x, y, touch ? 24 : 12)) return;
+    if (onStar(x, y)) return;   // already up close: the flight would carry the camera away from it
     if (structs!.dblclick()) return;
     flyWhenReady = true;
     if (pendingPick || pickBusy) return;
@@ -2215,6 +2220,7 @@ async function main() {
         structs!.choose(bh!.near()!.hole.name);
       }
       else if (solar?.click(e.clientX, e.clientY, touch ? 24 : 12)) { /* a planet, a probe or a heliopause crossing */ }
+      else if (onStar(e.clientX, e.clientY)) { if (star!.state.row !== selected?.row) { solar?.release(); structs!.escape(); pickRow(star!.state.row); } }   // the star's own disc
       else if (structs!.click()) { solar?.release(); closeCard(); structs!.refreshInfo(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
       else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
       if (touch) {

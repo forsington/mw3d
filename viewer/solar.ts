@@ -491,7 +491,9 @@ export function createSolar(ctx: Ctx) {
   return {
     update, draw, ops,
     // is there a planet, a probe or a crossing under the pointer? Then nothing behind it is pointed at
-    over: (x: number, y: number) => !!hitAt(x, y, 12),
+    over: (x: number, y: number) => !!hitAt(x, y, 12) || discAt(x, y)?.i === -1,
+    // is it the close-up star's own disc there? A click on it is the star's, not what lies behind it
+    onStar: (x: number, y: number) => !hitAt(x, y, 12) && discAt(x, y)?.i === -1,
     // does a disc cover any of this box on screen? A label behind it would be cut, so it is not placed
     blocks(b: [number, number, number, number]): boolean {
       return holes.some((h) => {

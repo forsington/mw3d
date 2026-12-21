@@ -75,7 +75,8 @@ export function starSize(r: Rec, T_of: (ci: number) => number, rel: number): Siz
 function ownSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
   if (r.sun) return { R: 1, why: "", L: 1, total: true, T: T_SUN };
   const M = r.abs_mag_v, ci = r.colour_index;
-  const T = r.temperature_k ?? (Number.isFinite(ci) ? T_of(ci) : NaN);
+  // a star with no measured colour (921) is given the Sun's temperature to be drawn with: that is no measurement to size it by
+  const T = r.colour_from === "none" ? NaN : r.temperature_k ?? (Number.isFinite(ci) ? T_of(ci) : NaN);
   const Lvis = Number.isFinite(M) ? 10 ** (-0.4 * (M - 4.83)) : NaN;
   if (!Number.isFinite(M) || !Number.isFinite(T)) return { R: null, why: "No colour or no brightness for it", L: Lvis, total: false, T };
   const inT = T >= SIZE_T[0] && T <= SIZE_T[1];
@@ -277,7 +278,7 @@ export function createSheet(ctx: SheetCtx) {
     const lo = -4, hi = 6, X = (v: number) => 92 + (Math.min(hi, Math.max(lo, Math.log10(v))) - lo) / (hi - lo) * (W - 170);
     const rows: [string, number | null, string][] = [
       ["Size", R, R === null ? "N/A" : `${xSun(R)}×`],
-      ["Temperature", k.T / 5772, `${xSun(k.T / 5772)}×`],
+      ["Temperature", Number.isFinite(k.size.T) ? k.size.T / 5772 : null, Number.isFinite(k.size.T) ? `${xSun(k.T / 5772)}×` : "N/A"],
       ["Light", k.L, `${xSun(k.L)}×`]];
     const n = rows.length;
     const ticks = [-4, -2, 0, 2, 4, 6].map((e) => `<line x1="${X(10 ** e)}" y1="4" x2="${X(10 ** e)}" y2="${n * 22 + 2}" stroke="rgba(255,255,255,${e === 0 ? 0 : 0.07})"/>
@@ -315,7 +316,7 @@ export function createSheet(ctx: SheetCtx) {
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
       ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
         : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}
-      ${row("Temperature", Kfmt(k.T), tempStrip(r, k))}
+      ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(r, k) : "")}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
       ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
