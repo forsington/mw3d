@@ -656,10 +656,10 @@ export function createBlackHoles(ctx: Ctx) {
       return mul3([s[0] * Math.cos(up), s[1] * Math.cos(up), Math.sin(up)], stopAt(h));
     },
     // the line at the top left, near one
-    where(): string | null {
+    where(): [string, string] | null {
       if (!near || ringPx() < 6) return null;
-      const km = len3(rel) / KM_PC, au = len3(rel) / AU_PC;
-      return `${km < 1e6 ? `${Number(km.toPrecision(4)).toLocaleString("en")} km` : au < 0.1 ? `${(km / 1e6).toPrecision(3)} million km` : `${au.toPrecision(3)} AU`} from ${near.name}`;
+      const km = len3(rel) / KM_PC, au = len3(rel) / AU_PC, from = `from ${near.name}`;
+      return km < 1e6 ? [Number(km.toPrecision(4)).toLocaleString("en"), `km ${from}`] : au < 0.1 ? [(km / 1e6).toPrecision(3), `million km ${from}`] : [au.toPrecision(3), `AU ${from}`];
     },
     // on the card: how it is drawn, in one line
     drawn(name: string): string {
