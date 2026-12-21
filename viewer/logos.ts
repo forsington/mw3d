@@ -116,8 +116,29 @@ function burst(id: string) {
 // K. The A, one leg a streak: the right leg runs on past the A, as if it is jumping
 const jumpA = (id: string) => BLACK(id) + wedge(50, 14, 27, 86, 12, true) + wedge(50, 14, 100, 100, 15);
 
-const TAKES: Take[] = [{ key: "H", name: "Wedge A", draw: wedgeA }, { key: "I", name: "A with a star", draw: starA },
-  { key: "J", name: "Lightspeed", draw: burst }, { key: "K", name: "Leaping A", draw: jumpA }];
+// L to N (owner: combine I with J and K): the A's legs are two streaks of the burst, the right one leaping past the
+// corner; the other streaks short, round the star at the top
+function leapBurst(id: string, o: { star: boolean; from: number; to: number; n: number; skip?: number; long?: number }) {
+  const cx = 50, cy = 30, gap = 9;
+  let s = BLACK(id);
+  const legL = Math.atan2(88 - cy, 26 - cx), legR = Math.atan2(100 - cy, 92 - cx);
+  for (let i = 0; i < o.n; i++) {
+    const a = o.from + (o.to - o.from) * (o.n === 1 ? 0.5 : i / (o.n - 1));
+    if (Math.abs(a - legL) < (o.skip ?? 0.42) || Math.abs(a - legR) < (o.skip ?? 0.42)) continue;   // the legs are there
+    const r1 = (i % 2 ? 21 : 26) + (o.long ?? 0);
+    s += wedge(cx + Math.cos(a) * gap, cy + Math.sin(a) * gap, cx + Math.cos(a) * r1, cy + Math.sin(a) * r1, i % 2 ? 4 : 5.5);
+  }
+  s += wedge(cx + Math.cos(legL) * gap, cy + Math.sin(legL) * gap, 26, 88, 13, true);
+  s += wedge(cx + Math.cos(legR) * gap, cy + Math.sin(legR) * gap, 100, 108, 17);
+  return s + (o.star ? `<circle cx="${cx}" cy="${cy}" r="5" fill="#fff"/>` : "");
+}
+const ring = (id: string) => leapBurst(id, { star: true, from: -Math.PI, to: Math.PI, n: 13 });
+// O: the burst only inside the A, falling between the legs; P: no burst, the star at the top of the leaping A
+const inside = (id: string) => leapBurst(id, { star: true, from: 74 * Math.PI / 180, to: 98 * Math.PI / 180, n: 3, skip: 0.1, long: 14 });
+const leapStar = (id: string) => leapBurst(id, { star: true, from: 0, to: 0, n: 0 });
+
+const TAKES: Take[] = [{ key: "I", name: "A with a star", draw: starA },
+  { key: "L", name: "Leap, all round", draw: ring }, { key: "O", name: "Leap, light inside", draw: inside }, { key: "P", name: "Leap with a star", draw: leapStar }];
 let n = 0;
 const svg = (t: Take) => `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">${t.draw("lg" + n++)}</svg>`;
 
@@ -137,6 +158,6 @@ if (door && land) {
   door.insertAdjacentHTML("afterbegin", `<div class="logo"></div>`);
   land.insertAdjacentHTML("beforeend", `<div class="logos">${TAKES.map((t) => `<button data-k="${t.key}" title="${t.key}. ${t.name}">${svg(t)}<span>${t.key}. ${t.name}</span></button>`).join("")}</div>`);
   land.querySelectorAll<HTMLButtonElement>(".logos button").forEach((b) => (b.onclick = () => show(b.dataset.k!)));
-  let k = "H"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "H"; } catch { /* private mode */ }
+  let k = "L"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "L"; } catch { /* private mode */ }
   show(k);
 }
