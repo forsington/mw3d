@@ -481,14 +481,20 @@ export function createBlackHoles(ctx: Ctx) {
   type Size = { w: number; h: number; W: number; H: number; sky: GPUTexture; glow: GPUTexture; back: GPUTexture; bloom: GPUTexture[];
     traceBG: GPUBindGroup | null; downBG: GPUBindGroup[]; upBG: GPUBindGroup[]; finishBG: GPUBindGroup };
   let gpu: ReturnType<typeof makeGpu> | null = null, size: Size | null = null;
-  function makeGpu() {
-    const HDR: GPUTextureFormat = "rgba16float";
-    const pipe = (code: string, formats: GPUTextureFormat[], add = false) => {
-      const m = device.createShaderModule({ code });
-      return device.createRenderPipeline({ layout: "auto", vertex: { module: m, entryPoint: "vs" }, fragment: { module: m, entryPoint: "fs",
+  // the four programs and the grain are made in the background as the atlas opens. Made the first time a hole came
+  // near, they stopped the page for up to a second in the middle of the flight there
+  const HDR: GPUTextureFormat = "rgba16float";
+  const pipe = (code: string, formats: GPUTextureFormat[], add = false) => {
+    const m = device.createShaderModule({ code });
+    return device.createRenderPipelineAsync({ layout: "auto", vertex: { module: m, entryPoint: "vs" }, fragment: { module: m, entryPoint: "fs",
         targets: formats.map((format) => ({ format, ...(add ? { blend: { color: { srcFactor: "one", dstFactor: "one" }, alpha: { srcFactor: "one", dstFactor: "one" } } as GPUBlendState } : {}) })) },
         primitive: { topology: "triangle-list" } });
-    };
+  };
+  let made: { trace: GPURenderPipeline; down: GPURenderPipeline; up: GPURenderPipeline; finish: GPURenderPipeline; grain: GPUTexture } | null = null;
+  Promise.all([pipe(TRACE, [HDR, "rgba8unorm"]), pipe(DOWN, [HDR]), pipe(UP, [HDR], true), pipe(FINISH, [ctx.format])])
+    .then(([trace, down, up, finish]) => { made = { trace, down, up, finish, grain: grainTile(device) }; })
+    .catch((e) => console.error("black holes:", e));
+  function makeGpu() {
     const N = phone ? 1536 : 2048;
     const around = device.createTexture({ size: [N, N, 6], format: ctx.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     const light = device.createBuffer({ size: N * N * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -496,8 +502,7 @@ export function createBlackHoles(ctx: Ctx) {
     const sprites = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     const b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     return {
-      N, around, light, frame, sprites, grain: grainTile(device),
-      trace: pipe(TRACE, [HDR, "rgba8unorm"]), down: pipe(DOWN, [HDR]), up: pipe(UP, [HDR], true), finish: pipe(FINISH, [ctx.format]),
+      N, around, light, frame, sprites, ...made!,
       view: device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       clamp: device.createSampler({ magFilter: "linear", minFilter: "linear" }),
       wrap: device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" }),
@@ -588,6 +593,7 @@ export function createBlackHoles(ctx: Ctx) {
       if (Math.abs(x) - R / aspect > 1 || Math.abs(y) - R > 1) return null;
       region = [x, y, R, aspect]; box = [x - R / aspect, -y - R, x + R / aspect, -y + R];
     }
+    if (!made) return null;   // still being made: the hole shows as its mark until then
     gpu ??= makeGpu();
     const g = gpu, s = makeSize(W, H);
     if (d < 20000) lookRound(enc, frame, gx, gy);

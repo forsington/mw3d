@@ -858,12 +858,13 @@ async function main() {
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
     if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (unplacedOpen()) hideUnplaced(); else if (!solar?.escape() && !structs!.escape()) closeCard(); return; }
+    // the dock's order (owner, 2026-12-21: the solar system next to the sky)
     if (e.key === "1") go("sun");
-    if (e.key === "2") go("near");
-    if (e.key === "3") go("out");
-    if (e.key === "4") go("top");
-    if (e.key === "5") go("side");
-    if (e.key === "6") go("solar");
+    if (e.key === "2") go("solar");
+    if (e.key === "3") go("near");
+    if (e.key === "4") go("out");
+    if (e.key === "5") go("top");
+    if (e.key === "6") go("side");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
     if (e.key === "c" && look.key === "D") setErrorColours(!certaintyColour);
@@ -1474,17 +1475,27 @@ async function main() {
   // Clamping a tag that did not fit pushed it over the star, on a phone after every fly-to (owner, 2026-12-20).
   // The side it took last stays while it still fits, so the tag does not hop about as the view turns.
   let tagSide = "R";
+  // dragged by its handle, the card stays where it was dropped while the same thing is picked
+  let tagHeld: { name: string; x: number; y: number } | null = null;
+  const tagName = () => tagEl.querySelector(".t1")?.textContent ?? "";
+  function tagMoved(): boolean {
+    if (!tagHeld || tagHeld.name !== tagName()) { tagHeld = null; return false; }
+    const x = Math.max(4, Math.min(tagHeld.x, canvas.clientWidth - tagEl.offsetWidth - 4)), y = Math.max(4, Math.min(tagHeld.y, canvas.clientHeight - tagEl.offsetHeight - 110));   // clear of the dock
+    tagEl.style.left = `${x}px`; tagEl.style.top = `${y}px`;
+    return true;
+  }
   // a picked black hole's small card: beside its bent light and its disc where there is room, else in the corner its
   // panel opens in. Every frame, since up close the overlay is not drawn
   function placeHoleTag() {
     const h = tagEl.classList.contains("hidden") ? null : structs!.held(), q = h && screenAt(h.c);
     if (!h || !q) return;
     const s = bh!.shape(h.name);
-    if (placeTag(q, s.wide, s.tall)) return;
+    if (placeTag(q, s.wide, s.tall) || tagMoved()) return;
     tagEl.style.left = `${canvas.clientWidth - tagEl.offsetWidth - 14}px`; tagEl.style.top = canvas.clientWidth > 700 ? "14px" : "56px";
   }
   // above, below: how far the thing itself reaches up and down, where that is less than to the sides (a black hole's disc)
   function placeTag(q: [number, number], ring: number, tall = ring): boolean {
+    if (tagMoved()) return true;
     const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
     const gap = ring + 9, x0 = 12, x1 = W0 - tw - 12, y0 = 56, y1 = H0 - th - 110;
     const at: Record<string, [number, number]> = {
@@ -1684,6 +1695,18 @@ async function main() {
   let selected: null | { row: number; pos: V3; rec: Rec | null } = null;
   let more = false; // B: tag expanded into the full card
   const cardEl = document.getElementById("card")!, tagEl = document.getElementById("tag")!, toastEl = document.getElementById("toast")!;
+  // #74: the small card's handle (see tagHeld)
+  new MutationObserver(() => { if (!tagEl.querySelector(".grip")) tagEl.insertAdjacentHTML("afterbegin", `<div class="grip" title="Drag to move"></div>`); })
+    .observe(tagEl, { childList: true });
+  tagEl.addEventListener("pointerdown", (e) => {
+    if (!(e.target as HTMLElement).classList.contains("grip")) return;
+    e.preventDefault(); e.stopPropagation();
+    const ox = e.clientX - tagEl.offsetLeft, oy = e.clientY - tagEl.offsetTop, id = e.pointerId;
+    tagEl.setPointerCapture(id); tagEl.classList.add("moving");
+    const move = (m: PointerEvent) => { if (m.pointerId !== id) return; tagHeld = { name: tagName(), x: m.clientX - ox, y: m.clientY - oy }; tagMoved(); };
+    const up = (m: PointerEvent) => { if (m.pointerId !== id) return; tagEl.classList.remove("moving"); tagEl.removeEventListener("pointermove", move); tagEl.removeEventListener("pointerup", up); tagEl.removeEventListener("pointercancel", up); };
+    tagEl.addEventListener("pointermove", move); tagEl.addEventListener("pointerup", up); tagEl.addEventListener("pointercancel", up);
+  });
 
   function setCardLook(c: CardLook) {
     cardLook = c;
