@@ -416,7 +416,10 @@ export function createBlackHoles(ctx: Ctx) {
   });
 
   // ---------- the camera, held exactly near a hole ----------
-  let near: Hole | null = null, rel: V3 = [0, 0, 0];
+  // The offset is the truth and the camera's place from the Sun is worked out from it, never the other way round: 770 pc
+  // out, numbers from the Sun come in steps of 3.5 km, more than a frame of flight close to a small hole. Adding the
+  // flight to both let the two drift apart, and every 90 km or so the view jumped by all of it (owner, 2026-12-21)
+  let near: Hole | null = null, rel: V3 = [0, 0, 0], put: V3 = [NaN, 0, 0];
   const same = (a: V3, b: V3) => a === b || (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
   const holeAt = (T: V3) => holes.find((h) => same(h.c, T)) ?? null;
   // from a point to the camera
@@ -426,21 +429,24 @@ export function createBlackHoles(ctx: Ctx) {
     const h = holeAt(T);
     if (h && len3(d) < 1) { near = h; rel = [...d] as V3; }
     cam.pos = add3(T, d);
+    if (h && h === near) put = [...cam.pos] as V3;
   }
-  function move(d: V3) { cam.pos = add3(cam.pos, d); if (near) rel = add3(rel, d); }
-  // once a frame, after everything that moves the camera. Anything that wrote cam.pos itself wins
+  function move(d: V3) {
+    adopt();
+    if (near) { rel = add3(rel, d); cam.pos = add3(near.c, rel); put = [...cam.pos] as V3; } else cam.pos = add3(cam.pos, d);
+  }
+  // anything that wrote cam.pos itself (a view, a flight elsewhere) wins over the offset
+  function adopt() { if (near && !same(cam.pos, put)) { rel = sub3(cam.pos, near.c); put = [...cam.pos] as V3; } }
+  // once a frame, after everything that moves the camera
   function sync() {
-    if (near) {
-      const drift = len3(sub3(add3(near.c, rel), cam.pos));
-      if (drift > (len3(near.c) + 1) * 4e-15) rel = sub3(cam.pos, near.c);
-    }
+    adopt();
     let best: Hole | null = null, bd = Infinity;
     for (const h of holes) {
       const d = h === near ? len3(rel) : len3(sub3(cam.pos, h.c));
       if (d < 1 && d / h.rs < NEAR_RS * 10 && d < bd) { best = h; bd = d; }
     }
-    if (best !== near) { near = best; scale = phone ? 0.6 : 1; ms = held = 0; if (near) rel = sub3(cam.pos, near.c); }
-    if (near && len3(rel) < CLOSEST * near.rs) { rel = mul3(len3(rel) > 0 ? norm3(rel) : [-1, 0, 0], CLOSEST * near.rs); cam.pos = add3(near.c, rel); }
+    if (best !== near) { near = best; scale = phone ? 0.6 : 1; ms = held = 0; if (near) { rel = sub3(cam.pos, near.c); put = [...cam.pos] as V3; } }
+    if (near && len3(rel) < CLOSEST * near.rs) { rel = mul3(len3(rel) > 0 ? norm3(rel) : [-1, 0, 0], CLOSEST * near.rs); cam.pos = add3(near.c, rel); put = [...cam.pos] as V3; }
   }
 
   // A hole whose companion is a star of the atlas was placed on that star, where its distance is measured. The two are
@@ -463,6 +469,7 @@ export function createBlackHoles(ctx: Ctx) {
       if (len3(sub3(star, h.c)) > 1) return;
       const at = sub3(star, [Math.cos(a) * h.sep, Math.sin(a) * h.sep, 0]);
       h.c[0] = at[0]; h.c[1] = at[1]; h.c[2] = at[2];
+      if (h === near) put = [NaN, 0, 0];   // it moved, the camera did not: the offset is taken again
     });
     asking = false;
   }
