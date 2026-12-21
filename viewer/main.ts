@@ -6,13 +6,14 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
-import { createSheet, starSize, SIZE_T } from "./sheet";
+import { createSheet, pubReady, starSize, SIZE_T } from "./sheet";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
 import { createSolar } from "./solar";
+import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
@@ -156,7 +157,7 @@ struct Frame {
   time: f32, tone: u32, seed: u32, pad0: u32,
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
-  drawn: u32, extra: u32, sun: u32, pad1: u32,     // issue #28: count = drawn + 2, see starRow
+  drawn: u32, extra: u32, sun: u32, close: u32,     // close: the star drawn by star.ts (#69), or none. issue #28: count = drawn + 2, see starRow
 };
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
 // (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
@@ -449,6 +450,14 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   var I = exp(-r * r / (core * core)) * (1.0 + 0.4 * k) * (1.0 - resolved)
         + 0.16 * k * exp(-r / (core * 2.5))
         + 0.035 * k * exp(-r / (core * 9.0));
+  // #69: the star drawn up close takes over here. On the way in it blooms wide, then star.ts carries its glare
+  var give = 0.0;
+  if (sp.id == frame.close) {
+    let R = log(max(sp.rpx / dpr, 1e-9));
+    give = smoothstep(log(${TAKE.from}), log(${TAKE.to}), R);
+    I += smoothstep(log(0.0002), log(${TAKE.from}), R) * 0.045 * k * exp(-r / (core * 12.0));
+  }
+  if (give >= 1.0) { return vec4f(0.0); }
   var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
   if (frame.pad0 == 1u) {
     // lens: four diffraction spikes and a faint halo ring, like a reflector's photograph
@@ -536,7 +545,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
     }
   }
-  return out * sp.w;
+  return out * sp.w * (1.0 - give);
 }
 `;
 
@@ -618,6 +627,7 @@ let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
 let solar: ReturnType<typeof createSolar> | undefined;
 let maps: ReturnType<typeof createMaps> | undefined;
+let star: ReturnType<typeof createStar> | undefined;
 let bh: ReturnType<typeof createBlackHoles> | undefined;
 // #76: from a point to the camera, exact when the point is a black hole the camera is near; and the camera moved
 const off = (T: V3): V3 => bh ? bh.off(T) : sub3(cam.pos, T);
@@ -666,7 +676,7 @@ async function main() {
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
   { const b = new ArrayBuffer(16); new Float32Array(b, 0, 3).set([0, 0, 0]); new Uint32Array(b, 12, 1)[0] = 19830 | (65 << 16); device.queue.writeBuffer(starBuf, N * 16, b); }
-  const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -1296,7 +1306,17 @@ async function main() {
     device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight, loaded: () => loaded,
     splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs,
   });
+  star = createStar({
+    device, format, timed: hasTs, sprites: spriteBuf, camPos: () => cam.pos, basis, fov: () => cam.fov, selected: () => selected?.row ?? -1,
+    look: async (row) => {
+      await pubReady;
+      const r: Rec = row === SUN_ROW ? SUN_REC : selected?.row === row && selected.rec ? selected.rec : await (await fetch(`/api/card?row=${row}`)).json();
+      const s = starSize(r, T_of, r.sun ? 0 : facts(r).rel);
+      return s.R !== null && Number.isFinite(s.T) ? { pos: r.sun ? [0, 0, 0] : [r.x, r.y, r.z], R: s.R, T: s.T } : null;
+    },
+  });
   solar = createSolar({
+    star: () => star!.disc(),
     device, format, camPos: () => cam.pos, basis, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     pixels: () => [W, H],
     fly: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; },
@@ -1394,7 +1414,7 @@ async function main() {
         const sn = Math.min(Rpc / Math.max(len3(sub3(selected.pos, cam.pos)), 1e-30), 0.999);
         const disc = Number.isFinite(sn) ? sn / Math.sqrt(1 - sn * sn) / Math.tan(cam.fov / 2) * canvas.clientHeight / 2 : 0;
         const ring = Math.max(13, disc + 10);
-        out.push({ t: "circle", x: q[0], y: q[1], r: ring, stroke: "rgba(255,255,255,0.7)", width: 1.2 });
+        if (disc < 40) out.push({ t: "circle", x: q[0], y: q[1], r: ring, stroke: "rgba(255,255,255,0.7)", width: 1.2 });   // a star this large needs no ring
         if (!tagEl.classList.contains("hidden")) placeTag(q, ring);
       }
     }
@@ -1490,9 +1510,10 @@ async function main() {
     // the .w slots carry the camera position's low part (cam.pos - camHigh): far from the Sun a float32 step is
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
+    star!.place(W, H); fu[51] = star!.row();
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
-    solar!.update();
+    star!.update(ff[28]); solar!.update();
     const enc = device.createCommandEncoder();
     maps!.begin(enc, W, H, lightBuf!);
     enc.clearBuffer(lightBuf!);
@@ -1505,13 +1526,14 @@ async function main() {
     cp.dispatchWorkgroups(gx, gy);
     cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
     cp.end();
+    star!.encode(enc);
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: aside ?? ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       ...(tsQuery ? { timestampWrites: { querySet: tsQuery, endOfPassWriteIndex: 1 } } : {}),
     });
     if (!maps!.tone(rp)) { rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3); }
     if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
-    solar!.draw(rp);
+    solar!.draw(rp, "far"); star!.draw(rp); solar!.draw(rp, "near");   // a planet behind the star, the star, one in front of it
     rp.end();
     if (aside) bh!.finish(enc, ctx.getCurrentTexture().createView());
     const picked = encodePick(enc, gx, gy);
@@ -1522,6 +1544,7 @@ async function main() {
     device.queue.submit([enc.finish()]);
     if (picked) readPick();
     if (aside) bh!.after();
+    star!.after(dt);
 
     if (hr) {
       hr.busy = true;
@@ -1897,7 +1920,9 @@ async function main() {
     flight = { t0: performance.now(), dur: 600, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, lookRel: add3(off(target), mul3(forward(), d < 0.05 ? d : Math.max(1, d))), fov0: cam.fov, fov1: cam.fov, move: false };
   }
   function radiusPc(r: Rec): number {
-    // the same size the sprite pass draws: luminance from brightness, temperature from colour
+    // the size it is drawn at: the known one, else as the sprite pass has it: luminance from brightness, temperature from colour
+    const known = r.sun ? 1 : r.distance_pc ? starSize(r, T_of, facts(r).rel).R : null;
+    if (known !== null) return known * 2.2546e-8;
     const M = r.sun ? 4.83 : r.abs_mag_v, c = r.sun ? 0.82 : r.colour_index;
     if (!Number.isFinite(M) || !Number.isFinite(c)) return NaN;
     return Math.sqrt(lumOf(M)) * (5772 / T_of(c)) ** 2 * 2.2546e-8;
@@ -2317,7 +2342,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, off, placeCam, flyToHole, lookAlong }; // for headless checks
+  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

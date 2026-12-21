@@ -49,6 +49,7 @@ type Ctx = {
   pixels: () => [number, number];               // the canvas in device pixels
   fly: (target: V3, at: number) => void; face: (target: V3) => void;
   nudge: (target: V3) => void;                  // keep it clear of a phone's low panel
+  star: () => { rel: V3; R: number; d: number; px: number } | null;   // the star drawn up close (#69), from the camera
   onPick: () => void;   // a solar object was picked: close the star card and the structure panel
   tag: HTMLElement;     // the small card beside a picked star; a picked planet gets the same one
 };
@@ -220,13 +221,14 @@ export function createSolar(ctx: Ctx) {
   }
   // Saturn's outline takes its rings in
   const outer = (P: (typeof planets)[number]) => P.Rpc * (P.p.name === "Saturn" ? RING_OUT : 1);
-  let drawCount = 0;
+  let drawCount = 0, beyond = 0;   // beyond: how many of them lie farther than the star drawn up close
   // before the frame's render pass: which planets show a disc, and their quads
   function update() {
     const cam = ctx.camPos(), L = lens(), { r, u, f, w: W, h: H } = L;
     const th = Math.tan(ctx.fov() / 2), aspect = W / Math.max(1, H);
     const data = new ArrayBuffer(BALL * planets.length), fl = new Float32Array(data);
-    let n = 0;
+    let n = 0; beyond = 0;
+    const star = ctx.star();
     // farthest first, so the Moon passes in front of the Earth and behind it
     const order = planets.map((P) => { const rel = sub3(P.pos, cam); return { P, rel, d: len3(rel) }; }).sort((a, b) => b.d - a.d);
     for (const { P, rel, d } of order) {
@@ -246,6 +248,7 @@ export function createSolar(ctx: Ctx) {
       fl.set([...P.p.colour.map((c) => c / 255), 0], o + 20);
       fl.set(rect, o + 24);
       n++;
+      if (star && d > star.d) beyond = n;
     }
     drawCount = n;
     if (!n) return;
@@ -253,10 +256,11 @@ export function createSolar(ctx: Ctx) {
     const [pw, ph] = ctx.pixels();
     device.queue.writeBuffer(viewBuf, 0, new Float32Array([...r, 0, ...u, 0, ...f, 0, pw, ph, th, aspect]));
   }
-  // in the frame's render pass, after the stars
-  function draw(rp: GPURenderPassEncoder) {
-    if (!drawCount) return;
-    rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(6, drawCount);
+  // in the frame's render pass, after the stars: the ones behind the star drawn up close, then (over it) the others
+  function draw(rp: GPURenderPassEncoder, side: "far" | "near") {
+    const first = side === "far" ? 0 : beyond, count = side === "far" ? beyond : drawCount - beyond;
+    if (!count) return;
+    rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(6, count, 0, first);
   }
 
   // ---------- the overlay: orbits, dots for planets too small to show a disc, the probes, the crossings ----------
@@ -284,6 +288,9 @@ export function createSolar(ctx: Ctx) {
       }
       holes.push(h);
     }
+    // the star drawn up close hides what lies behind it too, and is no planet: i is -1
+    const star = ctx.star();
+    if (star && star.px > 2.5) { const c = toLens(eye, star.rel); if (box(eye, c, star.R)) holes.push({ i: -1, c, R: star.R, d: star.d, poly: polygon(eye, outline(eye, c, star.R, 0.6)) }); }
     // an orbit shows once it is more than a few dozen pixels across; each planet with it
     for (const [i, P] of planets.entries()) {
       const span = P.a / Math.max(len3(sub3(P.round, cam)), 1e-30) * focal;
@@ -318,8 +325,8 @@ export function createSolar(ctx: Ctx) {
     // the probes and the heliopause crossings, once they stand clear of the Sun
     const sunQ = project([0, 0, 0]);
     // out to 1,500 AU: the Sky view (2,000 AU behind the Sun) stays the sky
-    const inside = dSun < 1500 * AU_PC;
-    if (sunQ && inside && dSun > 0.02 * AU_PC && !hidden(sunQ, dSun)) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12, front: true });
+    const inside = dSun < 1500 * AU_PC, sunOff = Math.max(9, pxRadius(2.2546e-8, dSun) * 0.72 + 6);
+    if (sunQ && inside && dSun > 0.02 * AU_PC && !hidden(sunQ, dSun)) labels.push({ text: "Sun", x: sunQ[0] + sunOff, y: sunQ[1] - sunOff + 1, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12, front: true });
     const clear = (q: [number, number]) => !sunQ || Math.hypot(q[0] - sunQ[0], q[1] - sunQ[1]) > 14;
     if (inside) {
       for (const [i, C] of crossings.entries()) {
@@ -465,7 +472,7 @@ export function createSolar(ctx: Ctx) {
   // a point on a planet's disc belongs to the planet: only something in front of it can be hit there instead
   function hitAt(x: number, y: number, r: number): SolarHit | null {
     const disc = discAt(x, y), cam = ctx.camPos();
-    let best: SolarHit | null = disc ? { kind: "planet", i: disc.i } : null, bd = r;
+    let best: SolarHit | null = disc && disc.i >= 0 ? { kind: "planet", i: disc.i } : null, bd = r;
     for (const m of marks) {
       const d = Math.hypot(m.x - x, m.y - y);
       if (d < bd && (!disc || len3(sub3(posOf(m.hit), cam)) < disc.d)) { bd = d; best = m.hit; }

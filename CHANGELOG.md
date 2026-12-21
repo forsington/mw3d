@@ -5,6 +5,7 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 ## Unreleased
 
 - **Maps.** A Maps button in the dock colours the stars by temperature, as always, or by star type: main sequence, subgiants, giants and white dwarfs, corrected for dust. Click a type, or drag a box on the colour and brightness chart, to single those stars out.
+- **A star up close.** Fly to a star and its surface churns: dark filaments, white-hot active regions with loops above them, a glowing edge and eruptions, the way the Sun looks in extreme ultraviolet. Colour and size are the star's own, and the detail keeps growing as you come nearer.
 - A shorter README. The disk figures moved to the pipeline README.
 
 ## 1.1 (2026-12-20)
