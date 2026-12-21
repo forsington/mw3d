@@ -9,7 +9,8 @@ Every position is measured, never modelled:
     dwarf above 0.75. Marked only where it is a star of the atlas, by its Gaia EDR3 id.
   - Black holes: Gaia DR4's dormant black holes in binaries (gaiadr4.bh_two_body_orbit, Gaia Collaboration 2026,
     arXiv:2612.04279), confidence level 1 (confirmed), where the orbit's bias-corrected parallax is at least 10 times its
-    error; placed on the companion star where it is a star of the atlas, else at 1 / that parallax. Plus viewer/black_holes.csv by hand: X-ray binaries with a radio parallax.
+    error; placed on the companion star where it is a star of the atlas, else at 1 / that parallax. Plus viewer/black_holes.csv by hand:
+    X-ray binaries with a radio parallax, all seen feeding (which is what gives one its disc of gas up close).
     Sagittarius A* is the atlas's galactic centre, drawn by structures.ts.
   - Planetary nebulae: Gonzalez-Santamaria et al. 2021 (2021A&A...656A..51G, VizieR J/A+A/656/A51), their table A.2:
     the 405 whose central star's Gaia EDR3 parallax is known to better than 30%, placed at 1 / parallax (not the
@@ -204,7 +205,8 @@ def main():
         d = float(b["dist_pc"])
         r = rows_by("source_id", [int(b["gaia_dr4"])]).get(int(b["gaia_dr4"])) if b["gaia_dr4"] else None
         black_holes.append({"name": b["name"], "c": xyz(float(b["ra"]), float(b["dec"]), d), "d": d, "rel": round(float(b["dist_err_pc"]) / d, 4),
-                            "mass": num(b["mass_msun"]), "how": b["method"], "ref": f"{b['cite']}, {b['ref']}", "row": r[0] if r else None})
+                            "mass": num(b["mass_msun"]), "period": num(b["period_days"]), "xray": True, "how": b["method"],
+                            "ref": f"{b['cite']}, {b['ref']}" + (f"; mass from {b['mass_ref']}" if b["mass_ref"] else ""), "row": r[0] if r else None})
     black_holes.sort(key=lambda b: b["d"])
     print(f"black holes: {len(dr4)} confirmed in Gaia DR4, {len(dr4) - len(left)} with a parallax at least 10 times its error "
           f"(left out: {', '.join(left) or 'none'}); {sum(1 for _ in csv.DictReader(HAND_BH.open()))} by hand")

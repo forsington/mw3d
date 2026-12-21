@@ -113,6 +113,14 @@ export type Ctx = {
   // a constellation is a figure on the sky: back to the Sun, turned toward it, the view narrowed to fit it
   frameSky(dir: V3, halfAngle: number): void;
   canvas: HTMLCanvasElement;
+  // #76: how a black hole looks up close, for its card
+  holeDrawn(name: string): string;
+  // and the flight all the way in to one; false when there is nothing to fly to
+  flyToHole(at: V3): boolean;
+  // how much of its mark to draw, 1 to 0, as it comes into view itself
+  holeMark(name: string): number;
+  // and how far it reaches on screen, in pixels, so a click on it finds it
+  holeReach(name: string): number;
   // a kind was switched on or off here (K, or a search for a hidden kind): the Show list redraws
   onLayers(): void;
   over?(x: number, y: number): boolean;     // a planet or a probe is under this point
@@ -386,15 +394,13 @@ export function createStructures(ctx: Ctx) {
       const b = it.extra?.bh;
       if (it.extra?.sgr) {
         facts.push(["Distance", ly(d)], ["Mass", "4.1 million times the Sun"]);
-        how = "At the galaxy's centre, where the atlas puts it. Its mass is measured from the stars that orbit it.";
+        how = "At the galaxy's centre, its mass measured from the stars that orbit it. " + ctx.holeDrawn(it.name);
         source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
       } else {
         facts.push(["Distance", ly(b.d)], ["How sure", `within ${pct(b.rel)}`]);
         if (b.mass) facts.push(["Mass", b.mass_lo && b.mass_hi ? `${sig2(b.mass)} times the Sun, ${sig2(b.mass_lo)} to ${sig2(b.mass_hi)}` : `${sig2(b.mass)} times the Sun`]);
-        if (b.period) facts.push(["Orbit", b.period >= 730 ? `${(b.period / 365.25).toFixed(1)} years` : `${Math.round(b.period)} days`]);
-        how = b.row !== null
-          ? "The black hole is dark: what is measured is the star going round it, which the atlas draws here. Placed by " + b.how + "."
-          : "The black hole is dark: what is measured is its companion. Placed by " + b.how + ".";
+        if (b.period) facts.push(["Orbit", b.period >= 730 ? `${(b.period / 365.25).toFixed(1)} years` : b.period < 10 ? `${b.period.toFixed(1)} days` : `${Math.round(b.period)} days`]);
+        how = "Placed by " + (b.row !== null && !b.xray ? b.how + ", its orbit's width from the star the atlas draws" : b.how) + ". " + ctx.holeDrawn(it.name);
         source = b.ref;
       }
     } else if (it.kind === "pn") {
@@ -444,6 +450,7 @@ export function createStructures(ctx: Ctx) {
         return;
       }
     }
+    if (it.kind === "bh" && ctx.flyToHole(it.c)) return;
     const r = it.r2 ?? (it.axes ? Math.max(...it.axes.map(len3)) : it.kind === "cloud" ? 40 : it.kind === "wave" ? 1500
       : it.extra?.sgr ? 100 : it.kind === "bh" ? 0.5 : it.kind === "pn" ? 0.3 : 3000);
     const at = it.kind === "arms" ? 6000 : r * 2.6 / Math.tan(ctx.fov() / 2) * 0.6;
@@ -714,12 +721,12 @@ export function createStructures(ctx: Ctx) {
       if ((it.kind !== "bh" && it.kind !== "pn") || !on[it.kind]) continue;
       const C = project(it.c); if (!C) continue;
       const F = focus(it), col = COL[it.kind];
-      const rA = it.kind === "pn" && it.r2 ? apparent(it.c, it.r2) : 0;
+      const rA = it.kind === "pn" ? (it.r2 ? apparent(it.c, it.r2) : 0) : ctx.holeReach(it.name);
       if (!Number.isFinite(rA)) continue;   // inside the nebula
       if (offscreen(C[0], C[1], rA)) continue;
       if (it.kind === "bh") {
-        const r = it.extra?.sgr ? 5 : 4;
-        front.push({ t: "circle", x: C[0], y: C[1], r, fill: "rgba(0,0,0,0.85)", stroke: `rgba(${col},${F ? 1 : 0.85})`, width: F ? 1.8 : 1.4 });
+        const r = it.extra?.sgr ? 5 : 4, alpha = ctx.holeMark(it.name);
+        if (alpha > 0) front.push({ alpha, t: "circle", x: C[0], y: C[1], r, fill: "rgba(0,0,0,0.85)", stroke: `rgba(${col},${F ? 1 : 0.85})`, width: F ? 1.8 : 1.4 });
       } else if (rA >= 3) {
         mid.push({ t: "circle", x: C[0], y: C[1], r: rA, fill: S_GRAD.pn, alpha: Math.min(1, (F ? 1.6 : 1) * Math.min(1, 320 / rA)), stroke: `rgba(${col},${F ? 0.9 : 0.5})`, width: 0.8 });
       } else {
@@ -730,7 +737,7 @@ export function createStructures(ctx: Ctx) {
       const near = it.kind === "pn" ? rA >= 8 : len3(sub3(it.c, cam)) < 150;
       if (it.famous || F || near) labels.push({ it, x: C[0] + off, y: C[1] + 4, prio: (it.famous ? 30 : 0) + (it.kind === "bh" ? 8 : 0) + Math.min(rA, 40) * 0.5,
         anchor: "start", size: 10.5, alpha: 1, px: it.kind === "pn" ? rA * 4 : f * 2 / Math.max(len3(sub3(it.c, cam)), 1) });
-      hits.push({ it, x: C[0], y: C[1], r: Math.max(8, Math.min(rA, 40)) });
+      hits.push({ it, x: C[0], y: C[1], r: Math.max(8, it.kind === "bh" ? rA : Math.min(rA, 40)) });
     }
 
     // ----- constellations -----
@@ -923,6 +930,8 @@ export function createStructures(ctx: Ctx) {
       if (!hovered || hovered !== picked) return false;
       fly(); return true;
     },
+    // nothing is under the pointer any more: the markers are hidden
+    letGo() { hovered = null; ctx.canvas.style.cursor = ""; tipEl.classList.add("hidden"); },
     escape(): boolean { if (!picked) return false; unpick(); return true; },
     refreshInfo() { if (picked) renderInfo(); },
     // the picked structure's centre: dragging orbits round it, like a picked star
@@ -940,8 +949,9 @@ export function createStructures(ctx: Ctx) {
     search(q: string) {
       const n = q.trim().toLowerCase(); if (n.length < 2) return [];
       const score = (it: Item) => {
-        for (const t of [it.name, it.also].filter(Boolean).map((x) => x.toLowerCase())) {
-          if (t === n) return 0; if (t.startsWith(n)) return 1;
+        for (const [i, t] of [it.name, it.also].filter(Boolean).map((x) => x.toLowerCase()).entries()) {
+          if (t === n) return i * 0.5;   // its own name before what it is also called: Sagittarius A* before the galactic centre
+          if (t.startsWith(n)) return 1;
           if (t.split(/[\s-]+/).some((w) => w.startsWith(n))) return 2; if (t.includes(n)) return 3;
         }
         return 9;
@@ -963,7 +973,9 @@ export function createStructures(ctx: Ctx) {
       if (obj) { c.planet = obj.hosts.length; c.wd = obj.white_dwarfs.length; }
       return c;
     },
-    choose(id: number) {
+    choose(id: number | string) {
+      // #76: a black hole by name, picked where the camera already is
+      if (typeof id === "string") { const h = items.find((x) => x.kind === "bh" && x.name === id); if (h && picked !== h) { picked = h; renderInfo(); } return; }
       const it = items.find((x) => x.id === id); if (!it) return;
       if (!on[it.kind]) { on[it.kind] = true; buildPanel(); }
       picked = it; renderInfo(); fly();
