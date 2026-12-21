@@ -40,6 +40,7 @@ export const MAP_CREDITS: [string, string][] = [
 const SATURN_RINGS: [number, number, number][] = [[74658, 92000, 0.12], [92000, 117580, 0.85], [117580, 122170, 0.08], [122170, 136775, 0.55]];
 const RING_OUT = 136775 / 58232;
 
+const crossName = (c: { probe: string }) => `Heliopause, ${c.probe}`;
 export type SolarHit = { kind: "planet" | "probe" | "crossing"; i: number };
 type Ctx = {
   device: GPUDevice; format: GPUTextureFormat;
@@ -47,7 +48,9 @@ type Ctx = {
   width: () => number; height: () => number;   // CSS pixels
   pixels: () => [number, number];               // the canvas in device pixels
   fly: (target: V3, at: number) => void; face: (target: V3) => void;
+  nudge: (target: V3) => void;                  // keep it clear of a phone's low panel
   onPick: () => void;   // a solar object was picked: close the star card and the structure panel
+  tag: HTMLElement;     // the small card beside a picked star; a picked planet gets the same one
 };
 
 const SHADER = /* wgsl */`
@@ -166,7 +169,9 @@ export function createSolar(ctx: Ctx) {
   }
   const probes = PROBES.map((p) => ({ p, pos: probePc(p, jd) }));
   const crossings = CROSSINGS.map((c) => ({ c, pos: eclAuToGalPc(c.pos) }));
-  let picked: SolarHit | null = null, owns = false;
+  let picked: SolarHit | null = null, more = false;
+  // where the picked one is on screen, and how far out its ring reaches
+  let at: { x: number; y: number; r: number } | null = null;
 
   // ---------- the GPU side: one quad per planet near enough to show a disc ----------
   const { device } = ctx;
@@ -335,13 +340,15 @@ export function createSolar(ctx: Ctx) {
       }
     }
     // the picked one, ringed like a picked star
+    at = null;
     if (picked) {
       const p = posOf(picked), q = project(p);
       if (q) {
         // round a disc the ring follows its outline; from so close that the outline leaves the view there is none
         const P = picked.kind === "planet" ? planets[picked.i] : null, e = P ? ellipse(eye, toLens(eye, sub3(p, cam)), outer(P)) : null;
         const white = { stroke: "rgba(255,255,255,0.7)", width: 1.2, front: !hidden(q, len3(sub3(p, cam))) };
-        if (P && !e) { /* no ring */ }
+        at = e && e.ry > 2.5 ? { x: e.x, y: e.y, r: Math.max(e.rx, e.ry) + 10 } : { x: q[0], y: q[1], r: P && !e ? H : 12 };
+        if (P && !e) { /* right on it: no ring */ }
         else if (e && e.ry > 2.5) out.push({ t: "ellipse", x: e.x, y: e.y, rx: e.rx + 10, ry: e.ry + 10, ang: e.ang, ...white });
         else out.push({ t: "circle", x: q[0], y: q[1], r: 12, ...white });
       }
@@ -397,13 +404,43 @@ export function createSolar(ctx: Ctx) {
       `<div class="sh-rows">${rows}</div><h3>How it is drawn</h3><p class="dim">${how}</p><h3>Source</h3><p class="dim">${src}</p>` +
       `<div class="btns"><button class="fly" title="Fly to it (or double-click it)">${FLY}<span>Fly there</span></button></div>`;
   }
+  // the small card beside it, as a star has: what it is, how far, one or two facts, More and the fly button
+  function tagHtml(h: SolarHit) {
+    const au = len3(posOf(h)) / AU_PC, far = `${fmt(au, au < 10 ? 2 : 1)} AU from the Sun`;
+    const km = (r: number) => `${r.toLocaleString("en", { maximumFractionDigits: 0 })} km`;
+    let dot = "", title = "", kind = "", lines: string[] = [];
+    if (h.kind === "planet") {
+      const P = planets[h.i].p, moon = h.i === MOON;
+      dot = `<span class="dot" style="background:${css(P.colour, 1)}"></span>`; title = P.name; kind = moon ? "The Earth's moon" : "Planet";
+      const e = len3(sub3(planets[MOON].pos, planets[EARTH].pos)) / KM_PC;
+      lines = moon ? [`${km(e)} from the Earth`, `Light takes ${fmt(e / 299792.458, 1)} seconds`] : [far, `Light takes ${lightTime(au).replace("light-", "")}`];
+      lines.push(`Radius ${km(P.radiusKm)}`);
+    } else if (h.kind === "probe") {
+      const P = probes[h.i].p;
+      title = P.name; kind = "Spacecraft"; lines = [far, `Light takes ${lightTime(au).replace("light-", "")}`, `${fmt(probeKmS(P), 1)} km/s`];
+    } else {
+      const C = crossings[h.i].c;
+      title = "Heliopause"; kind = `Where ${C.probe} crossed it`; lines = [far, C.date];
+    }
+    return `<button class="x" title="Close">×</button><div class="t1">${dot}<b>${title}</b></div><div class="t2 dimmer">${kind}</div>` +
+      lines.map((l) => `<div class="t2">${l}</div>`).join("") +
+      `<div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click it)">${FLY}</button></div>`;
+  }
+  // the small card, or after More the full panel in its place; never both, like a star's card and sheet
   function show() {
     if (!picked) return;
-    infoEl.classList.remove("hidden"); owns = true;
-    infoEl.innerHTML = cardHtml(picked);
-    infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => release();
-    infoEl.querySelector<HTMLButtonElement>(".fly")!.onclick = () => fly();
+    const el = more ? infoEl : ctx.tag;
+    if (more) ctx.tag.className = "ui hidden"; else hidePanel();
+    if (more) el.classList.remove("hidden"); else el.className = "ui";
+    el.innerHTML = more ? cardHtml(picked) : tagHtml(picked);
+    el.querySelector<HTMLButtonElement>(".x")!.onclick = () => release();
+    el.querySelector<HTMLButtonElement>(".fly")!.onclick = () => fly();
+    const b = el.querySelector<HTMLButtonElement>(".more");
+    if (b) b.onclick = () => { more = true; show(); if (picked) ctx.nudge(posOf(picked)); };
   }
+  function select(h: SolarHit) { ctx.onPick(); picked = h; more = false; show(); }
+  // only while the panel still shows this card: a structure picked since has taken it over
+  function hidePanel() { if (infoEl.querySelector("[data-solar]")) infoEl.classList.add("hidden"); }
   // how close to stop: a few radii from a planet, a little off a probe or a crossing
   // a planet (with Saturn's rings) fills about a third of the screen's narrower side, on a phone as on a desktop
   function stopDist(h: SolarHit) {
@@ -415,10 +452,8 @@ export function createSolar(ctx: Ctx) {
   function fly() { if (picked) ctx.fly(posOf(picked), stopDist(picked)); }
   function release() {
     const had = !!picked;
-    picked = null;
-    // only while the panel still shows this card: a structure picked since has taken it over
-    if (owns && infoEl.querySelector("[data-solar]")) infoEl.classList.add("hidden");
-    owns = false;
+    picked = null; at = null; more = false;
+    if (had) { hidePanel(); ctx.tag.className = "ui hidden"; }
     return had;
   }
   // the disc (or Saturn's rings) at a point on screen: the nearest one covering it
@@ -470,8 +505,7 @@ export function createSolar(ctx: Ctx) {
     click(x: number, y: number, r: number): boolean {
       const h = hitAt(x, y, r);
       if (!h) return false;
-      ctx.onPick();
-      picked = h; show(); ctx.face(posOf(h));
+      select(h); ctx.face(posOf(h));
       return true;
     },
     // a double-click on the picked one flies to it
@@ -484,15 +518,18 @@ export function createSolar(ctx: Ctx) {
     release,
     // pick one by name (search, headless checks): its card opens and the view turns to it
     pick(name: string, then?: "fly"): boolean {
-      const i = planets.findIndex((P) => P.p.name === name), j = probes.findIndex((P) => P.p.name === name);
-      const h: SolarHit | null = i >= 0 ? { kind: "planet", i } : j >= 0 ? { kind: "probe", i: j } : null;
+      const i = planets.findIndex((P) => P.p.name === name), j = probes.findIndex((P) => P.p.name === name), k = CROSSINGS.findIndex((C) => crossName(C) === name);
+      const h: SolarHit | null = i >= 0 ? { kind: "planet", i } : j >= 0 ? { kind: "probe", i: j } : k >= 0 ? { kind: "crossing", i: k } : null;
       if (!h) return false;
-      ctx.onPick(); picked = h; show();
+      select(h);
       if (then === "fly") fly(); else ctx.face(posOf(h));
       return true;
     },
-    // names for search: the planets, then the probes
-    names(): { name: string; kind: string }[] { return [...planets.map((P, i) => ({ name: P.p.name, kind: i === MOON ? "The Earth's moon" : "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" }))]; },
+    // the picked one on screen, for the small card's place beside it
+    at: () => at,
+    // names for search: the planets, then the probes, then the two crossings
+    names(): { name: string; kind: string }[] { return [...planets.map((P, i) => ({ name: P.p.name, kind: i === MOON ? "The Earth's moon" : "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" })),
+      ...CROSSINGS.map((C) => ({ name: crossName(C), kind: "Where it crossed out of the Sun's wind" }))]; },
     escape(): boolean { return release(); },
     pivot(): V3 | null { return picked ? posOf(picked) : null; },
     stopDist(): number { return picked ? (picked.kind === "planet" ? planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? 2.6 : 1.3) : 0.01 * AU_PC) : 0; },

@@ -1275,8 +1275,8 @@ async function main() {
     device, format, camPos: () => cam.pos, basis, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     pixels: () => [W, H],
     fly: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; },
-    face: (t) => { faceTo(t); nudgeIntoView(t); },
-    onPick: () => { structs?.escape(); closeCard(); },
+    face: (t) => { faceTo(t); nudgeIntoView(t); }, nudge: (t) => nudgeIntoView(t), tag: document.getElementById("tag")!,
+    onPick: () => { structs?.escape(); hideUnplaced(); closeCard(); tagSide = "R"; },
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
@@ -1367,6 +1367,7 @@ async function main() {
         if (!tagEl.classList.contains("hidden")) placeTag(q, ring);
       }
     }
+    { const a = solar!.at(); if (a && !tagEl.classList.contains("hidden")) placeTag([a.x, a.y], a.r); }   // a picked planet's card, the same way
     const tP = performance.now();
     overlay.draw(out, solar!.holes());
     ovlMs.paint = ovlMs.paint * 0.95 + (performance.now() - tP) * 0.05; ovlMs.ops = out.length;
