@@ -1978,7 +1978,15 @@ async function main() {
   function flyToSelected() {
     flyWhenReady = false;
     if (!selected || !Number.isFinite(selected.pos[0])) return;
-    const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(selected.pos); cardLook = c;
+    const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(selected.pos, selected.rec ? landing(selected.rec) : undefined); cardLook = c;
+  }
+  // every star is seen from the same distance, so their sizes compare: where the Sun's disc is LAND.sun of the view's
+  // height (owner, 2026-12-21). One too big for that is seen from where it fills LAND.most of the shorter side
+  const LAND = { sun: 0.045, most: 0.7 };
+  function landing(r: Rec): number | undefined {
+    const R = radiusPc(r); if (!Number.isFinite(R)) return undefined;
+    const half = Math.tan(30 * Math.PI / 180), away = (R: number, share: number) => R / Math.sin(Math.atan(share * half));
+    return Math.max(away(RSUN_PC, LAND.sun), away(R, LAND.most * Math.min(1, canvas.clientWidth / Math.max(1, canvas.clientHeight))));
   }
   function faceSelected() {
     // selecting turns the view to the star, which becomes the pivot for dragging
@@ -2091,7 +2099,7 @@ async function main() {
     }
     const toPos = stopPoint(target, at);
     const far = len3(sub3(target, cam.pos));
-    flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true, lift: liftFor() };
+    flight = { t0: performance.now(), dur: Math.max(1800 + Math.min(2200, 500 * Math.log10(1 + far)), 1200 + 330 * Math.abs(Math.log10(Math.max(far, 1e-12) / Math.max(len3(sub3(target, toPos)), 1e-12)))), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true, lift: liftFor() };
   }
   // #76: to a black hole, all the way in to where its bent light fills the view. Slower than a star's flight: it goes
   // from a mark to a warped point to the whole thing over the last six powers of ten
