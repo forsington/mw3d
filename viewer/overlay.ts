@@ -18,6 +18,7 @@ type Paint = {
   cap?: CanvasLineCap;
   alpha?: number;          // the element's opacity
   blur?: number;           // a Gaussian blur, px (SVG's feGaussianBlur stdDeviation)
+  front?: boolean;         // in front of the planets: painted over their discs
 };
 export type Op =
   | ({ t: "path"; d: string } & Paint)
@@ -26,7 +27,7 @@ export type Op =
   | ({ t: "line"; x1: number; y1: number; x2: number; y2: number } & Paint)
   | ({ t: "rect"; x: number; y: number; w: number; h: number } & Paint)
   | { t: "text"; x: number; y: number; text: string; size: number; anchor: "start" | "middle"; italic?: boolean; caps?: boolean;
-      fill: string; halo: string };
+      fill: string; halo: string; front?: boolean };
 
 // the labels' face, as the SVG overlay had it
 export const OVERLAY_FONT = `-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`;
@@ -130,8 +131,9 @@ export function createOverlay(canvas: HTMLCanvasElement) {
           g.clip("evenodd");
         }
       }
-      for (const op of ops) if (op.t === "text") text(op); else paint(op);
-      if (holes.length) g.restore();
+      const one = (op: Op) => { if (op.t === "text") text(op); else paint(op); };
+      for (const op of ops) if (!holes.length || !op.front) one(op);
+      if (holes.length) { g.restore(); for (const op of ops) if (op.front) one(op); }
       if (hasSpacing) (g as any).letterSpacing = "0px";
     },
   };

@@ -1269,6 +1269,7 @@ async function main() {
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
     onLayers: () => buildMarkers(),
+    over: (x, y) => solar?.over(x, y) ?? false, blocks: (b) => solar?.blocks(b) ?? false,
   });
   solar = createSolar({
     device, format, camPos: () => cam.pos, basis, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,

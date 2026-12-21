@@ -271,16 +271,16 @@ export function createSolar(ctx: Ctx) {
       const q = project(P.pos); if (!q) continue;
       const dc = len3(sub3(P.pos, cam)), disc = pxRadius(P.Rpc, dc);
       if (hidden(q, dc)) continue;
-      if (disc < 2.5) out.push({ t: "circle", x: q[0], y: q[1], r: 2.6, fill: css(P.p.colour, 0.95 * fade) });
+      if (disc < 2.5) out.push({ t: "circle", x: q[0], y: q[1], r: 2.6, fill: css(P.p.colour, 0.95 * fade), front: true });
       const lift = Math.max(disc, 3) + 4;
-      labels.push({ text: P.p.name, x: q[0] + lift + 2, y: q[1] - lift, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12 });
+      labels.push({ text: P.p.name, x: q[0] + lift + 2, y: q[1] - lift, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12, front: true });
       marks.push({ hit: { kind: "planet", i }, x: q[0], y: q[1] });
     }
     // the probes and the heliopause crossings, once they stand clear of the Sun
     const sunQ = project([0, 0, 0]);
     // out to 1,500 AU: the Sky view (2,000 AU behind the Sun) stays the sky
     const inside = dSun < 1500 * AU_PC;
-    if (sunQ && inside && dSun > 0.02 * AU_PC) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12 });
+    if (sunQ && inside && dSun > 0.02 * AU_PC && !hidden(sunQ, dSun)) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12, front: true });
     const clear = (q: [number, number]) => !sunQ || Math.hypot(q[0] - sunQ[0], q[1] - sunQ[1]) > 14;
     if (inside) {
       for (const [i, C] of crossings.entries()) {
@@ -288,15 +288,15 @@ export function createSolar(ctx: Ctx) {
         // the stretch of each Voyager's path since its crossing: dashed
         const P = probes.find((p) => p.p.name === C.c.probe)!;
         out.push({ t: "path", d: path([C.pos, P.pos]), stroke: "rgba(255,255,255,0.45)", dash: [3, 4] });
-        out.push({ t: "circle", x: q[0], y: q[1], r: 4.5, stroke: "rgba(255,255,255,0.75)", width: 1.2 });
-        labels.push({ text: "Heliopause", x: q[0] + 8, y: q[1] + 14, prio: 380 - i, fill: "rgba(220,220,220,0.8)", size: 11 });
+        out.push({ t: "circle", x: q[0], y: q[1], r: 4.5, stroke: "rgba(255,255,255,0.75)", width: 1.2, front: true });
+        labels.push({ text: "Heliopause", x: q[0] + 8, y: q[1] + 14, prio: 380 - i, fill: "rgba(220,220,220,0.8)", size: 11, front: true });
         marks.push({ hit: { kind: "crossing", i }, x: q[0], y: q[1] });
       }
       for (const [i, P] of probes.entries()) {
         const q = project(P.pos); if (!q || !clear(q) || hidden(q, len3(sub3(P.pos, cam)))) continue;
         const s = 4;
-        out.push({ t: "path", d: `M${q[0]} ${q[1] - s}L${q[0] + s} ${q[1]}L${q[0]} ${q[1] + s}L${q[0] - s} ${q[1]}Z`, fill: "rgba(255,255,255,0.95)" });
-        labels.push({ text: P.p.name, x: q[0] + 8, y: q[1] - 6, prio: 400 - i, fill: "rgba(240,240,240,0.9)", size: 12 });
+        out.push({ t: "path", d: `M${q[0]} ${q[1] - s}L${q[0] + s} ${q[1]}L${q[0]} ${q[1] + s}L${q[0] - s} ${q[1]}Z`, fill: "rgba(255,255,255,0.95)", front: true });
+        labels.push({ text: P.p.name, x: q[0] + 8, y: q[1] - 6, prio: 400 - i, fill: "rgba(240,240,240,0.9)", size: 12, front: true });
         marks.push({ hit: { kind: "probe", i }, x: q[0], y: q[1] });
       }
     }
@@ -306,7 +306,7 @@ export function createSolar(ctx: Ctx) {
       if (q) {
         // round a disc the ring follows its outline; from so close that the outline leaves the view there is none
         const P = picked.kind === "planet" ? planets[picked.i] : null, e = P ? ellipse(eye, toLens(eye, sub3(p, cam)), outer(P)) : null;
-        const white = { stroke: "rgba(255,255,255,0.7)", width: 1.2 };
+        const white = { stroke: "rgba(255,255,255,0.7)", width: 1.2, front: !hidden(q, len3(sub3(p, cam))) };
         if (P && !e) { /* no ring */ }
         else if (e && e.ry > 2.5) out.push({ t: "ellipse", x: e.x, y: e.y, rx: e.rx + 10, ry: e.ry + 10, ang: e.ang, ...white });
         else out.push({ t: "circle", x: q[0], y: q[1], r: 12, ...white });
@@ -380,22 +380,43 @@ export function createSolar(ctx: Ctx) {
     owns = false;
     return had;
   }
+  // the disc (or Saturn's rings) at a point on screen: the nearest one covering it
+  function discAt(x: number, y: number): Hole | null {
+    let best: Hole | null = null;
+    for (const h of holes) if ((!best || h.d < best.d) && (covers(eye, h.c, h.R, x, y) || (h.ring && inPoly(h.ring, x, y)))) best = h;
+    return best;
+  }
+  // a point on a planet's disc belongs to the planet: only something in front of it can be hit there instead
   function hitAt(x: number, y: number, r: number): SolarHit | null {
-    let best: SolarHit | null = null, bd = r;
-    for (const m of marks) { const d = Math.hypot(m.x - x, m.y - y); if (d < bd) { bd = d; best = m.hit; } }
-    // a planet showing a disc is hit anywhere on it
-    if (!best) {
-      const cam = ctx.camPos();
-      for (const m of marks) if (m.hit.kind === "planet") {
-        const P = planets[m.hit.i], disc = pxRadius(P.Rpc, len3(sub3(P.pos, cam)));
-        if (disc > 2.5 && Math.hypot(m.x - x, m.y - y) < disc) return m.hit;
-      }
+    const disc = discAt(x, y), cam = ctx.camPos();
+    let best: SolarHit | null = disc ? { kind: "planet", i: disc.i } : null, bd = r;
+    for (const m of marks) {
+      const d = Math.hypot(m.x - x, m.y - y);
+      if (d < bd && (!disc || len3(sub3(posOf(m.hit), cam)) < disc.d)) { bd = d; best = m.hit; }
     }
     return best;
   }
+  const inPoly = (p: [number, number][], x: number, y: number) => {
+    let is = false;
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+      const [ax, ay] = p[i], [bx, by] = p[j];
+      if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) is = !is;
+    }
+    return is;
+  };
 
   return {
     update, draw, ops,
+    // is there a planet, a probe or a crossing under the pointer? Then nothing behind it is pointed at
+    over: (x: number, y: number) => !!hitAt(x, y, 12),
+    // does a disc cover any of this box on screen? A label behind it would be cut, so it is not placed
+    blocks(b: [number, number, number, number]): boolean {
+      return holes.some((h) => {
+        const e = ellipse(eye, h.c, h.R), cx = Math.max(b[0], Math.min(b[2], e?.x ?? 0)), cy = Math.max(b[1], Math.min(b[3], e?.y ?? 0)), my = (b[1] + b[3]) / 2;
+        const pts: [number, number][] = [[cx, cy], [b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]], [(b[0] + b[2]) / 2, my], [b[0], my], [b[2], my]];
+        return pts.some(([x, y]) => covers(eye, h.c, h.R, x, y) || (h.ring && inPoly(h.ring, x, y)));
+      });
+    },
     holes: () => holes.flatMap((h) => h.ring ? [h.poly, h.ring] : [h.poly]),
     // the distance to the nearest planet's surface, the Sun or a probe: flight speed follows it near the Sun
     nearest(p: V3): number {
@@ -415,8 +436,9 @@ export function createSolar(ctx: Ctx) {
     // a double-click on the picked one flies to it
     dblclick(x: number, y: number, r: number): boolean {
       const h = hitAt(x, y, r);
-      if (!h || !picked || h.kind !== picked.kind || h.i !== picked.i) return false;
-      fly(); return true;
+      if (!h) return false;
+      if (picked && h.kind === picked.kind && h.i === picked.i) fly();
+      return true;   // never handed on to what lies behind it
     },
     release,
     // pick one by name (search, headless checks): its card opens and the view turns to it
