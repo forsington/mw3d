@@ -88,6 +88,44 @@ function ownSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
   return { R: Math.sqrt(L) / (T / T_SUN) ** 2, why: "", L, total: true, T };
 }
 
+// ---------- the size a star is drawn at up close (#69) ----------
+// The size above where there is one. Every other star gets the size its brightness and colour suggest, by the same
+// relation, R = √L ÷ (T / 5,772 K)², with what the size above does without because it would not be a measurement:
+//   dust       Gaia's own estimate for the star (its record's ag and ebpminrp), as star_types.py uses it: not when it
+//              alone would put the star well below the main sequence
+//   cool stars past 3,300 K the temperature and the bolometric correction for a colour come from COOL
+// and it is kept within what stars of its kind can be. It is for drawing only: the card and the sheet say N/A.
+export const DRAWN = {
+  white: [0.008, 0.02],                                    // a white dwarf: the Earth is 0.0092
+  least: 0.08,                                             // any other star: the smallest that burn hydrogen
+  most: 1500, light: 1e6,                                  // the largest red supergiants (Levesque et al. 2005), and about the brightest stars
+  colour: 0.82,                                            // no colour known (921 stars): the Sun's, as the pipeline gives them its temperature
+} as const;
+// BP-RP, temperature, BC_V, absolute V on the main sequence: Pecaut & Mamajek (2013, ApJS 208, 9), the table "A Modern Mean
+// Dwarf Stellar Color and Effective Temperature Sequence", version on E. Mamajek's page, M2.5V to M8V
+const COOL = [[2.39, 3470, -1.78], [2.5, 3430, -1.93], [2.78, 3270, -2.28], [2.94, 3210, -2.51], [3.16, 3110, -2.84], [3.35, 3060, -3.11],
+  [3.71, 2930, -3.58], [4.16, 2810, -4.13], [4.5, 2740, -4.62], [4.86, 2570, -5.65]];
+const LINE = [[-0.12, 0.5], [0.068, 1.35], [0.377, 2.57], [0.587, 3.37], [0.823, 4.8], [0.983, 5.78], [1.34, 6.98], [1.84, 8.8], [2.5, 11.15], [3.35, 14.15], [4.16, 16.32], [4.86, 18.6]];
+function along(t: readonly number[][], x: number, k: number) {
+  let i = 1; while (i < t.length - 1 && x > t[i][0]) i++;
+  const [a, b] = [t[i - 1], t[i]];
+  return a[k] + (b[k] - a[k]) * Math.min(1, Math.max(0, (x - a[0]) / (b[0] - a[0])));
+}
+export type Drawn = { R: number; T: number; known: boolean };   // solar radii; the temperature of its colour, not corrected
+export function drawnSize(r: Rec, T_of: (ci: number) => number, rel: number): Drawn {
+  const s = starSize(r, T_of, rel), coloured = Number.isFinite(r.colour_index);
+  const T = Number.isFinite(s.T) ? s.T : T_of(DRAWN.colour);
+  if (s.R !== null) return { R: s.R, T, known: true };
+  let M = Number.isFinite(r.abs_mag_v) ? r.abs_mag_v as number : 5, c = coloured ? Math.max(-0.6, r.colour_index) : DRAWN.colour;   // bluer than -0.6 is a bad measurement
+  const dim = Math.max(0, r.ag ?? 0) / 0.86, red = Math.max(0, r.ebpminrp ?? 0);
+  if (coloured && !(M - dim > along(LINE, c - red, 1) + 1 && M <= along(LINE, c, 1) + 1)) { M -= dim; c -= red; }
+  const t = T_of(c), cool = t < SIZE_T[0], hot = cool ? along(COOL, c, 1) : t, bc = cool ? along(COOL, c, 2) : bcV(t);
+  const R = Math.sqrt(Math.min(DRAWN.light, 10 ** (-0.4 * (M - 4.83 + bc - BC_SUN)))) / (hot / T_SUN) ** 2;
+  // the white dwarfs of star_types.py: far below the main sequence, and not red
+  const [lo, hi] = coloured && M > 10 + 2.6 * c && c < 1.2 ? DRAWN.white : [DRAWN.least, DRAWN.most];
+  return { R: Math.min(hi, Math.max(lo, R)), T, known: false };
+}
+
 // ---------- the sheet ----------
 const W = 340;
 export function createSheet(ctx: SheetCtx) {

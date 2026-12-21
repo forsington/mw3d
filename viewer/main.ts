@@ -6,7 +6,7 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
-import { createSheet, pubReady, starSize, SIZE_T } from "./sheet";
+import { createSheet, drawnSize, pubReady, starSize, SIZE_T } from "./sheet";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
@@ -295,7 +295,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let T = 5040.0 / (0.4929 + 0.5092 * bprp - 0.0353 * bprp * bprp);
       let L = pow(10.0, -0.4 * (M - 4.83));
       let Rpc = sqrt(L) * (5772.0 / T) * (5772.0 / T) * 2.2546e-8;   // solar radii to parsecs
-      if (r2 < Rpc * Rpc) { return; }   // inside the star
+      if (r2 < Rpc * Rpc && i != frame.close) { return; }   // inside the star; star.ts knows the size of its own better
       let s = project(st.pos);
       if (s.z <= 0.0 || s.x < -900.0 || s.y < -900.0 || s.x > frame.screen.x + 900.0 || s.y > frame.screen.y + 900.0) { return; }
       let sn = min(Rpc / sqrt(r2), 0.999);
@@ -399,7 +399,7 @@ fn which(@builtin(global_invocation_id) id: vec3u) {
 // ---------- close stars (look follow-up to ticket #9): bloom, spikes, a resolved disc ----------
 const SPRITE = COMMON + /* wgsl */`
 struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
-struct Sprites { count: u32, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
+struct Sprites { count: u32, share: f32, seen: f32, p2: u32, items: array<Sprite, 64> };   // share, seen: star.ts, for the star it draws
 @group(0) @binding(1) var<storage, read> sprites: Sprites;
 struct VO { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(1) @interpolate(flat) i: u32 };
 
@@ -462,9 +462,9 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   // #69: the star drawn up close takes over here. On the way in it blooms wide, then star.ts carries its glare
   var give = 0.0;
   if (sp.id == frame.close) {
-    let R = log(max(sp.rpx / dpr, 1e-9));
-    give = smoothstep(log(${TAKE.from}), log(${TAKE.to}), R);
-    I += smoothstep(log(0.0002), log(${TAKE.from}), R) * 0.045 * k * exp(-r / (core * 12.0));
+    let R = log(max(sp.rpx * sprites.seen / dpr, 1e-9));
+    give = smoothstep(log(${TAKE.from}), log(${TAKE.to}), R) * sprites.share;
+    I += sprites.share * smoothstep(log(0.0002), log(${TAKE.from}), R) * 0.045 * k * exp(-r / (core * 12.0));
   }
   if (give >= 1.0) { return vec4f(0.0); }
   var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
@@ -1354,8 +1354,11 @@ async function main() {
     look: async (row) => {
       await pubReady;
       const r: Rec = row === SUN_ROW ? SUN_REC : selected?.row === row && selected.rec ? selected.rec : await (await fetch(`/api/card?row=${row}`)).json();
-      const s = starSize(r, T_of, r.sun ? 0 : facts(r).rel);
-      return s.R !== null && Number.isFinite(s.T) ? { pos: r.sun ? [0, 0, 0] : [r.x, r.y, r.z], R: s.R, T: s.T } : null;
+      if (r.error) throw new Error(r.error);
+      const s = drawnSize(r, T_of, r.sun ? 0 : facts(r).rel);
+      // what the splat pass makes of its brightness and colour. A known size keeps the hand-over it was tuned with
+      const plain = Math.sqrt(lumOf(r.abs_mag_v ?? 5)) * (5772 / T_of(r.colour_index ?? 0.8)) ** 2;
+      return { pos: r.sun ? [0, 0, 0] : [r.x, r.y, r.z], R: s.R, T: s.T, seen: s.known ? 1 : s.R / plain };
     },
   });
   solar = createSolar({
@@ -1584,7 +1587,7 @@ async function main() {
     maps!.begin(enc, W, H, lightBuf!);
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
-    enc.clearBuffer(spriteBuf);
+    enc.clearBuffer(spriteBuf, 0, 4);   // the count; star.ts writes the two after it
     // #76: near a black hole the frame's stars are the sky its light bends round, drawn aside first
     const aside = bh!.begin(enc, fdata, gx, gy, W, H);
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
@@ -1986,13 +1989,10 @@ async function main() {
     const fromLook = add3(cam.pos, mul3(forward(), d < 0.05 ? d : Math.max(1, d)));
     flight = { t0: performance.now(), dur: 600, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, lookRel: add3(off(target), mul3(forward(), d < 0.05 ? d : Math.max(1, d))), fov0: cam.fov, fov1: cam.fov, move: false };
   }
+  const RSUN_PC = 2.2546e-8;
   function radiusPc(r: Rec): number {
-    // the size it is drawn at: the known one, else as the sprite pass has it: luminance from brightness, temperature from colour
-    const known = r.sun ? 1 : r.distance_pc ? starSize(r, T_of, facts(r).rel).R : null;
-    if (known !== null) return known * 2.2546e-8;
-    const M = r.sun ? 4.83 : r.abs_mag_v, c = r.sun ? 0.82 : r.colour_index;
-    if (!Number.isFinite(M) || !Number.isFinite(c)) return NaN;
-    return Math.sqrt(lumOf(M)) * (5772 / T_of(c)) ** 2 * 2.2546e-8;
+    // the size star.ts draws it at: every distance to a star goes by it
+    return r.sun ? RSUN_PC : r.distance_pc ? drawnSize(r, T_of, facts(r).rel).R * RSUN_PC : NaN;
   }
   function approachSelected() {
     // G: fly in to 10 radii, where the disc fills about a tenth of the view
@@ -2418,7 +2418,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong }; // for headless checks
+  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

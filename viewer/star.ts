@@ -2,8 +2,9 @@
 // and 171 angstrom): a dark, churning, filamentary surface, a few white-hot active regions with fans of coronal loops,
 // a glowing limb against black space, prominences that lift off and tear.
 //
-// Which star: one at a time, the selected one or the one that looks largest, and only when its size is known. Size,
-// colour and temperature are the star's own; the surface is how a star of that kind looks. One rule for every star:
+// Which star: one at a time, the selected one or the one that looks largest. Colour and temperature are the star's own,
+// and so is its size, or else the size they suggest (drawnSize in sheet.ts); the surface is how a star of that kind
+// looks. One rule for every star:
 // temperature gives the colour; a convective envelope gives regions and prominences (hot stars have none of the big
 // ones and are calmer); size gives the scale (giants: a few huge cells, a ragged edge).
 //
@@ -48,11 +49,15 @@ fn n4(p: vec3f) -> vec4f {
   let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f);
   return textureSampleLevel(nz, smp, (i + u + 0.5) / 64.0, 0.0);
 }
-// a giant's outline is uneven: its radius in a direction along the limb. The strands stand on the same outline
+// a giant's outline is a little uneven: its radius in a direction along the limb, in broad swells and never a corner. The
+// strands stand on the same outline. How much: Betelgeuse's departs from round by up to 6% of its radius either way in
+// submillimetre light, which comes from 1.1 to 1.3 radii up (Dent et al. 2026, arXiv:2608.19339). The surface below is
+// smoother, so the largest giants get 2.5% (4% at the most), and one of 45 solar radii a tenth of a percent
 fn edgeAt(rim: vec3f) -> f32 {
   if (S.giant <= 0.0) { return 1.0; }
-  let T = S.t * S.speed;
-  return 1.0 + S.giant * 0.13 * (n4(rim * 1.9 + vec3f(0.0, T * 0.02, S.seed * 9.0)).x - 0.5) + S.giant * 0.05 * (n4(rim * 5.0 + T * 0.03).y - 0.5);
+  let T = S.t * S.speed; let p = S.seed * 40.0;
+  return 1.0 + S.giant * (0.017 * sin(dot(rim, vec3f(1.5, -1.0, 1.2)) + p + T * 0.017) + 0.012 * sin(dot(rim, vec3f(-1.7, 2.1, 1.4)) + p * 1.7 - T * 0.023)
+    + 0.006 * sin(dot(rim, vec3f(2.6, 1.6, -2.9)) + p * 2.3 + T * 0.031));
 }
 fn pcg(v0: vec3u) -> vec3f {
   var v = v0 * 1664525u + 1013904223u;
@@ -460,12 +465,13 @@ function glowAt(R: number) {
   };
 }
 
-type Star = { pos: V3; R: number; T: number };             // parsecs from the Sun, solar radii, kelvin
+// parsecs from the Sun, solar radii, kelvin; seen: this radius over the one the sprite pass works with
+type Star = { pos: V3; R: number; T: number; seen: number };
 type Ctx = {
   device: GPUDevice; format: GPUTextureFormat; timed: boolean; sprites: GPUBuffer;
   camPos: () => V3; basis: () => { r: V3; u: V3; f: V3 }; fov: () => number;
   selected: () => number;                                  // the selected star's row, or -1
-  look: (row: number) => Promise<Star | null>;             // null: its size is not known, so it keeps the plain disc
+  look: (row: number) => Promise<Star>;
 };
 const RSUN_PC = 2.2546e-8, NONE = 0xffffffff, SPRITES = 16 + 64 * 48;
 
@@ -538,25 +544,34 @@ export function createStar(ctx: Ctx) {
   // a star from the atlas (the distance error slider, a star type singled out) hides this one too
   const back = device.createBuffer({ size: SPRITES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let reading = false, copied = false;
-  const looks = new Map<number, Star | null | "asked">();
+  const looks = new Map<number, Star | "asked">();
   let row = NONE, star: Star | null = null, listed = false;
+  // the star it is about to change to (null: to none). The one before fades back into the sprite pass's glare first and
+  // the new one fades in, a third of a second each, so nothing jumps when another star becomes the nearest
+  let next: { row: number; star: Star | null } | null = null, share = 0, stepped = 0;
+  function turn() {
+    const now = performance.now(), by = Math.min(0.25, Math.max(0, now - stepped) / 330); stepped = now;
+    if (!next) { share = Math.min(1, share + by); return; }
+    share = on ? share - by : 0;                           // out of view or too small to tell: at once
+    if (share > 0) return;
+    share = 0; row = next.row; star = next.star; next = null; scale = FULL; ms = late = held = 0; wait = 75;
+  }
   function choose(list: ArrayBuffer) {
     const f = new Float32Array(list), u = new Uint32Array(list), n = Math.min(u[0], 64), sel = ctx.selected(), least = 2e-4 * screen[1] / 1000;
     let best = -1, most = least, mine = false;
     for (let i = 0; i < n; i++) {
       const o = 4 + i * 12, id = u[o + 9];
-      const R = f[o + 3] * (id === sel ? 3 : id === row ? 1.4 : 1);   // the selected one unless another is much larger on screen
+      const L = looks.get(id), seen = L && L !== "asked" ? L.seen : 1;
+      const R = f[o + 3] * seen * (id === sel ? 3 : id === row ? 1.4 : 1);   // the selected one unless another is much larger on screen
       if (id === row) mine = true;
       if (R > most) { most = R; best = id; }
     }
     listed = mine || u[0] > 64;
-    if (best < 0) { if (!listed && centred()) row = NONE; return; }
-    if (best === row) return;
+    if (best < 0) { if (!listed && centred() && row !== NONE) next = { row: NONE, star: null }; return; }
+    if (best === row) { next = null; return; }
     const L = looks.get(best);
     if (L === undefined) { looks.set(best, "asked"); ctx.look(best).then((s) => looks.set(best, s), () => setTimeout(() => looks.delete(best), 5000)); }   // no answer: ask again in a while
-    // one whose size is not known leaves the place empty, unless the star that has it is still a disc
-    if (L === "asked" || L === undefined) return;
-    row = L ? best : NONE; star = L; scale = FULL; ms = late = held = 0; wait = 75;
+    if (L && L !== "asked") next = { row: best, star: L };
   }
   // the list leaves out a star whose middle is well off screen; its disc can still be in view
   let mid: [number, number] = [0, 0], ahead = false;
@@ -579,7 +594,9 @@ export function createStar(ctx: Ctx) {
 
   // before the frame is written: where the star is and how large. True once it is drawn here
   function place(W: number, H: number): boolean {
+    turn();
     screen = [W, H]; on = false; alpha = 0; ahead = false;
+    device.queue.writeBuffer(ctx.sprites, 4, new Float32Array([share, star?.seen ?? 1]));   // for the sprite pass's half of the hand-over
     if (!gpu || row === NONE || !star) return false;
     const cam = ctx.camPos(), rel = [0, 1, 2].map((i) => star!.pos[i] - cam[i]) as V3, d = Math.hypot(...rel), R = star.R * RSUN_PC;
     const { r, u, f: fwd } = ctx.basis(), focal = H / 2 / Math.tan(ctx.fov() / 2), z = dot(rel, fwd);
@@ -588,12 +605,12 @@ export function createStar(ctx: Ctx) {
     mid = [W / 2 + dot(rel, r) / z * focal, H / 2 - dot(rel, u) / z * focal]; ahead = true;
     const R0 = rpx * 1000 / H;
     if (R0 < TAKE.from) return true;                       // the sprite pass still has it all
-    alpha = drawn(R0); sinking = 0.95 * sstep(12, 110, R0); on = true;
+    alpha = drawn(R0) * share; sinking = 0.95 * sstep(12, 110, R0) * share; on = true;
     return true;
   }
   function update(time: number) {
     if (!on || !gpu || !star) return;
-    const [W, H] = screen, { r, u, f: fwd } = ctx.basis(), R0 = rpx * 1000 / H, G = glowAt(R0), take = ease(TAKE.from, TAKE.to, R0);
+    const [W, H] = screen, { r, u, f: fwd } = ctx.basis(), R0 = rpx * 1000 / H, G = glowAt(R0), take = ease(TAKE.from, TAKE.to, R0) * share;
     const seed = row * 2654435761 % 4294967296 / 4294967296, T = star.T;
     const giant = sstep(8, 300, star.R), hot = sstep(7000, 11000, T), conv = 1 - hot, cool = sstep(6500, 3800, T);
     // the colour ramp: the star's black-body colour, steepened until the Sun lands on SDO's own orange-gold; brighter
@@ -710,6 +727,6 @@ export function createStar(ctx: Ctx) {
       const cam = ctx.camPos(), rel = [0, 1, 2].map((i) => star!.pos[i] - cam[i]) as V3;
       return { rel, R: star.R * RSUN_PC, d: Math.hypot(...rel), px: rpx * alpha };
     },
-    get state() { return { row, R: star?.R, T: star?.T, rpx, alpha, scale, ms, w: target?.w, h: target?.h, ready: !!gpu }; },   // for headless checks
+    get state() { return { row, R: star?.R, T: star?.T, seen: star?.seen, share, rpx, alpha, scale, ms, w: target?.w, h: target?.h, ready: !!gpu }; },   // for headless checks
   };
 }
