@@ -56,11 +56,14 @@
   body.debug #perf { display: block; }
   #where { left: max(22px, env(safe-area-inset-left)); top: max(18px, env(safe-area-inset-top)); font-size: 14px; color: var(--ink); font-variant-numeric: tabular-nums;
     text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); }   /* drawn straight on the sky */
-  /* #60: the speed and its glyph sit after the distance, and wrap below it on a narrow screen */
-  #where { display: flex; align-items: center; column-gap: 10px; flex-wrap: wrap; pointer-events: none; max-width: calc(100vw - 44px); }
-  #where .sp-speed { color: #cfcfcf; }
-  #where .sp-speed:empty { display: none; }
-  #where canvas.sp-glyph { display: block; position: static; inset: auto; width: 30px; height: 22px; cursor: default; pointer-events: none; }
+  /* #60: the speed under the distance: numbers in one column, ending at the same place, their units in the next. The
+     number column holds the longest number (200,000), so nothing moves as the digits change. The glyph sits before both */
+  #where { display: grid; grid-template-columns: 38px 4.6em auto; column-gap: 0; row-gap: 1px; align-items: baseline; line-height: 19px;
+    white-space: nowrap; pointer-events: none; }
+  #where .sp-n { text-align: right; }
+  #where .sp-u { padding-left: 0.4em; }
+  #where canvas.sp-glyph { grid-row: 1 / 3; grid-column: 1; align-self: center; display: block; position: static; inset: auto;
+    width: 38px; height: 38px; cursor: default; pointer-events: none; }
   #dials { right: 14px; top: 50px; width: 240px; background: var(--panel); border: 1px solid var(--line);
     border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
   #dials .row { display: grid; grid-template-columns: 92px 1fr 38px; align-items: center; gap: 6px; font-size: 12px; }

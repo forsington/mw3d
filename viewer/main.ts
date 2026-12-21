@@ -1506,22 +1506,21 @@ async function main() {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
-      speedo.setText(whereText(len3(cam.pos)));
+      speedo.setDistance(...whereText(len3(cam.pos)));
     }
     frameN++;
     requestAnimationFrame(frame);
   }
 
-  // 1.2 (#58): near the Sun the distance is in AU and the time light takes. "At the Sun" only within 0.05 AU (ten of
-  // its radii): Mercury, the nearest planet, is never closer than 0.31 AU
-  function whereText(pc: number) {
+  // 1.2 (#58): near the Sun the distance is in AU and the time light takes. The number and what follows it, apart:
+  // they sit in two columns, over the speed (#60)
+  function whereText(pc: number): [string, string] {
     const ly = pc * PC_IN_LY, au = pc / AU_PC;
-    if (au < 0.05) return "At the Sun";
     if (ly < 0.05) {
-      const h = au / LIGHT_HOUR_AU, lt = h < 1 ? `${(h * 60).toFixed(1)} light-minutes` : `${h < 100 ? h.toFixed(1) : Math.round(h).toLocaleString("en")} light-hours`;
-      return `${au < 10 ? au.toFixed(2) : au < 1000 ? au.toFixed(1) : Math.round(au).toLocaleString("en")} AU from the Sun, ${lt}`;
+      const h = au / LIGHT_HOUR_AU, lt = h * 60 < 1 ? `${(h * 3600).toFixed(1)} light-seconds` : h < 1 ? `${(h * 60).toFixed(1)} light-minutes` : `${h < 100 ? h.toFixed(1) : Math.round(h).toLocaleString("en")} light-hours`;
+      return [au < 0.1 ? au.toFixed(3) : au < 10 ? au.toFixed(2) : au < 1000 ? au.toFixed(1) : Math.round(au).toLocaleString("en"), `AU from the Sun, ${lt}`];
     }
-    return `${ly < 100 ? ly.toFixed(1) : Math.round(ly).toLocaleString("en")} light-years from the Sun`;
+    return [ly < 100 ? ly.toFixed(1) : Math.round(ly).toLocaleString("en"), "light-years from the Sun"];
   }
   // exposure that follows the camera: the brightest 0.2 % of the screen lands near white
   function autoExpose(h: Uint32Array) {

@@ -180,7 +180,7 @@ export function createStructures(ctx: Ctx) {
   // panels floating over the sky (the star's tag, the structure's info) keep labels out from under them
   function obstacles(): Box[] {
     const out: Box[] = [];
-    for (const id of ["tag", "sinfo"]) {
+    for (const id of ["tag", "sinfo", "where"]) {
       const el = document.getElementById(id);
       if (!el || el.classList.contains("hidden")) continue;
       const r = el.getBoundingClientRect();
