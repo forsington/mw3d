@@ -324,7 +324,7 @@ export function createSolar(ctx: Ctx) {
     }
     // the probes and the heliopause crossings, once they stand clear of the Sun
     const sunQ = project([0, 0, 0]);
-    // out to 1,500 AU: the Sky view (2,000 AU behind the Sun) stays the sky
+    // out to 1,500 AU, so they are gone by the time the view is out among the stars
     const inside = dSun < 1500 * AU_PC, sunOff = Math.max(9, pxRadius(2.2546e-8, dSun) * 0.72 + 6);
     if (sunQ && inside && dSun > 0.02 * AU_PC && !hidden(sunQ, dSun)) labels.push({ text: "Sun", x: sunQ[0] + sunOff, y: sunQ[1] - sunOff + 1, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12, front: true });
     const clear = (q: [number, number]) => !sunQ || Math.hypot(q[0] - sunQ[0], q[1] - sunQ[1]) > 14;

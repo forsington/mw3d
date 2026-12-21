@@ -802,10 +802,10 @@ async function main() {
     const lookFrom = add3(cam.pos, mul3(forward(), Math.max(len3(sub3(cam.pos, [0, 0, 0])), 50)));
     let to: V3, lookTo: V3;
     if (view === "sun") {
-      // a little behind the Sun (about 2,000 AU), so the Sun is in view and can be clicked and circled
+      // behind the Sun, as far off as a flight to it lands (0.18 AU; owner, 2026-12-21)
       lookTo = meta.named.Betelgeuse ? mul3(norm3(add3(meta.named.Betelgeuse.pos, meta.named.Rigel?.pos ?? [0, 0, 0])), 100) : [-100, -60, -20];
       const ahead = norm3(lookTo);
-      to = mul3(ahead, -0.01);   // the Sun dead centre
+      to = mul3(ahead, -(landing(SUN_REC) ?? 0.01));   // the Sun dead centre
     } else if (view === "near") {
       // 1.1 (#38): the neighbourhood, NEAR_FROM looking at NEAR_AT: the Local Bubble, the Radcliffe Wave and the
       // nearby clusters around the Sun
@@ -830,7 +830,7 @@ async function main() {
       to = [1500, -13215, 7624]; lookTo = [1500, 0, 0];
     }
     flight = null; cam.fov = 60 * Math.PI / 180; // ticket #10: a view resets the telescope zoom of "turn to it"
-    anim = { t0: performance.now(), dur: view === "out" || view === "top" || view === "side" || len3(cam.pos) > 10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0] };
+    anim = { t0: performance.now(), dur: view === "out" || view === "top" || view === "side" || len3(cam.pos) > 10000 ? 3200 : 2200, from, to, lookFrom, lookTo, centre: [0, 0, 0], k: view === "sun" ? 1e-7 : 1 };
   }
   function stepAnim(now: number) {
     if (!anim) return;
