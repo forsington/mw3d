@@ -53,8 +53,53 @@ function monogram(id: string) {
   return s + `<circle cx="50" cy="22" r="10" fill="url(#${id}core)"/>`;
 }
 
+// E to G (owner: "combine A and D, an A with the jump-to-lightspeed look"): streaks rushing out of a star at the top,
+// those along the A's two legs the longest and brightest
+const LEG = 21 * Math.PI / 180, APEX = [50, 19];
+const tint = () => { const r = rnd(); return r < 0.22 ? "#a9c4ff" : r < 0.42 ? "#ffd2a0" : "#ffffff"; };
+function ray(id: string, k: string, th: number, r0: number, r1: number, w: number, op: number, hue = "#fff", off = 0) {
+  // th: from straight down; off: sideways from the ray through the apex
+  const dx = Math.sin(th), dy = Math.cos(th), ox = -dy * off, oy = dx * off;
+  const x0 = APEX[0] + dx * r0 + ox, y0 = APEX[1] + dy * r0 + oy, x1 = APEX[0] + dx * r1 + ox, y1 = APEX[1] + dy * r1 + oy;
+  return `<linearGradient id="${id}${k}" gradientUnits="userSpaceOnUse" x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}"><stop offset="0" stop-color="${hue}" stop-opacity="0"/><stop offset=".75" stop-color="${hue}" stop-opacity="${op}"/><stop offset="1" stop-color="${hue}" stop-opacity="0"/></linearGradient>` +
+    `<line x1="${x0}" y1="${y0}" x2="${x1}" y2="${y1}" stroke="url(#${id}${k})" stroke-width="${w}" stroke-linecap="round"/>`;
+}
+const legness = (th: number) => Math.exp(-((Math.abs(th) - LEG) ** 2) / (2 * (4 * Math.PI / 180) ** 2));
+const apexGlow = (id: string, r = 9) => `<circle cx="${APEX[0]}" cy="${APEX[1]}" r="${r}" fill="url(#${id}core)"/>`;
+// E. A of light: a fan of streaks below the star, the legs the brightest of them
+function aFan(id: string) {
+  seed = 21; let s = defs(id);
+  for (let i = 0; i < 46; i++) {
+    const th = (rnd() * 2 - 1) * 40 * Math.PI / 180, L = legness(th), r0 = 8 + rnd() * 22, r1 = r0 + 14 + rnd() * 26 + 22 * L;
+    s += ray(id, "f" + i, th, r0, Math.min(r1, 74), 0.7 + 2.6 * L, 0.35 + 0.6 * L, L > 0.5 ? "#ffffff" : tint());
+  }
+  s += ray(id, "l0", -LEG, 5, 72, 3.8, 1) + ray(id, "l1", LEG, 5, 72, 3.8, 1);
+  return s + `<line x1="38" y1="62" x2="62" y2="62" stroke="#fff" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>` + apexGlow(id);
+}
+// F. Jump A: the whole burst of A, round the star, with the A picked out in it
+function aBurst(id: string) {
+  seed = 11; let s = defs(id);
+  for (let i = 0; i < 40; i++) {
+    const th = (i / 40) * Math.PI * 2 + rnd() * 0.1 - Math.PI, r0 = 7 + rnd() * 10, up = Math.cos(th) < 0 ? (APEX[1] - 4) / -Math.cos(th) : 99, r1 = Math.min(r0 + 10 + rnd() * 18, up);   // inside the tile
+    s += ray(id, "b" + i, th, r0, r1, 0.8 + rnd() * 0.8, 0.45, tint());
+  }
+  s += ray(id, "l0", -LEG, 4, 72, 3.8, 1) + ray(id, "l1", LEG, 4, 72, 3.8, 1);
+  return s + `<line x1="38" y1="62" x2="62" y2="62" stroke="#fff" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>` + apexGlow(id, 10);
+}
+// G. Streaked A: each leg a bundle of streaks of different lengths, the way stars stretch in the jump
+function aBundle(id: string) {
+  seed = 4; let s = defs(id);
+  for (const side of [-1, 1]) for (let j = 0; j < 5; j++) {
+    const off = (j - 2) * 2.3, r0 = 6 + rnd() * 16, r1 = 54 + rnd() * 20 - Math.abs(j - 2) * 6;
+    s += ray(id, `g${side}${j}`, side * LEG, r0, r1, j === 2 ? 2.6 : 1.3, j === 2 ? 1 : 0.7, j === 2 ? "#fff" : tint(), off);
+  }
+  for (let i = 0; i < 14; i++) { const th = (rnd() * 2 - 1) * 15 * Math.PI / 180, r0 = 10 + rnd() * 20; s += ray(id, "i" + i, th, r0, r0 + 10 + rnd() * 16, 0.7, 0.3, tint()); }
+  return s + `<line x1="38" y1="62" x2="62" y2="62" stroke="#fff" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>` + apexGlow(id);
+}
+
 const TAKES: Take[] = [{ key: "A", name: "Jump", draw: jump }, { key: "B", name: "Streaks", draw: streak },
-  { key: "C", name: "Galaxy at speed", draw: spiral }, { key: "D", name: "Atlas A", draw: monogram }];
+  { key: "C", name: "Galaxy at speed", draw: spiral }, { key: "D", name: "Atlas A", draw: monogram },
+  { key: "E", name: "A of light", draw: aFan }, { key: "F", name: "Jump A", draw: aBurst }, { key: "G", name: "Streaked A", draw: aBundle }];
 let n = 0;
 const svg = (t: Take) => `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">${t.draw("lg" + n++)}</svg>`;
 
