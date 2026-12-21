@@ -20,6 +20,13 @@ type Info = { time: string; pictures: { spacecraft: string; channel: number; tim
 
 const p = new URLSearchParams(location.search);
 export const SUN_GAIN = Number(p.get("sungain") ?? 3.2), SUN_GAMMA = Number(p.get("sungamma") ?? 1.9);
+// the hand-over between the picture and the made-up surface. Each one a URL parameter for tuning:
+//   blend=fixed  hand over by the spacecraft's view alone (default: by its view against ours)
+//   lo, hi  where the hand-over starts and ends; jit  how much noise breaks its edge up
+//   mean, mg, mc  the made-up surface's brightness scaled by mg, its contrast about mean by mc; ar  its regions' strength
+const num = (k: string, d: number) => (p.has(k) ? Number(p.get(k)) : d);
+export const BLEND = { fixed: p.get("blend") === "fixed", lo: num("lo", 0.25), hi: num("hi", 0.85), jit: num("jit", 0.35),
+  mean: num("mean", 0.15), mg: num("mg", 0.9), mc: num("mc", 1.0), ar: num("ar", 0.4) };
 let take = Math.max(0, TAKES.findIndex((t) => t.key === (p.get("sun") ?? "A")));
 let ch = p.get("ch") === "171" ? 1 : 0;
 
@@ -28,7 +35,7 @@ const norm = (a: V3): V3 => { const l = Math.hypot(...a) || 1; return [a[0] / l,
 const cross = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 let device: GPUDevice | null = null, info: Info | null = null, version = 0;
-const tex = new Map<string, GPUTexture>(), weights = new Map<string, Uint8ClampedArray>();
+const tex = new Map<string, GPUTexture>(), weights = new Map<string, Uint8ClampedArray>(), sides = new Map<string, Uint8ClampedArray>();
 let blank: GPUTexture | null = null, axes: { X: V3; Y: V3; Z: V3 } | null = null;
 const WW = 512, WH = 256;
 
@@ -47,6 +54,9 @@ async function load(file: string) {
   const small = await createImageBitmap(blob, { resizeWidth: WW, resizeHeight: WH, resizeQuality: "high", premultiplyAlpha: "none", colorSpaceConversion: "none" });
   const c = new OffscreenCanvas(WW, WH).getContext("2d")!; c.drawImage(small, 0, 0);
   weights.set(file, c.getImageData(0, 0, WW, WH).data);
+  const sb = await createImageBitmap(await (await fetch(`/sun-today/${file}-side.png`)).blob());
+  c.clearRect(0, 0, WW, WH); c.drawImage(sb, 0, 0, WW, WH);
+  sides.set(file, c.getImageData(0, 0, WW, WH).data);
   tex.set(file, t); version++;
 }
 
@@ -83,6 +93,14 @@ export const sunToday = {
     const x = Math.min(WW - 1, Math.floor((lon / (2 * Math.PI) + 0.5) * WW)), y = Math.min(WH - 1, Math.floor((0.5 - lat / Math.PI) * WH));
     const a = w[(y * WW + x) * 4 + 3] / 255;
     return Math.min(1, Math.max(0, (a - 0.05) / 0.2));
+  },
+  // 1 well round the far side of every spacecraft's view (25 degrees past its limb and more), 0 on the picture
+  awayAt(n: V3): number {
+    const w = sides.get(TAKES[take].file); if (!w) return 1;
+    const lon = Math.atan2(-n[2], n[0]), lat = Math.asin(Math.max(-1, Math.min(1, n[1])));
+    const x = Math.min(WW - 1, Math.floor((lon / (2 * Math.PI) + 0.5) * WW)), y = Math.min(WH - 1, Math.floor((0.5 - lat / Math.PI) * WH));
+    const side = w[(y * WW + x) * 4] / 255 * 2 - 1, t = Math.min(1, Math.max(0, (0.0 - side) / 0.42));
+    return t * t * (3 - 2 * t);
   },
 };
 

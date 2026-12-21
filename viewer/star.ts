@@ -21,7 +21,7 @@
 //   2. strands: the coronal loops, open fans and prominences are ribbons placed by the vertex shader, no vertex buffers.
 //   3. bloom at 1/4 and 1/16 size, then the composite, which adds the glare.
 
-import { initSunToday, sunToday, SUN_GAIN, SUN_GAMMA } from "./sun-today-prototype";   // PROTOTYPE sun-today
+import { initSunToday, sunToday, SUN_GAIN, SUN_GAMMA, BLEND } from "./sun-today-prototype";   // PROTOTYPE sun-today
 
 const MAX_AR = 14, NEV = 3, FLOATS = 32 + NEV * 8 + MAX_AR * 8 + 16;
 const HDR: GPUTextureFormat = "rgba16float";
@@ -203,12 +203,22 @@ fn sunToday(n: vec3f, mu: f32, made: f32) -> f32 {
   let lod = log2(max(dims.x / 6.2831853 / (S.rpx * max(mu, 0.05)), 1e-3));
   let t = textureSampleLevel(sunTex, sunSmp, uv, lod);
   let v = select(t.r, t.g, ch == 1u);
-  let w = smoothstep(0.05, 0.25, t.a);
   var real = ${SUN_GAIN.toFixed(4)} * pow(v, ${SUN_GAMMA.toFixed(4)});
   let lb = 1.0 - mu;
   real = real * (1.0 + 0.5 * lb * lb);
-  if (mode == 2u) { return mix(0.012, real, w); }   // where no spacecraft sees: dark
-  return mix(made, real, w);
+  if (mode == 2u) { return mix(0.012, real, smoothstep(0.02, 0.1, t.a)); }   // where no spacecraft sees: dark
+  // how sharp the picture is from here: the spacecraft's view of the point against ours. From the spacecraft's own side
+  // the picture holds right to the limb; seen from the side, its foreshortened edge gives way to the made-up surface.
+  // The edge of the hand-over is broken up by noise, so it reads as structure rather than a line
+  let jit = (n4(n * 6.0 + 50.0).x - 0.5) * ${BLEND.jit.toFixed(3)} + (n4(n * 23.0 + 80.0).y - 0.5) * ${(BLEND.jit * 0.45).toFixed(3)};
+  let sharp = ${BLEND.fixed ? "t.a" : "t.a / max(mu, 0.04)"};
+  let w = smoothstep(${BLEND.lo.toFixed(3)}, ${BLEND.hi.toFixed(3)}, sharp + jit) * smoothstep(0.02, 0.08, t.a);
+  // the made-up surface brought to the real one's level and contrast
+  let m = ${BLEND.mean.toFixed(4)};
+  let made2 = m + (made * ${BLEND.mg.toFixed(4)} - m) * ${BLEND.mc.toFixed(4)};
+  // a blend that keeps the contrast: two unrelated textures cross-faded go flat in the middle
+  let d = (real - m) * w + (made2 - m) * (1.0 - w);
+  return max(m + d / sqrt(w * w + (1.0 - w) * (1.0 - w)), 0.0);
 }
 
 @fragment fn fs(inp: VO) -> @location(0) vec4f {
@@ -696,7 +706,7 @@ export function createStar(ctx: Ctx) {
       }
       const y = sites[i];
       // PROTOTYPE sun-today: no made-up eruptions where the picture shows the real Sun
-      const keep = real === 2 ? 0 : real ? 1 - sunToday.weightAt(norm([y.a[0] + y.b[0], y.a[1] + y.b[1], y.a[2] + y.b[2]])) : 1;
+      const keep = real === 2 ? 0 : real ? sunToday.awayAt(norm([y.a[0] + y.b[0], y.a[1] + y.b[1], y.a[2] + y.b[2]])) : 1;
       f.set([...y.a, x - ep, ...y.b, y.amp * keep], 32 + i * 8);
     });
     // active regions: two belts either side of the equator, in clumps; each grows, lives a minute or two and decays
@@ -713,7 +723,7 @@ export function createStar(ctx: Ctx) {
       const ax = norm([0, 1, 2].map((j) => east[j] * Math.cos(a) + north[j] * Math.sin(a)) as V3);
       const sep = (0.08 + 0.22 * H(9) * H(9) + 0.04 * H(10)) * (1 + 0.7 * giant) * (1 + 0.15 * cool);
       const str = sstep(0, 0.12, ph) * sstep(1, 0.8, ph) * (0.55 + 0.75 * H(11)) * (1 - 0.6 * giant) * (1 - 0.25 * hot);
-      const keep = real ? 0.7 * (1 - sunToday.weightAt(c)) : 1;   // PROTOTYPE sun-today: made-up regions only off the picture
+      const keep = real ? BLEND.ar * sunToday.awayAt(c) : 1;   // PROTOTYPE sun-today: made-up regions only well off the picture
       f.set([...norm(mad(c, ax, -sep / 2)), str * keep, ...norm(mad(c, ax, sep / 2)), sep], o);
     }
     for (let i = 0; i < MAX_AR; i++) f[32 + NEV * 8 + MAX_AR * 8 + i] = 0.75 + 0.5 * at(time * speed * 0.6, i * 3.7, 0.5);

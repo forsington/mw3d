@@ -58,7 +58,7 @@ def picture(source_id: int, when: str) -> sunpy.map.GenericMap:
     return m
 
 
-def wrap(m: sunpy.map.GenericMap, target: dict) -> tuple[np.ndarray, np.ndarray]:
+def wrap(m: sunpy.map.GenericMap, target: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     with propagate_with_solar_surface():
         out = m.reproject_to(target)
     v = np.nan_to_num(out.data, nan=0.0)
@@ -72,14 +72,18 @@ def wrap(m: sunpy.map.GenericMap, target: dict) -> tuple[np.ndarray, np.ndarray]
     # where the picture stops short of the limb (STEREO's, turned on by days of rotation), fade it over about 8 degrees
     from scipy.ndimage import gaussian_filter
     feather = np.clip((gaussian_filter(valid.astype(np.float32), 45, mode="wrap") - 0.5) * 2.0, 0, 1)
-    mu = np.where(valid, np.clip(mu, 0, 1), 0) * feather
-    return v, mu
+    seen = np.where(valid, np.clip(mu, 0, 1), 0) * feather
+    return v, seen, mu
 
 
-def png(path: Path, r: np.ndarray, g: np.ndarray, a: np.ndarray):
-    rgba = np.stack([r, g, np.zeros_like(r), a], -1)
+def png(path: Path, r: np.ndarray, g: np.ndarray, a: np.ndarray, side: np.ndarray):
+    # B: the most face-on any spacecraft sees the point, -1 to 1 as 0 to 1 (below 0.5: on its far side), so made-up
+    # active regions can keep well away from the real picture
+    rgba = np.stack([r, g, (side + 1) / 2, a], -1)
     # row 0 of the PNG is the north pole, so a texture's v runs north to south
     Image.fromarray((np.clip(np.flipud(rgba), 0, 1) * 255 + 0.5).astype(np.uint8), "RGBA").save(path, optimize=False)
+    # the same B channel small and without alpha, for the CPU: a browser canvas loses colour where alpha is 0
+    Image.fromarray((np.clip(np.flipud((side + 1) / 2), 0, 1) * 255 + 0.5).astype(np.uint8), "L").resize((512, 256), Image.BILINEAR).save(path.with_name(path.stem + "-side.png"))
 
 
 if __name__ == "__main__":
@@ -91,10 +95,10 @@ if __name__ == "__main__":
     target = make_heliographic_header(target_time, maps[("SDO", 304)].observer_coordinate, (H, W), frame="stonyhurst")
     print("wrapping onto the sphere", flush=True)
     wrapped = {k: wrap(m, target) for k, m in maps.items()}
-    (s304, m304), (s171, m171) = wrapped[("SDO", 304)], wrapped[("SDO", 171)]
-    png(OUT / "sdo.png", s304, s171, np.minimum(m304, m171))
+    (s304, m304, side_sdo), (s171, m171, _) = wrapped[("SDO", 304)], wrapped[("SDO", 171)]
+    png(OUT / "sdo.png", s304, s171, np.minimum(m304, m171), side_sdo)
     # each point from the spacecraft that sees it more face-on
-    (a304, n304), (a171, n171) = wrapped[("STEREO-A", 304)], wrapped[("STEREO-A", 171)]
+    (a304, n304, side_st), (a171, n171, _) = wrapped[("STEREO-A", 304)], wrapped[("STEREO-A", 171)]
     # STEREO's pictures are darker and flatter than SDO's: match their levels where both see the Sun well
     both = (m304 > 0.5) & (n304 > 0.5)
     def match(src, ref):
@@ -106,7 +110,7 @@ if __name__ == "__main__":
     # where both see a point, blend by how face-on each sees it (squared), so no seam shows where one takes over
     ws, wa = sdo_w ** 2, st_w ** 2
     tot = np.maximum(ws + wa, 1e-6)
-    png(OUT / "all.png", (s304 * ws + a304 * wa) / tot, (s171 * ws + a171 * wa) / tot, np.maximum(sdo_w, st_w))
+    png(OUT / "all.png", (s304 * ws + a304 * wa) / tot, (s171 * ws + a171 * wa) / tot, np.maximum(sdo_w, st_w), np.maximum(side_sdo, side_st))
     info = {"time": target_time.isot, "frame": "Stonyhurst heliographic, longitude 0 toward Earth, at the SDO 304 picture's time",
             "pictures": [{"spacecraft": k[0], "channel": k[1], "time": m.date.isot,
                           "lon": round(float(m.observer_coordinate.lon.to_value(u.deg)), 2), "lat": round(float(m.observer_coordinate.lat.to_value(u.deg)), 2)}
