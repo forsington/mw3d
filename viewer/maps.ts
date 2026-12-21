@@ -12,6 +12,7 @@
 // star-types.json (small, read once the atlas is up; without it the Maps button is not there) and star-types.bin (one
 // byte per star, 16.7 MB), read when Star type or the chart is first used.
 
+import { dataUrl, local } from "./data";
 type Chart = { nx: number; ny: number; c0: number; c1: number; m0: number; m1: number; d: Uint8Array; t: Uint8Array };
 type Box = [number, number, number, number];   // colour from, to; absolute V from, to
 type Info = { count: number; types: Record<string, number>; reddest: number; dimPerRed: number; chart: Chart };
@@ -188,7 +189,8 @@ export function createMaps(h: Host) {
     loading = 0; progress();
     try {
       const part = h.held < h.inFile;
-      const res = await fetch("/star-types.bin", part ? { headers: { Range: `bytes=0-${h.held - 1}` } } : undefined);
+      const range = part ? { headers: { Range: `bytes=0-${h.held - 1}` } } : undefined;
+      const res = await fetch(dataUrl("star-types.bin"), range).catch(() => fetch(local("star-types.bin"), range)); // the CDN failed: this site's copy
       if (!res.ok || !res.body) throw new Error(`star-types.bin: HTTP ${res.status}`);
       const all = new Uint8Array(Math.ceil((h.held + 1) / 4) * 4);   // the Sun comes after them: 0, main sequence without dust
       const reader = res.body.getReader();

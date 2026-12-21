@@ -3,6 +3,7 @@
 // while one centred line counts the stars arriving with a hairline under it.
 // A failed download shows a message and a retry button; the retry picks up where it stopped (HTTP Range).
 import { openStars } from "./starcache";
+import { local } from "./data";
 
 const slow = new URLSearchParams(location.search).has("slow");
 
@@ -85,7 +86,7 @@ export const FIRST_VIEW_STARS = 8388607;
  *  total is what this device holds; whole the file's size. A device that holds only a prefix asks for just that
  *  prefix (HTTP Range) and skips Cache Storage, which cannot keep a partial response. The loading bar counts up to
  *  the first view (FIRST_VIEW_STARS) and then gives way; past it a failure retries quietly before asking. */
-export async function loadStars(url: string, total: number, onData: (records: Uint8Array, offset: number) => void, whole = total) {
+export async function loadStars(name: string, url: string, total: number, onData: (records: Uint8Array, offset: number) => void, whole = total) {
   const part = total < whole, first = Math.min(total, FIRST_VIEW_STARS * 16);
   let opened = false, quiet = 0;
   const open = () => {
@@ -109,7 +110,7 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
       // #29: the first try goes through Cache Storage (a returning visitor revalidates, downloads nothing); a retry resumes
       // ?slow: preview the bar as a first-time visitor on a slower line sees it (no cache, about 20 MB/s)
       const res = part ? await fetch(url, { headers: { Range: `bytes=${off}-${total - 1}` }, cache: "no-store" })
-        : off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : slow ? await fetch(url, { cache: "no-store" }) : await openStars();
+        : off ? await fetch(url, { headers: { Range: `bytes=${off}-` } }) : slow ? await fetch(url, { cache: "no-store" }) : await openStars(url);
       if (!res.ok || !res.body) throw new Error(`${url}: HTTP ${res.status}`);
       let skip = res.status === 206 ? 0 : off; // the server sent the whole file again: read past what is in
       const reader = res.body.getReader();
@@ -131,6 +132,7 @@ export async function loadStars(url: string, total: number, onData: (records: Ui
       break;
     } catch (e) {
       console.error(e);
+      if (url !== local(name)) { url = local(name); continue; } // the CDN failed: this site's copy, from where it was
       // the atlas is open: try again behind it a few times before asking
       if (opened && quiet < 5) { quiet++; await new Promise((r) => setTimeout(r, 3000 * quiet)); continue; }
       quiet = 0;

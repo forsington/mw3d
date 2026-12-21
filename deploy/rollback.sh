@@ -9,4 +9,4 @@ set -a; . deploy/.env; set +a
 : "${ATLAS_SSH:?}" "${ATLAS_REMOTE_DIR:?}" "${ATLAS_BIND:?}"
 cmd="rollback ${1:-}"
 [ "${1:-}" = "--status" ] && cmd=status
-ssh "$ATLAS_SSH" "ATLAS_BIND='$ATLAS_BIND' ATLAS_PROXY_CONTAINER='${ATLAS_PROXY_CONTAINER:-}' bash $ATLAS_REMOTE_DIR/remote.sh $cmd"
+ssh "$ATLAS_SSH" "ATLAS_BIND='$ATLAS_BIND' ATLAS_PROXY_CONTAINER='${ATLAS_PROXY_CONTAINER:-}' ATLAS_DATA_ORIGIN='$(printf '%s' "${ATLAS_DATA_URL:-}" | sed -E 's|^(https://[^/]+).*|\1|')' bash $ATLAS_REMOTE_DIR/remote.sh $cmd"
