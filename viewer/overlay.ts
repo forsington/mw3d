@@ -115,15 +115,20 @@ export function createOverlay(canvas: HTMLCanvasElement) {
 
   return {
     // paint the ops in order over a cleared canvas; nothing is painted inside a hole (a planet's disc, #58)
-    draw(ops: Op[], holes: { x: number; y: number; r: number }[] = []) {
+    draw(ops: Op[], holes: [number, number][][] = []) {
       size();
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, canvas.width, canvas.height);
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (holes.length) {
-        g.save(); g.beginPath(); g.rect(0, 0, canvas.clientWidth, canvas.clientHeight);
-        for (const h of holes) { g.moveTo(h.x + h.r, h.y); g.arc(h.x, h.y, h.r, 0, 2 * Math.PI); }
-        g.clip("evenodd");
+        g.save();
+        // one clip after another, so holes that overlap (Saturn and its rings, the Moon before the Earth) add up
+        for (const h of holes) {
+          if (h.length < 3) continue;
+          g.beginPath(); g.rect(-1e5, -1e5, 2e5, 2e5);
+          h.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath();
+          g.clip("evenodd");
+        }
       }
       for (const op of ops) if (op.t === "text") text(op); else paint(op);
       if (holes.length) g.restore();

@@ -6,6 +6,7 @@ import { AU_PC, KM_PC, LIGHT_HOUR_AU, PLANETS, PROBES, CROSSINGS, julian, planet
   probeKmS, eclAuToGalPc, type V3, type Planet } from "./ephem";
 import type { Op } from "./overlay";
 import type { MarkerLabel } from "./structures";
+import { toLens, covers, box, ellipse, polygon, outline, type Lens } from "./silhouette";
 import earthUrl from "./planets/earth.jpg?url";
 import mercuryUrl from "./planets/mercury.jpg?url";
 import marsUrl from "./planets/mars.jpg?url";
@@ -191,30 +192,27 @@ export function createSolar(ctx: Ctx) {
     const s = Math.min(R / Math.max(d, 1e-30), 0.999);
     return s / Math.sqrt(1 - s * s) / Math.tan(ctx.fov() / 2) * ctx.height() / 2;
   };
+  function lens(): Lens {
+    const { r, u, f } = ctx.basis(), w = ctx.width(), h = ctx.height();
+    return { r, u, f, w, h, focal: h / 2 / Math.tan(ctx.fov() / 2) };
+  }
+  // Saturn's outline takes its rings in
+  const outer = (P: (typeof planets)[number]) => P.Rpc * (P.p.name === "Saturn" ? RING_OUT : 1);
   let drawCount = 0;
   // before the frame's render pass: which planets show a disc, and their quads
   function update() {
-    const cam = ctx.camPos(), { f, r, u } = ctx.basis(), W = ctx.width(), H = ctx.height();
+    const cam = ctx.camPos(), L = lens(), { r, u, f, w: W, h: H } = L;
     const th = Math.tan(ctx.fov() / 2), aspect = W / Math.max(1, H);
     const data = new ArrayBuffer(BALL * 8), fl = new Float32Array(data);
     let n = 0;
     for (const P of planets) {
       const rel = sub3(P.pos, cam), d = len3(rel);
-      const ext = P.p.name === "Saturn" ? RING_OUT : 1;
-      const px = pxRadius(P.Rpc * ext, d);
-      if (px < 1.5 || d < P.Rpc * 1.0001) continue;
-      if (dot3(rel, f) <= -P.Rpc * ext) continue;   // behind
+      if (pxRadius(outer(P), d) < 1.5 || d < P.Rpc * 1.0001) continue;
+      // the quad: the box round the outline (the shader cuts the disc)
+      const q = box(L, toLens(L, rel), outer(P));
+      if (!q) continue;
       if (!loading && withMap.length) loadMaps();
-      // the quad: the ball's bounding circle on screen, in clip space (a generous square; the shader cuts the disc)
-      const z = dot3(rel, f);
-      let rect: [number, number, number, number];
-      if (z <= P.Rpc * ext * 1.05) rect = [-1, -1, 1, 1];
-      else {
-        const cx = dot3(rel, r) / z / (th * aspect), cy = dot3(rel, u) / z / th;
-        const rr = (px / (H / 2)) * 1.15;   // clip units, vertical; horizontal is divided by the aspect
-        rect = [cx - rr / aspect, cy - rr, cx + rr / aspect, cy + rr];
-        if (rect[0] > 1 || rect[2] < -1 || rect[1] > 1 || rect[3] < -1) continue;
-      }
+      const rect = [q[0] / W * 2 - 1, 1 - q[3] / H * 2, q[2] / W * 2 - 1, 1 - q[1] / H * 2];
       const o = n * BALL / 4, k = 1 / P.Rpc, sun = len3(P.pos) > 0 ? P.pos.map((v) => -v / len3(P.pos)) : [0, 0, 1];
       const layer = withMap.indexOf(P.p.name);
       fl.set([rel[0] * k, rel[1] * k, rel[2] * k, P.p.name === "Saturn" ? 1 : P.p.name === "Earth" ? 2 : 0], o);
@@ -242,17 +240,26 @@ export function createSolar(ctx: Ctx) {
   const css = (c: number[], a: number) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
   let marks: { hit: SolarHit; x: number; y: number }[] = [];
   // the discs on screen: the overlay paints nothing inside them, and what lies behind one is not marked
-  let holes: { x: number; y: number; r: number; d: number }[] = [];
-  const hidden = (q: [number, number], d: number) => holes.some((h) => h.d < d && Math.hypot(q[0] - h.x, q[1] - h.y) < h.r + 2);
+  type Hole = { i: number; c: V3; R: number; d: number; poly: [number, number][]; ring?: [number, number][] };
+  let holes: Hole[] = [], eye: Lens = lens();
+  const hidden = (q: [number, number], d: number) => holes.some((h) => h.d < d && covers(eye, h.c, h.R, q[0], q[1], 2));
   function ops(project: (p: V3) => [number, number] | null, path: (pts: V3[]) => string, labels: MarkerLabel[]): Op[] {
     const out: Op[] = [];
     marks = [];
     const cam = ctx.camPos(), dSun = len3(cam), H = ctx.height();
     const focal = H / 2 / Math.tan(ctx.fov() / 2);
-    holes = [];
-    for (const P of planets) {
-      const d = len3(sub3(P.pos, cam)), r = pxRadius(P.Rpc, d), q = r > 2.5 ? project(P.pos) : null;
-      if (q) holes.push({ x: q[0], y: q[1], r: r * 0.985, d });
+    holes = []; eye = lens();
+    for (const [i, P] of planets.entries()) {
+      const rel = sub3(P.pos, cam), d = len3(rel), c = toLens(eye, rel);
+      if (pxRadius(P.Rpc, d) < 2.5 || !box(eye, c, outer(P))) continue;
+      const h: Hole = { i, c, R: P.Rpc, d, poly: polygon(eye, outline(eye, c, P.Rpc, 0.6)) };
+      // Saturn's rings hide what lies behind them too
+      if (P.p.name === "Saturn") {
+        const x = toLens(eye, P.axes.x), y = toLens(eye, P.axes.y), R = P.Rpc * RING_OUT;
+        h.ring = polygon(eye, Array.from({ length: 180 }, (_, k) => { const g = k / 90 * Math.PI, cg = Math.cos(g) * R, sg = Math.sin(g) * R;
+          return [0, 1, 2].map((j) => c[j] + x[j] * cg + y[j] * sg) as V3; }));
+      }
+      holes.push(h);
     }
     // an orbit shows once it is more than a few dozen pixels across; each planet with it
     for (const [i, P] of planets.entries()) {
@@ -297,8 +304,12 @@ export function createSolar(ctx: Ctx) {
     if (picked) {
       const p = posOf(picked), q = project(p);
       if (q) {
-        const disc = picked.kind === "planet" ? pxRadius(planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? RING_OUT : 1), len3(sub3(p, cam))) : 0;
-        out.push({ t: "circle", x: q[0], y: q[1], r: Math.max(12, disc + 10), stroke: "rgba(255,255,255,0.7)", width: 1.2 });
+        // round a disc the ring follows its outline; from so close that the outline leaves the view there is none
+        const P = picked.kind === "planet" ? planets[picked.i] : null, e = P ? ellipse(eye, toLens(eye, sub3(p, cam)), outer(P)) : null;
+        const white = { stroke: "rgba(255,255,255,0.7)", width: 1.2 };
+        if (P && !e) { /* no ring */ }
+        else if (e && e.ry > 2.5) out.push({ t: "ellipse", x: e.x, y: e.y, rx: e.rx + 10, ry: e.ry + 10, ang: e.ang, ...white });
+        else out.push({ t: "circle", x: q[0], y: q[1], r: 12, ...white });
       }
     }
     return out;
@@ -385,7 +396,7 @@ export function createSolar(ctx: Ctx) {
 
   return {
     update, draw, ops,
-    holes: () => holes,
+    holes: () => holes.flatMap((h) => h.ring ? [h.poly, h.ring] : [h.poly]),
     // the distance to the nearest planet's surface, the Sun or a probe: flight speed follows it near the Sun
     nearest(p: V3): number {
       let d = len3(p);

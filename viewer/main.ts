@@ -891,7 +891,7 @@ async function main() {
     const T0 = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
     const T = T0 && onScreen(T0, canvas.clientWidth / Math.max(1, canvas.clientHeight)) ? T0 : null;
     const v = T ? sub3(cam.pos, T) : null;
-    if (T && v && len3(v) > 1e-9) {
+    if (T && v && len3(v) > 1e-13) {
       // a star is selected: dragging pivots the view round it, keeping the distance
       // the view turns with the orbit by the same angles, so it never snaps to the star (that was the flash)
       const r = len3(v);
@@ -1282,7 +1282,7 @@ async function main() {
     const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
     const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
     const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-    if (cw <= 1e-9) return null;
+    if (cw <= 1e-14) return null;   // behind the camera. The floor is below a kilometre: beside a planet everything is that near
     return [(cx / cw * 0.5 + 0.5) * canvas.clientWidth, (0.5 - cy / cw * 0.5) * canvas.clientHeight];
   }
   function polyline(pts: V3[], m: Float64Array) {
@@ -1925,7 +1925,7 @@ async function main() {
       const y = canvas.clientHeight / 2 * (1 - dot3(d, u) / z / Math.tan(cam.fov / 2));
       if (y > 56 && y < panelTop - 24) return;
     }
-    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-6, len3(d))));
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-13, len3(d))));
     flight = { t0: performance.now(), dur: 700, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false, lift };
   }
   function stopPoint(target: V3, at?: number): V3 {
@@ -1977,7 +1977,7 @@ async function main() {
     if (F.move) {
       // distance to the star falls in log, so long jumps rush then settle
       const a = sub3(F.fromPos, F.target), b = sub3(F.toPos, F.target);
-      const ra = Math.max(len3(a), 1e-9), rb = Math.max(len3(b), 1e-9);
+      const ra = Math.max(len3(a), 1e-13), rb = Math.max(len3(b), 1e-13);
       const r = Math.exp(Math.log(ra) + (Math.log(rb) - Math.log(ra)) * e);
       const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
       cam.pos = add3(F.target, mul3(dir, r));
@@ -1986,7 +1986,7 @@ async function main() {
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
     // a lift tips the view down, so the target ends above the centre
     const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
-    if (len3(sub3(L, cam.pos)) > 1e-9) { lookAt(L); tip(et); }
+    if (len3(sub3(L, cam.pos)) > 1e-13) { lookAt(L); tip(et); }
     if (t >= 1) { lookAt(F.target); tip(1); flight = null; }
   }
 
