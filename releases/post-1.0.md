@@ -26,6 +26,8 @@ More stars (the about 115 million measured), the shader and memory work, metalli
 - **The 3D dust map** (Edenhofer et al. 2024), volume-rendered.
 - **Show how different stars are in size.** Filed 2026-12-20. Stars range from red dwarfs a tenth of the Sun's size to supergiants like Betelgeuse, hundreds of times bigger. Find a way to see and compare that, for example the picked star beside the Sun at true scale, or a size scale in the star sheet. The radius each star is drawn at, from its brightness and colour, already exists in the viewer.
 
+- **A logo.** Postponed 2026-12-21: about 30 takes around the jump to lightspeed and an A, from glowing bursts to flat wedges, and none was right. They are kept on the branch `prototype/logo` (`viewer/logos.ts`, drawn on the landing page). Until then the tab has no icon.
+
 ## New
 
 - **An API.** The pipeline has normalised a lot of data: placements, colours, certainty, names and cross-ids for 16.7 million stars. Offering it could be useful to others.

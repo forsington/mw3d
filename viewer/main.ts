@@ -6,7 +6,6 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
-import "./logos";   // PROTOTYPE: the logo takes on the landing page
 import { createSheet, drawnSize, pubReady, starSize, SIZE_T } from "./sheet";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
