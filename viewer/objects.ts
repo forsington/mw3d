@@ -6,7 +6,9 @@
 // "min" when the mass is a minimum (M sin i), discovery year, method
 export type Planet = [string, number | null, number | null, number | null, "" | "min" | null, number | null, string];
 export type BlackHole = { name: string; c: [number, number, number]; d: number; rel: number; mass: number | null;
-  mass_lo?: number | null; mass_hi?: number | null; period?: number | null; how: string; ref: string; row: number | null };
+  mass_lo?: number | null; mass_hi?: number | null; period?: number | null;
+  xray?: boolean;                                            // seen feeding, in X-rays: up close it has a disc of gas
+  how: string; ref: string; row: number | null };
 export type Nebula = { name: string; also: string; c: [number, number, number]; d: number; rel: number; r: number | null; rang: number | null };
 export type Objects = {
   star_count: number;

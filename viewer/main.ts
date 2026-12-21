@@ -13,6 +13,7 @@ import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
 import { createSolar } from "./solar";
+import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 
 type Meta = {
@@ -97,8 +98,8 @@ function forward(): V3 {
 }
 // is a point inside the view (in front of the camera and within the frame)?
 function onScreen(p: V3, aspect: number): boolean {
-  const { f, r, u } = basis(), d = sub3(p, cam.pos), z = dot3(d, f);
-  if (z <= 1e-12) return false;
+  const { f, r, u } = basis(), d = mul3(off(p), -1), z = dot3(d, f);
+  if (z <= 1e-16) return false;
   const t = Math.tan(cam.fov / 2);
   return Math.abs(dot3(d, u) / z) <= t && Math.abs(dot3(d, r) / z) <= t * aspect;
 }
@@ -115,8 +116,9 @@ function basis() {
   const u = cross3(r, f);
   return { f, r, u };
 }
-function lookAt(target: V3) {
-  const d = norm3(sub3(target, cam.pos));
+function lookAt(target: V3) { lookAlong(sub3(target, cam.pos)); }
+function lookAlong(v: V3) {
+  const d = norm3(v);
   cam.yaw = Math.atan2(d[1], d[0]);
   cam.pitch = Math.asin(Math.max(-1, Math.min(1, d[2])));
 }
@@ -608,6 +610,11 @@ let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
 let solar: ReturnType<typeof createSolar> | undefined;
+let bh: ReturnType<typeof createBlackHoles> | undefined;
+// #76: from a point to the camera, exact when the point is a black hole the camera is near; and the camera moved
+const off = (T: V3): V3 => bh ? bh.off(T) : sub3(cam.pos, T);
+const placeCam = (T: V3, d: V3) => { if (bh) bh.place(T, d); else cam.pos = add3(T, d); };
+const moveCam = (d: V3) => { if (bh) bh.move(d); else cam.pos = add3(cam.pos, d); };
 
 function relFromSlider(s: number) {
   return s <= 90 ? 0.01 * Math.pow(10, s / 90) : 0.1 * Math.pow(31, (s - 90) / 10);
@@ -647,7 +654,7 @@ async function main() {
   // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones)
   const IN_FILE = meta.count, N = starsThatFit(device.limits, IN_FILE);
   const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
-  const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
   { const b = new ArrayBuffer(16); new Float32Array(b, 0, 3).set([0, 0, 0]); new Uint32Array(b, 12, 1)[0] = 19830 | (65 << 16); device.queue.writeBuffer(starBuf, N * 16, b); }
@@ -888,17 +895,17 @@ async function main() {
     const k = cam.fov / canvas.clientHeight;
     // the selection is the pivot only while it is on screen: after a view change it can sit behind the camera or far
     // outside the frame, and orbiting round it then swung the view about an unseen point (owner, 2026-12-20)
-    const T0 = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+    const T0 = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : bh?.pivot() ?? null);
     const T = T0 && onScreen(T0, canvas.clientWidth / Math.max(1, canvas.clientHeight)) ? T0 : null;
-    const v = T ? sub3(cam.pos, T) : null;
-    if (T && v && len3(v) > 1e-9) {
+    const v = T ? off(T) : null;
+    if (T && v && len3(v) > (bh?.is(T) ? 1e-14 : 1e-9)) {
       // a star is selected: dragging pivots the view round it, keeping the distance
       // the view turns with the orbit by the same angles, so it never snaps to the star (that was the flash)
       const r = len3(v);
       const az0 = Math.atan2(v[1], v[0]), el0 = Math.asin(Math.max(-1, Math.min(1, v[2] / r)));
       const az = az0 - (e.clientX - lx) * k * 2;
       const el = Math.max(-1.55, Math.min(1.55, el0 + (e.clientY - ly) * k * 2));
-      cam.pos = add3(T, [r * Math.cos(el) * Math.cos(az), r * Math.cos(el) * Math.sin(az), r * Math.sin(el)]);
+      placeCam(T, [r * Math.cos(el) * Math.cos(az), r * Math.cos(el) * Math.sin(az), r * Math.sin(el)]);
       cam.yaw += az - az0; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch - (el - el0)));
     } else {
       cam.yaw += (e.clientX - lx) * k; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch + (e.clientY - ly) * k));
@@ -917,17 +924,17 @@ async function main() {
       anim = null; flight = null;
       // a picked structure counts as the selection too
       const so = solar?.pivot() ?? null, sp = so ?? structs?.pivot() ?? null;
-      const T = sp ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
+      const T = sp ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : bh?.pivot() ?? null);
       // toward the selected star whenever it is roughly ahead, by a share of the distance left, so a fast scroll can
       // never carry the camera past it (moving straight ahead at flight speed did)
-      const toT = T ? sub3(T, cam.pos) : null;
-      if (T && toT && len3(toT) > 1e-12 && dot3(norm3(toT), forward()) > Math.cos(30 * Math.PI / 180)) {
+      const toT = T ? mul3(off(T), -1) : null;
+      if (T && toT && len3(toT) > (bh?.is(T) ? 1e-14 : 1e-12) && dot3(norm3(toT), forward()) > Math.cos(30 * Math.PI / 180)) {
         // never into the star: stop at 1.5 radii
-        const d = len3(sub3(cam.pos, T)), R = !sp && selected?.rec ? radiusPc(selected.rec) : NaN;
-        const dMin = so ? solar!.stopDist() : sp ? structs!.stopDist() : Number.isFinite(R) ? 1.5 * R : 0;
+        const d = len3(toT), R = !sp && selected?.rec ? radiusPc(selected.rec) : NaN;
+        const dMin = so ? solar!.stopDist() : bh?.closest(T) ?? ( sp ? structs!.stopDist() : Number.isFinite(R) ? 1.5 * R : 0);
         const d1 = step > 0 ? Math.max(Math.min(d, dMin), d * Math.exp(-step * 0.5)) : d * Math.exp(-step * 0.5);
-        cam.pos = add3(T, mul3(sub3(cam.pos, T), d1 / d));
-      } else cam.pos = add3(cam.pos, mul3(forward(), moveSpeed() * step * 0.5));
+        placeCam(T, mul3(off(T), d1 / d));
+      } else moveCam(mul3(forward(), moveSpeed() * step * 0.5));
     }
   }
   // two fingers sliding together move the camera sideways: the plane at the selection's distance (else the nearest
@@ -937,9 +944,9 @@ async function main() {
     anim = null; flight = null;
     const { r, u } = basis();
     const T = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
-    const ref = T ? len3(sub3(cam.pos, T)) : len3(cam.pos) >= 1 ? len3(cam.pos) : Math.max(nearestBody(), 1e-12);
+    const ref = T ? len3(off(T)) : bh?.near() ? bh.nearest() : len3(cam.pos) >= 1 ? len3(cam.pos) : Math.max(nearestBody(), 1e-12);
     const s = ref * cam.fov / canvas.clientHeight;
-    cam.pos = add3(cam.pos, add3(mul3(r, -dx * s), mul3(u, dy * s)));
+    moveCam(add3(mul3(r, -dx * s), mul3(u, dy * s)));
   }
   document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.addEventListener("click", () => go(b.dataset.view!)));
 
@@ -1159,6 +1166,7 @@ async function main() {
     // surface, a probe), so one wheel notch or a second of W is the same share of the way from 1 AU to 1 kpc
     let near = nearestBody();
     if (selected && Number.isFinite(selected.pos[0])) { const ds = len3(sub3(cam.pos, selected.pos)); if (ds < 2) near = Math.min(near, Math.max(ds, 1e-8)); }
+    if (bh) near = Math.min(near, bh.nearest());
     return cam.speed * near * 0.25;
   }
   function nearestBody() { return solar ? solar.nearest(cam.pos) : len3(cam.pos); }
@@ -1267,8 +1275,12 @@ async function main() {
   structs = createStructures({
     camPos: () => cam.pos, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
-    jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
+    flyToHole, jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas, holeDrawn: (name) => bh?.drawn(name) ?? "", holeMark: (name) => bh?.mark(name) ?? 1, holeReach: (name) => bh?.reach(name) ?? 0,
     onLayers: () => buildMarkers(),
+  });
+  bh = createBlackHoles({
+    device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight, loaded: () => loaded,
+    splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs,
   });
   solar = createSolar({
     device, format, camPos: () => cam.pos, basis, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
@@ -1294,7 +1306,13 @@ async function main() {
   // ?debug: what the overlay costs, building the ops and painting them (smoothed), and how many ops
   const ovlMs = { build: 0, paint: 0, ops: 0 };
   (window as any).mwOverlay = ovlMs;
+  const overlayEl = document.getElementById("overlay") as HTMLCanvasElement;
+  let veiled = 0;
   function drawMarkers() {
+    // #76: near a black hole the stars are not where their names and lines would point, so the markers fade out
+    const veil = bh!.veil();
+    if (veil !== veiled) { overlayEl.style.opacity = String(1 - veil); veiled = veil; if (veil >= 1) { overlay.draw([]); structs!.letGo(); } }
+    if (veil >= 1) return;
     const m = viewProj(cam.pos, canvas.clientWidth / canvas.clientHeight);
     const C = look.key === "C";
     const stroke = C ? "rgba(150,180,255,0.35)" : "rgba(200,210,230,0.22)";
@@ -1405,6 +1423,7 @@ async function main() {
   const t0 = performance.now();
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
+  let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
 
   function frame(now: number) {
     resize();
@@ -1421,12 +1440,14 @@ async function main() {
     if (keys.has("w")) addv(f, v); if (keys.has("s")) addv(f, -v);
     if (keys.has("d")) addv(r, v); if (keys.has("a")) addv(r, -v);
     if (keys.has("e") || keys.has("r")) addv(u, v); if (keys.has("q") || keys.has("f")) addv(u, -v);
-    if (mv.some((x) => x)) { anim = null; cam.pos = add3(cam.pos, mv); }
+    if (mv.some((x) => x)) { anim = null; moveCam(mv); }
     // never farther than 200,000 light-years from the Sun (owner, 2026-12-20). Every way of moving (wheel, pinch, keys,
     // a drag round a star, a flight, a view) ends here before the frame is drawn, so the camera stops at the limit:
     // a step outward there comes back to the same place, and a step along it slides round the Sun
     { const d = len3(cam.pos); if (d > MAX_FROM_SUN) cam.pos = mul3(cam.pos, MAX_FROM_SUN / d); }
-    speedo.tick(cam.pos, dt);   // #60: every way of moving has moved the camera by here
+    bh!.sync();
+    // #60: every way of moving has moved the camera by here. Near a black hole the steps are measured from the hole
+    { const n = bh!.near(); if (n && wasNear?.hole === n.hole) { speedo.tick(wasNear.rel, 0); speedo.tick(n.rel, dt); } else speedo.tick(cam.pos, dt); wasNear = n; }
 
     const high: V3 = [f32(cam.pos[0]), f32(cam.pos[1]), f32(cam.pos[2])];
     const m = viewProj(high, W / H);
@@ -1434,7 +1455,7 @@ async function main() {
     ff[16] = high[0]; ff[17] = high[1]; ff[18] = high[2];
     if (look.exposureMode === "camera") exposure = cameraExposure();
     if (look.exposureMode === "control") exposure = controlExposure;
-    if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD(); syncExposureSlider(); }
+    if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD() * bh!.lift(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
     // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun
@@ -1461,18 +1482,21 @@ async function main() {
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
     enc.clearBuffer(spriteBuf);
+    // #76: near a black hole the frame's stars are the sky its light bends round, drawn aside first
+    const aside = bh!.begin(enc, fdata, gx, gy, W, H);
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
     cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); cp.dispatchWorkgroups(gx, gy);
     cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
     cp.end();
     const rp = enc.beginRenderPass({
-      colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
+      colorAttachments: [{ view: aside ?? ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       ...(tsQuery ? { timestampWrites: { querySet: tsQuery, endOfPassWriteIndex: 1 } } : {}),
     });
     rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3);
     if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
     solar!.draw(rp);
     rp.end();
+    if (aside) bh!.finish(enc, ctx.getCurrentTexture().createView());
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
@@ -1480,6 +1504,7 @@ async function main() {
     if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 16); }
     device.queue.submit([enc.finish()]);
     if (picked) readPick();
+    if (aside) bh!.after();
 
     if (hr) {
       hr.busy = true;
@@ -1504,7 +1529,7 @@ async function main() {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
-      speedo.setText(whereText(len3(cam.pos)));
+      speedo.setText(bh!.where() ?? whereText(len3(cam.pos)));
     }
     frameN++;
     requestAnimationFrame(frame);
@@ -1849,11 +1874,11 @@ async function main() {
     if (selected) faceTo(selected.pos);
   }
   function faceTo(target: V3) {
-    const d = len3(sub3(target, cam.pos));
-    if (d < 1e-12) return;
+    const d = len3(off(target));
+    if (d < (bh?.is(target) ? 1e-14 : 1e-12)) return;
     // within 0.05 pc (a planet, a probe) the look point starts at the target's own distance, not a parsec ahead
     const fromLook = add3(cam.pos, mul3(forward(), d < 0.05 ? d : Math.max(1, d)));
-    flight = { t0: performance.now(), dur: 600, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false };
+    flight = { t0: performance.now(), dur: 600, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, lookRel: add3(off(target), mul3(forward(), d < 0.05 ? d : Math.max(1, d))), fov0: cam.fov, fov1: cam.fov, move: false };
   }
   function radiusPc(r: Rec): number {
     // the same size the sprite pass draws: luminance from brightness, temperature from colour
@@ -1904,7 +1929,9 @@ async function main() {
 
   // ---------- the jump ----------
   // lift: how far above the centre the target ends, as a share of half the screen's height (a phone's low panel)
-  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean; lift?: number } = null;
+  let flight: null | { t0: number; dur: number; target: V3; fromPos: V3; toPos: V3; fromLook: V3; fov0: number; fov1: number; move: boolean; lift?: number;
+    // #76: the same places as offsets from the target, exact near a black hole
+    lookRel?: V3; fromRel?: V3; toRel?: V3 } = null;
   // on a phone a structure's panel or a star's sheet takes the bottom of the screen: what it describes is framed in
   // the middle of the part above it (owner, 2026-12-20)
   function lowPanelTop(): number | null {
@@ -1920,13 +1947,13 @@ async function main() {
   // turn so a target the panel would cover sits in the part above it; nothing when it is already there
   function nudgeIntoView(target: V3) {
     const lift = liftFor(), panelTop = lowPanelTop(); if (!lift || panelTop === null) return;
-    const { f, u } = basis(), d = sub3(target, cam.pos), z = dot3(d, f);
+    const { f, u } = basis(), d = mul3(off(target), -1), z = dot3(d, f);
     if (z > 0) {
       const y = canvas.clientHeight / 2 * (1 - dot3(d, u) / z / Math.tan(cam.fov / 2));
       if (y > 56 && y < panelTop - 24) return;
     }
-    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-6, len3(d))));
-    flight = { t0: performance.now(), dur: 700, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false, lift };
+    const ahead = mul3(forward(), bh?.is(target) ? len3(d) : Math.max(1e-6, len3(d))), fromLook = add3(cam.pos, ahead);
+    flight = { t0: performance.now(), dur: 700, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, lookRel: add3(off(target), ahead), fov1: cam.fov, move: false, lift };
   }
   function stopPoint(target: V3, at?: number): V3 {
     // stop on the Sun's side, close enough that the star dominates, never past the Sun
@@ -1956,6 +1983,17 @@ async function main() {
     const far = len3(sub3(target, cam.pos));
     flight = { t0: performance.now(), dur: 1800 + Math.min(2200, 500 * Math.log10(1 + far)), target, fromPos: [...cam.pos] as V3, toPos, fromLook, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true, lift: liftFor() };
   }
+  // #76: to a black hole, all the way in to where its bent light fills the view. Slower than a star's flight: it goes
+  // from a mark to a warped point to the whole thing over the last six powers of ten
+  function flyToHole(target: V3): boolean {
+    const from = off(target), toRel = bh?.arrive(target, from); if (!toRel) return false;
+    anim = null;
+    const dT = len3(from), ahead = mul3(forward(), dT < 0.05 ? dT : Math.max(1, dT));
+    const decades = Math.abs(Math.log10(dT / len3(toRel)));
+    flight = { t0: performance.now(), dur: 1500 + 540 * decades, target, fromPos: [...cam.pos] as V3, toPos: add3(target, toRel), fromLook: add3(cam.pos, ahead),
+      lookRel: add3(from, ahead), fromRel: from, toRel, fov0: cam.fov, fov1: 60 * Math.PI / 180, move: true, lift: liftFor() };
+    return true;
+  }
   // a constellation (double-click or search): fly back to the Sun, turn toward the figure and narrow the view to fit it
   function frameSky(dir: V3, halfAngle: number) {
     anim = null;
@@ -1972,22 +2010,26 @@ async function main() {
     if (!flight) return;
     const F = flight;
     const t = Math.min(1, (now - F.t0) / F.dur);
-    const e = t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    // into a black hole it slows all the way, so the last few powers of ten, where there is something to see, take half
+    // of it
+    const g = t < 0.25 ? t * t / 0.4375 : (t - 0.125) / 0.875;
+    const e = F.toRel ? 1 - Math.pow(1 - g, 2.2) : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
     const turn = Math.min(1, t / 0.35), et = 1 - Math.pow(1 - turn, 3); // look first, then go
     if (F.move) {
       // distance to the star falls in log, so long jumps rush then settle
-      const a = sub3(F.fromPos, F.target), b = sub3(F.toPos, F.target);
-      const ra = Math.max(len3(a), 1e-9), rb = Math.max(len3(b), 1e-9);
+      const a = F.fromRel ?? sub3(F.fromPos, F.target), b = F.toRel ?? sub3(F.toPos, F.target), least = F.toRel ? 1e-14 : 1e-9;
+      const ra = Math.max(len3(a), least), rb = Math.max(len3(b), least);
       const r = Math.exp(Math.log(ra) + (Math.log(rb) - Math.log(ra)) * e);
       const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
-      cam.pos = add3(F.target, mul3(dir, r));
+      placeCam(F.target, mul3(dir, r));
     }
-    const L = add3(mul3(F.fromLook, 1 - et), mul3(F.target, et));
+    // where to look, from the camera: the look point slides from where it was to the target
+    const L = sub3(mul3(F.lookRel ?? sub3(F.fromLook, F.target), 1 - et), off(F.target));
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
     // a lift tips the view down, so the target ends above the centre
     const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
-    if (len3(sub3(L, cam.pos)) > 1e-9) { lookAt(L); tip(et); }
-    if (t >= 1) { lookAt(F.target); tip(1); flight = null; }
+    if (len3(L) > (bh?.is(F.target) ? 1e-14 : 1e-9)) { lookAlong(L); tip(et); }
+    if (t >= 1) { lookAlong(mul3(off(F.target), -1)); tip(1); flight = null; }
   }
 
   // ---------- clicking a star ----------
@@ -2034,6 +2076,7 @@ async function main() {
   let flyWhenReady = false;
   // a pick still on the GPU belongs to this double-click: wait for it, or the flight goes to the previous selection
   const double = (x: number, y: number, touch: boolean) => {
+    if (bh!.veil() > 0.5) { flyToHole(bh!.near()!.hole.c); return; }
     if (solar?.dblclick(x, y, touch ? 24 : 12)) return;
     if (structs!.dblclick()) return;
     flyWhenReady = true;
@@ -2053,7 +2096,8 @@ async function main() {
     const touch = e.pointerType === "touch", slop = touch ? 12 : 5;
     if (touch) touchedAt = performance.now();
     if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < slop && performance.now() - downAt.t < 400) {
-      if (solar?.click(e.clientX, e.clientY, touch ? 24 : 12)) { /* a planet, a probe or a heliopause crossing */ }
+      if (bh!.veil() > 0.5) structs!.choose(bh!.near()!.hole.name);   // #76: what is behind it is not where it looks to be
+      else if (solar?.click(e.clientX, e.clientY, touch ? 24 : 12)) { /* a planet, a probe or a heliopause crossing */ }
       else if (structs!.click()) { solar?.release(); closeCard(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
       else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
       if (touch) {
@@ -2205,7 +2249,7 @@ async function main() {
       { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
     ]],
     ["Toward the centre", [
-      { name: "Galactic centre", kind: "arms", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
+      { name: "Galactic centre", kind: "bh", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
     ]],
     ["The halo", [
       { name: "Omega Centauri", kind: "glob", line: "The most massive globular cluster in the Milky Way, about 3.6 million times the Sun's mass" },
@@ -2246,7 +2290,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; } }; // for headless checks
+  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get bh() { return bh; }, off, placeCam, flyToHole, lookAlong }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);
