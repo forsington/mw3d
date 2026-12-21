@@ -93,9 +93,31 @@ function aBundle(id: string) {
   return s + apexGlow(id);
 }
 
-const TAKES: Take[] = [{ key: "A", name: "Jump", draw: jump }, { key: "B", name: "Streaks", draw: streak },
-  { key: "C", name: "Galaxy at speed", draw: spiral }, { key: "D", name: "Atlas A", draw: monogram },
-  { key: "E", name: "A of light", draw: aFan }, { key: "F", name: "Jump A", draw: aBurst }, { key: "G", name: "Streaked A", draw: aBundle }];
+// H to K (owner: "amateurish and cluttered"): flat, solid, one colour, a few shapes. The streak is a wedge: a point at
+// one end, wide at the other, the way a star stretches in the jump
+const BLACK = (_: string) => `<rect width="100" height="100" fill="#000"/>`;
+const wedge = (ax: number, ay: number, bx: number, by: number, w: number, level = false) => {
+  // level: the wide end cut along the baseline, like a letter's foot; else square to the streak
+  if (level) return `<path d="M${ax} ${ay} L${bx - w / 2} ${by} L${bx + w / 2} ${by} Z" fill="#fff"/>`;
+  const dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy), nx = -dy / l * w / 2, ny = dx / l * w / 2;
+  return `<path d="M${ax} ${ay} L${bx + nx} ${by + ny} L${bx - nx} ${by - ny} Z" fill="#fff"/>`;
+};
+// H. Wedge A: two streaks meeting at a point
+const wedgeA = (id: string) => BLACK(id) + wedge(50, 14, 25, 86, 13, true) + wedge(50, 14, 75, 86, 13, true);
+// I. A with a star: the same A, a star in its arch
+const starA = (id: string) => wedgeA(id) + `<circle cx="50" cy="68" r="5.5" fill="#fff"/>`;
+// J. Lightspeed: the jump, flat: streaks out of a dark centre
+function burst(id: string) {
+  let s = BLACK(id);
+  for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2 + Math.PI / 12, r0 = i % 2 ? 22 : 16, r1 = i % 2 ? 40 : 46;
+    s += wedge(50 + Math.cos(a) * r0, 50 + Math.sin(a) * r0, 50 + Math.cos(a) * r1, 50 + Math.sin(a) * r1, i % 2 ? 4.5 : 6.5); }
+  return s;
+}
+// K. The A, one leg a streak: the right leg runs on past the A, as if it is jumping
+const jumpA = (id: string) => BLACK(id) + wedge(50, 14, 27, 86, 12, true) + wedge(50, 14, 100, 100, 15);
+
+const TAKES: Take[] = [{ key: "H", name: "Wedge A", draw: wedgeA }, { key: "I", name: "A with a star", draw: starA },
+  { key: "J", name: "Lightspeed", draw: burst }, { key: "K", name: "Leaping A", draw: jumpA }];
 let n = 0;
 const svg = (t: Take) => `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">${t.draw("lg" + n++)}</svg>`;
 
@@ -115,6 +137,6 @@ if (door && land) {
   door.insertAdjacentHTML("afterbegin", `<div class="logo"></div>`);
   land.insertAdjacentHTML("beforeend", `<div class="logos">${TAKES.map((t) => `<button data-k="${t.key}" title="${t.key}. ${t.name}">${svg(t)}<span>${t.key}. ${t.name}</span></button>`).join("")}</div>`);
   land.querySelectorAll<HTMLButtonElement>(".logos button").forEach((b) => (b.onclick = () => show(b.dataset.k!)));
-  let k = "A"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "A"; } catch { /* private mode */ }
+  let k = "H"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "H"; } catch { /* private mode */ }
   show(k);
 }
