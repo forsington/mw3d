@@ -6,6 +6,7 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
+import "./logos";   // PROTOTYPE: the logo takes on the landing page
 import { createSheet, drawnSize, pubReady, starSize, SIZE_T } from "./sheet";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
@@ -91,6 +92,14 @@ const len3 = (a: V3) => Math.hypot(a[0], a[1], a[2]);
 const norm3 = (a: V3): V3 => mul3(a, 1 / (len3(a) || 1));
 const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// from one direction to another along the shorter way round, evenly; straight back, round any side
+function slerp3(a: V3, b: V3, t: number): V3 {
+  const w = Math.acos(Math.max(-1, Math.min(1, dot3(a, b))));
+  if (w < 1e-6) return b;
+  if (Math.PI - w < 1e-3) { const p = norm3(cross3(a, Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])); return add3(mul3(a, Math.cos(Math.PI * t)), mul3(p, Math.sin(Math.PI * t))); }
+  const s = Math.sin(w);
+  return add3(mul3(a, Math.sin((1 - t) * w) / s), mul3(b, Math.sin(t * w) / s));
+}
 const f32 = Math.fround;
 
 // ---------- camera ----------
@@ -2160,7 +2169,8 @@ async function main() {
     // of it
     const g = t < 0.25 ? t * t / 0.4375 : (t - 0.125) / 0.875;
     const e = F.toRel ? 1 - Math.pow(1 - g, 2.2) : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-    const turn = Math.min(1, t / 0.35), et = 1 - Math.pow(1 - turn, 3); // look first, then go
+    // look first, then go. Into a black hole the distance falls fast early, so the turn is over sooner
+    const turn = Math.min(1, t / (F.toRel ? 0.2 : 0.35)), et = 1 - Math.pow(1 - turn, 3);
     if (F.move) {
       // distance to the star falls in log, so long jumps rush then settle
       const a = F.fromRel ?? sub3(F.fromPos, F.target), b = F.toRel ?? sub3(F.toPos, F.target), least = F.toRel ? 1e-14 : 1e-13;
@@ -2169,8 +2179,10 @@ async function main() {
       const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
       placeCam(F.target, mul3(dir, r));
     }
-    // where to look, from the camera: the look point slides from where it was to the target
-    const L = sub3(mul3(F.lookRel ?? sub3(F.fromLook, F.target), 1 - et), off(F.target));
+    // where to look: the view turns evenly from where it looked to the target. (It slid a look point across the whole
+    // trip, which near a far target looked away until the end of the turn, then snapped round: owner, 2026-12-21)
+    const from = norm3(F.lookRel && F.fromRel ? sub3(F.lookRel, F.fromRel) : sub3(F.fromLook, F.fromPos));
+    const L = slerp3(from, norm3(mul3(off(F.target), -1)), et);
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
     // a lift tips the view down, so the target ends above the centre
     const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
@@ -2480,7 +2492,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

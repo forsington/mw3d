@@ -46,3 +46,14 @@ html.filling .ui, html.filling #overlay { visibility: hidden; }
   color: #c9d0db; font-size: 14px; line-height: 1.45; }
 #failed p { margin: 0 0 12px; }
 #failed button { font-size: 14px; padding: 6px 14px; }
+
+/* PROTOTYPE (2026-12-21): the logo beside the title, and the four takes to pick from */
+#landing .logo { width: 84px; height: 84px; margin-bottom: 16px; border-radius: 20px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,0.12); }
+#landing .logo svg { display: block; width: 100%; height: 100%; }
+#landing .logos { position: absolute; z-index: 2; top: 18px; right: 18px; display: flex; gap: 10px; }
+#landing .logos button { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px; border-radius: 12px; font: 12px Oxanium, sans-serif;
+  color: #9aa3b0; background: rgba(0,0,0,0.55); border: 1px solid rgba(255,255,255,0.12); cursor: pointer; }
+#landing .logos button svg { width: 64px; height: 64px; border-radius: 14px; }
+#landing .logos button.on { color: #fff; border-color: rgba(255,255,255,0.6); }
+@media (max-width: 700px) { #landing .logos { left: 12px; right: 12px; top: 12px; justify-content: space-between; gap: 6px; }
+  #landing .logos button { padding: 6px; } #landing .logos button svg { width: 52px; height: 52px; } #landing .logos button span { display: none; } }
