@@ -891,7 +891,7 @@ async function main() {
     const T0 = solar?.pivot() ?? structs?.pivot() ?? (selected && Number.isFinite(selected.pos[0]) ? selected.pos : null);
     const T = T0 && onScreen(T0, canvas.clientWidth / Math.max(1, canvas.clientHeight)) ? T0 : null;
     const v = T ? sub3(cam.pos, T) : null;
-    if (T && v && len3(v) > 1e-9) {
+    if (T && v && len3(v) > 1e-13) {
       // a star is selected: dragging pivots the view round it, keeping the distance
       // the view turns with the orbit by the same angles, so it never snaps to the star (that was the flash)
       const r = len3(v);
@@ -1269,20 +1269,21 @@ async function main() {
     maxQ: () => qFromRel(relFromSlider(sliderPos)), loaded: () => Math.min(loaded, budget.limit), starCount: () => IN_FILE, forward,
     jump: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; }, frameSky, canvas,
     onLayers: () => buildMarkers(),
+    over: (x, y) => solar?.over(x, y) ?? false, blocks: (b) => solar?.blocks(b) ?? false,
   });
   solar = createSolar({
     device, format, camPos: () => cam.pos, basis, fov: () => cam.fov, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     pixels: () => [W, H],
     fly: (t, at) => { const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(t, at); cardLook = c; },
-    face: (t) => { faceTo(t); nudgeIntoView(t); },
-    onPick: () => { structs?.escape(); closeCard(); },
+    face: (t) => { faceTo(t); nudgeIntoView(t); }, nudge: (t) => nudgeIntoView(t), tag: document.getElementById("tag")!,
+    onPick: () => { structs?.escape(); hideUnplaced(); closeCard(); tagSide = "R"; },
   });
   function project(p: V3, m: Float64Array): [number, number] | null {
     const x = p[0] - cam.pos[0], y = p[1] - cam.pos[1], z = p[2] - cam.pos[2];
     const cx = m[0] * x + m[4] * y + m[8] * z + m[12];
     const cy = m[1] * x + m[5] * y + m[9] * z + m[13];
     const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-    if (cw <= 1e-9) return null;
+    if (cw <= 1e-14) return null;   // behind the camera. The floor is below a kilometre: beside a planet everything is that near
     return [(cx / cw * 0.5 + 0.5) * canvas.clientWidth, (0.5 - cy / cw * 0.5) * canvas.clientHeight];
   }
   function polyline(pts: V3[], m: Float64Array) {
@@ -1366,6 +1367,7 @@ async function main() {
         if (!tagEl.classList.contains("hidden")) placeTag(q, ring);
       }
     }
+    { const a = solar!.at(); if (a && !tagEl.classList.contains("hidden")) placeTag([a.x, a.y], a.r); }   // a picked planet's card, the same way
     const tP = performance.now();
     overlay.draw(out, solar!.holes());
     ovlMs.paint = ovlMs.paint * 0.95 + (performance.now() - tP) * 0.05; ovlMs.ops = out.length;
@@ -1504,22 +1506,21 @@ async function main() {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
       perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
-      speedo.setText(whereText(len3(cam.pos)));
+      speedo.setDistance(...whereText(len3(cam.pos)));
     }
     frameN++;
     requestAnimationFrame(frame);
   }
 
-  // 1.2 (#58): near the Sun the distance is in AU and the time light takes. "At the Sun" only within 0.05 AU (ten of
-  // its radii): Mercury, the nearest planet, is never closer than 0.31 AU
-  function whereText(pc: number) {
+  // 1.2 (#58): near the Sun the distance is in AU and the time light takes. The number and what follows it, apart:
+  // they sit in two columns, over the speed (#60)
+  function whereText(pc: number): [string, string] {
     const ly = pc * PC_IN_LY, au = pc / AU_PC;
-    if (au < 0.05) return "At the Sun";
     if (ly < 0.05) {
-      const h = au / LIGHT_HOUR_AU, lt = h < 1 ? `${(h * 60).toFixed(1)} light-minutes` : `${h < 100 ? h.toFixed(1) : Math.round(h).toLocaleString("en")} light-hours`;
-      return `${au < 10 ? au.toFixed(2) : au < 1000 ? au.toFixed(1) : Math.round(au).toLocaleString("en")} AU from the Sun, ${lt}`;
+      const h = au / LIGHT_HOUR_AU, lt = h * 60 < 1 ? `${(h * 3600).toFixed(1)} light-seconds` : h < 1 ? `${(h * 60).toFixed(1)} light-minutes` : `${h < 100 ? h.toFixed(1) : Math.round(h).toLocaleString("en")} light-hours`;
+      return [au < 0.1 ? au.toFixed(3) : au < 10 ? au.toFixed(2) : au < 1000 ? au.toFixed(1) : Math.round(au).toLocaleString("en"), `AU from the Sun, ${lt}`];
     }
-    return `${ly < 100 ? ly.toFixed(1) : Math.round(ly).toLocaleString("en")} light-years from the Sun`;
+    return [ly < 100 ? ly.toFixed(1) : Math.round(ly).toLocaleString("en"), "light-years from the Sun"];
   }
   // exposure that follows the camera: the brightest 0.2 % of the screen lands near white
   function autoExpose(h: Uint32Array) {
@@ -1925,7 +1926,7 @@ async function main() {
       const y = canvas.clientHeight / 2 * (1 - dot3(d, u) / z / Math.tan(cam.fov / 2));
       if (y > 56 && y < panelTop - 24) return;
     }
-    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-6, len3(d))));
+    const fromLook = add3(cam.pos, mul3(forward(), Math.max(1e-13, len3(d))));
     flight = { t0: performance.now(), dur: 700, target, fromPos: [...cam.pos] as V3, toPos: [...cam.pos] as V3, fromLook, fov0: cam.fov, fov1: cam.fov, move: false, lift };
   }
   function stopPoint(target: V3, at?: number): V3 {
@@ -1977,7 +1978,7 @@ async function main() {
     if (F.move) {
       // distance to the star falls in log, so long jumps rush then settle
       const a = sub3(F.fromPos, F.target), b = sub3(F.toPos, F.target);
-      const ra = Math.max(len3(a), 1e-9), rb = Math.max(len3(b), 1e-9);
+      const ra = Math.max(len3(a), 1e-13), rb = Math.max(len3(b), 1e-13);
       const r = Math.exp(Math.log(ra) + (Math.log(rb) - Math.log(ra)) * e);
       const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
       cam.pos = add3(F.target, mul3(dir, r));
@@ -1986,7 +1987,7 @@ async function main() {
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
     // a lift tips the view down, so the target ends above the centre
     const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
-    if (len3(sub3(L, cam.pos)) > 1e-9) { lookAt(L); tip(et); }
+    if (len3(sub3(L, cam.pos)) > 1e-13) { lookAt(L); tip(et); }
     if (t >= 1) { lookAt(F.target); tip(1); flight = null; }
   }
 

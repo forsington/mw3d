@@ -72,7 +72,8 @@ export const TAKES = [
 type TakeKey = (typeof TAKES)[number]["key"];
 
 // a label from the markers (star names, the Sun, distance rings), placed with the structures' labels
-export type MarkerLabel = { text: string; x: number; y: number; prio: number; fill: string; size: number };
+// front: on something in the solar system, so a planet's disc never hides it (solar.ts leaves out the ones behind one)
+export type MarkerLabel = { text: string; x: number; y: number; prio: number; fill: string; size: number; front?: boolean };
 
 type Item = {
   id: number; kind: Kind; name: string; also: string; c: V3;
@@ -114,6 +115,8 @@ export type Ctx = {
   canvas: HTMLCanvasElement;
   // a kind was switched on or off here (K, or a search for a hidden kind): the Show list redraws
   onLayers(): void;
+  over?(x: number, y: number): boolean;     // a planet or a probe is under this point
+  blocks?(b: Box): boolean;                 // a planet's disc covers part of this box
 };
 
 const FAMOUS = new Set([
@@ -177,7 +180,7 @@ export function createStructures(ctx: Ctx) {
   // panels floating over the sky (the star's tag, the structure's info) keep labels out from under them
   function obstacles(): Box[] {
     const out: Box[] = [];
-    for (const id of ["tag", "sinfo"]) {
+    for (const id of ["tag", "sinfo", "where"]) {
       const el = document.getElementById(id);
       if (!el || el.classList.contains("hidden")) continue;
       const r = el.getBoundingClientRect();
@@ -785,7 +788,9 @@ export function createStructures(ctx: Ctx) {
     }
 
     // ----- hover: the nearest anchor, then the smallest zone under the pointer, then a line or curve -----
-    const [mx, my] = mouse;
+    // a planet under the pointer hides what lies behind it
+    const over = ctx.over?.(mouse[0], mouse[1]) ?? false;
+    const [mx, my] = over ? [-1e4, -1e4] : mouse;
     let best: Item | null = null, bestScore = Infinity;
     for (const h of hits) {
       const dd = Math.hypot(h.x - mx, h.y - my);
@@ -805,7 +810,7 @@ export function createStructures(ctx: Ctx) {
 
     // ----- labels: ranked, placed in screen space, never overlapping (ticket #30) -----
     type Cand = { key: string; text: string; it: Item | null; x: number; y: number; anchor: "start" | "middle"; size: number;
-      italic: boolean; caps: boolean; fill: string; op: number; rank: number; ok: boolean; px: number; w: number; box: Box };
+      italic: boolean; caps: boolean; fill: string; op: number; rank: number; ok: boolean; px: number; w: number; box: Box; front?: boolean };
     const now = performance.now(), dt = Math.min(0.1, (now - lastDraw) / 1000); lastDraw = now;
     const base = zones === "A" ? 0.75 : zones === "B" ? 0.7 : 0.5;
     const cands: Cand[] = [];
@@ -814,7 +819,9 @@ export function createStructures(ctx: Ctx) {
       const x0 = c.anchor === "middle" ? c.x - w / 2 : c.x, y0 = c.y - c.size;
       // wholly on screen, or not at all: a name cut by the edge reads as a different word
       if (x0 < 4 || x0 + w > W - 4 || y0 < 4 || c.y + 3 > H - 4) return;
-      cands.push({ ...c, w, box: [x0, y0, x0 + w, c.y + 3] });
+      const box: Box = [x0, y0, x0 + w, c.y + 3];
+      if (!c.front && ctx.blocks?.(box)) return;   // behind a planet's disc
+      cands.push({ ...c, w, box });
     };
     for (const L of labels) {
       const F = focus(L.it), st = labelState.get(L.it.name.toLowerCase());
@@ -829,7 +836,7 @@ export function createStructures(ctx: Ctx) {
     for (const m of markerLabels) {
       const rgba = m.fill.match(/[\d.]+/g)!.map(Number);
       add({ key: m.text.toLowerCase(), text: m.text, it: null, x: m.x, y: m.y, anchor: "start", size: m.size, italic: false, caps: false,
-        fill: rgba.slice(0, 3).join(","), op: rgba[3] ?? 1, rank: m.prio, ok: true, px: 0 });
+        fill: rgba.slice(0, 3).join(","), op: rgba[3] ?? 1, rank: m.prio, ok: true, px: 0, front: m.front });
     }
     // one label per name: the Hyades as a cluster and as an association, Orion as a figure and as a cloud
     const seenKey = new Map<string, Cand>();
@@ -873,7 +880,7 @@ export function createStructures(ctx: Ctx) {
       if (vis <= 0.001) continue;
       const op = c.op * vis;
       txt.push({ t: "text", x: c.x, y: c.y, text: c.text, size: c.size, anchor: c.anchor, italic: c.italic, caps: c.caps,
-        fill: `rgba(${c.fill},${op.toFixed(3)})`, halo: `rgba(0,0,0,${(op * 0.55).toFixed(3)})` });
+        fill: `rgba(${c.fill},${op.toFixed(3)})`, halo: `rgba(0,0,0,${(op * 0.55).toFixed(3)})`, front: c.front });
       const [x0, y0, x1, y1] = c.box;
       if (c.it && vis > 0.5 && mx >= x0 - 4 && mx <= x1 + 4 && my >= y0 - 4 && my <= y1 + 4) labelHit = c.it;
     }
@@ -882,10 +889,9 @@ export function createStructures(ctx: Ctx) {
     if (labelHit) best = labelHit;   // the name under the pointer is what you meant
     (window as any).mwLabels = // for headless checks
       ranked.map((c) => [c.text, Math.round(c.x), Math.round(c.y), Math.round(c.rank), Math.round(c.px), keep.has(c.key)]);
-    if (best !== hovered) {
-      hovered = best;
-      ctx.canvas.style.cursor = hovered ? "pointer" : "";
-    }
+    if (best !== hovered) hovered = best;
+    const cur = hovered || over ? "pointer" : "";
+    if (ctx.canvas.style.cursor !== cur) ctx.canvas.style.cursor = cur;
     if (hovered && !touching) {
       tipEl.innerHTML = `<b>${esc(hovered.name)}</b><div>${kindOne(hovered)}, ${esc(oneLine(hovered))}</div>`;
       tipEl.classList.remove("hidden");

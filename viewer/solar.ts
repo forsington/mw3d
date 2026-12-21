@@ -4,9 +4,12 @@
 // an hour, which would drift under a camera parked beside it).
 import { AU_PC, KM_PC, LIGHT_HOUR_AU, PLANETS, PROBES, CROSSINGS, julian, planetPc, orbitPc, bodyAxes, probePc,
   probeKmS, eclAuToGalPc, type V3, type Planet } from "./ephem";
+import { MOON_KM, MOON_SHARE, moonPc, moonOrbitPc, moonAxes } from "./moon";
 import type { Op } from "./overlay";
 import type { MarkerLabel } from "./structures";
+import { toLens, covers, box, ellipse, polygon, outline, type Lens } from "./silhouette";
 import earthUrl from "./planets/earth.jpg?url";
+import moonUrl from "./planets/moon.jpg?url";
 import mercuryUrl from "./planets/mercury.jpg?url";
 import marsUrl from "./planets/mars.jpg?url";
 import jupiterUrl from "./planets/jupiter.jpg?url";
@@ -20,11 +23,12 @@ const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 // NASA's maps, one per planet; Venus and Uranus show no markings in visible light, so they are their colour
 // (what Venus's cloud tops and Uranus's haze look like to Mariner 10 and Voyager 2)
 const MAPS: Record<string, string | null> = {
-  Mercury: mercuryUrl, Venus: null, Earth: earthUrl, Mars: marsUrl, Jupiter: jupiterUrl, Saturn: saturnUrl, Uranus: null, Neptune: neptuneUrl,
+  Mercury: mercuryUrl, Venus: null, Earth: earthUrl, Moon: moonUrl, Mars: marsUrl, Jupiter: jupiterUrl, Saturn: saturnUrl, Uranus: null, Neptune: neptuneUrl,
 };
 export const MAP_CREDITS: [string, string][] = [
   ["Mercury", "MESSENGER global mosaic, PIA16298 (NASA/Johns Hopkins University Applied Physics Laboratory/Carnegie Institution of Washington)"],
   ["Earth", "Blue Marble Next Generation, December (NASA Earth Observatory, Reto Stöckli)"],
+  ["Moon", "CGI Moon Kit (NASA's Scientific Visualization Studio), from Lunar Reconnaissance Orbiter images"],
   ["Mars", "NASA 3D Resources, Mars (Viking colour mosaic)"],
   ["Jupiter", "Cassini's map of Jupiter, PIA07782 (NASA/JPL/Space Science Institute)"],
   ["Saturn", "NASA 3D Resources, Saturn, its colour toned down toward Cassini's true-colour views"],
@@ -36,6 +40,7 @@ export const MAP_CREDITS: [string, string][] = [
 const SATURN_RINGS: [number, number, number][] = [[74658, 92000, 0.12], [92000, 117580, 0.85], [117580, 122170, 0.08], [122170, 136775, 0.55]];
 const RING_OUT = 136775 / 58232;
 
+const crossName = (c: { probe: string }) => `Heliopause, ${c.probe}`;
 export type SolarHit = { kind: "planet" | "probe" | "crossing"; i: number };
 type Ctx = {
   device: GPUDevice; format: GPUTextureFormat;
@@ -43,7 +48,9 @@ type Ctx = {
   width: () => number; height: () => number;   // CSS pixels
   pixels: () => [number, number];               // the canvas in device pixels
   fly: (target: V3, at: number) => void; face: (target: V3) => void;
+  nudge: (target: V3) => void;                  // keep it clear of a phone's low panel
   onPick: () => void;   // a solar object was picked: close the star card and the structure panel
+  tag: HTMLElement;     // the small card beside a picked star; a picked planet gets the same one
 };
 
 const SHADER = /* wgsl */`
@@ -145,10 +152,26 @@ fn lin(c: vec3f) -> vec3f { return pow(c, vec3f(2.2)); }
 
 export function createSolar(ctx: Ctx) {
   const jd = julian(Date.now());
-  const planets = PLANETS.map((p) => ({ p, pos: planetPc(p, jd), Rpc: p.radiusKm * KM_PC, axes: bodyAxes(p, jd), orbit: orbitPc(p, jd) }));
+  // round: the middle of its orbit; a: the orbit's size, parsecs; from: how wide the orbit is on screen (CSS pixels)
+  // before the body and its orbit show
+  type Body = { p: Pick<Planet, "name" | "radiusKm" | "colour" | "periodYr" | "dayHours">; pos: V3; Rpc: number;
+    axes: { x: V3; y: V3; z: V3 }; orbit: V3[]; round: V3; a: number; from: number };
+  const planets: Body[] = PLANETS.map((p) => ({ p, pos: planetPc(p, jd), Rpc: p.radiusKm * KM_PC, axes: bodyAxes(p, jd), orbit: orbitPc(p, jd),
+    round: [0, 0, 0], a: p.el[0] * AU_PC, from: 18 }));
+  // the Moon, last. JPL's elements place the point the Earth and the Moon swing round, so the Earth sits a little off it
+  const EARTH = PLANETS.findIndex((p) => p.name === "Earth"), MOON = PLANETS.length;
+  {
+    const E = planets[EARTH], m = moonPc(jd);
+    E.pos = E.pos.map((v, i) => v - m[i] * MOON_SHARE) as V3;
+    const at = (v: V3) => v.map((x, i) => x + E.pos[i]) as V3;
+    planets.push({ p: { name: "Moon", radiusKm: MOON_KM, colour: [176, 172, 166], periodYr: 27.3217 / 365.25, dayHours: 27.3217 * 24 },
+      pos: at(m), Rpc: MOON_KM * KM_PC, axes: moonAxes(jd), orbit: moonOrbitPc(jd).map(at), round: E.pos, a: 384400 * KM_PC, from: 40 });
+  }
   const probes = PROBES.map((p) => ({ p, pos: probePc(p, jd) }));
   const crossings = CROSSINGS.map((c) => ({ c, pos: eclAuToGalPc(c.pos) }));
-  let picked: SolarHit | null = null, owns = false;
+  let picked: SolarHit | null = null, more = false;
+  // where the picked one is on screen, and how far out its ring reaches
+  let at: { x: number; y: number; r: number } | null = null;
 
   // ---------- the GPU side: one quad per planet near enough to show a disc ----------
   const { device } = ctx;
@@ -163,8 +186,8 @@ export function createSolar(ctx: Ctx) {
   });
   const viewBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const BALL = 112;   // bytes per Ball
-  const ballBuf = device.createBuffer({ size: BALL * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const withMap = PLANETS.filter((p) => MAPS[p.name]).map((p) => p.name);
+  const ballBuf = device.createBuffer({ size: BALL * planets.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const withMap = planets.map((P) => P.p.name).filter((n) => MAPS[n]);
   const MW = 1024, MH = 512;
   const tex = device.createTexture({ size: [MW, MH, withMap.length], format: "rgba8unorm",
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
@@ -191,30 +214,28 @@ export function createSolar(ctx: Ctx) {
     const s = Math.min(R / Math.max(d, 1e-30), 0.999);
     return s / Math.sqrt(1 - s * s) / Math.tan(ctx.fov() / 2) * ctx.height() / 2;
   };
+  function lens(): Lens {
+    const { r, u, f } = ctx.basis(), w = ctx.width(), h = ctx.height();
+    return { r, u, f, w, h, focal: h / 2 / Math.tan(ctx.fov() / 2) };
+  }
+  // Saturn's outline takes its rings in
+  const outer = (P: (typeof planets)[number]) => P.Rpc * (P.p.name === "Saturn" ? RING_OUT : 1);
   let drawCount = 0;
   // before the frame's render pass: which planets show a disc, and their quads
   function update() {
-    const cam = ctx.camPos(), { f, r, u } = ctx.basis(), W = ctx.width(), H = ctx.height();
+    const cam = ctx.camPos(), L = lens(), { r, u, f, w: W, h: H } = L;
     const th = Math.tan(ctx.fov() / 2), aspect = W / Math.max(1, H);
-    const data = new ArrayBuffer(BALL * 8), fl = new Float32Array(data);
+    const data = new ArrayBuffer(BALL * planets.length), fl = new Float32Array(data);
     let n = 0;
-    for (const P of planets) {
-      const rel = sub3(P.pos, cam), d = len3(rel);
-      const ext = P.p.name === "Saturn" ? RING_OUT : 1;
-      const px = pxRadius(P.Rpc * ext, d);
-      if (px < 1.5 || d < P.Rpc * 1.0001) continue;
-      if (dot3(rel, f) <= -P.Rpc * ext) continue;   // behind
+    // farthest first, so the Moon passes in front of the Earth and behind it
+    const order = planets.map((P) => { const rel = sub3(P.pos, cam); return { P, rel, d: len3(rel) }; }).sort((a, b) => b.d - a.d);
+    for (const { P, rel, d } of order) {
+      if (pxRadius(outer(P), d) < 1.5 || d < P.Rpc * 1.0001) continue;
+      // the quad: the box round the outline (the shader cuts the disc)
+      const q = box(L, toLens(L, rel), outer(P));
+      if (!q) continue;
       if (!loading && withMap.length) loadMaps();
-      // the quad: the ball's bounding circle on screen, in clip space (a generous square; the shader cuts the disc)
-      const z = dot3(rel, f);
-      let rect: [number, number, number, number];
-      if (z <= P.Rpc * ext * 1.05) rect = [-1, -1, 1, 1];
-      else {
-        const cx = dot3(rel, r) / z / (th * aspect), cy = dot3(rel, u) / z / th;
-        const rr = (px / (H / 2)) * 1.15;   // clip units, vertical; horizontal is divided by the aspect
-        rect = [cx - rr / aspect, cy - rr, cx + rr / aspect, cy + rr];
-        if (rect[0] > 1 || rect[2] < -1 || rect[1] > 1 || rect[3] < -1) continue;
-      }
+      const rect = [q[0] / W * 2 - 1, 1 - q[3] / H * 2, q[2] / W * 2 - 1, 1 - q[1] / H * 2];
       const o = n * BALL / 4, k = 1 / P.Rpc, sun = len3(P.pos) > 0 ? P.pos.map((v) => -v / len3(P.pos)) : [0, 0, 1];
       const layer = withMap.indexOf(P.p.name);
       fl.set([rel[0] * k, rel[1] * k, rel[2] * k, P.p.name === "Saturn" ? 1 : P.p.name === "Earth" ? 2 : 0], o);
@@ -242,38 +263,63 @@ export function createSolar(ctx: Ctx) {
   const css = (c: number[], a: number) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
   let marks: { hit: SolarHit; x: number; y: number }[] = [];
   // the discs on screen: the overlay paints nothing inside them, and what lies behind one is not marked
-  let holes: { x: number; y: number; r: number; d: number }[] = [];
-  const hidden = (q: [number, number], d: number) => holes.some((h) => h.d < d && Math.hypot(q[0] - h.x, q[1] - h.y) < h.r + 2);
+  type Hole = { i: number; c: V3; R: number; d: number; poly: [number, number][]; ring?: [number, number][] };
+  let holes: Hole[] = [], eye: Lens = lens();
+  const hidden = (q: [number, number], d: number) => holes.some((h) => h.d < d && covers(eye, h.c, h.R, q[0], q[1], 2));
   function ops(project: (p: V3) => [number, number] | null, path: (pts: V3[]) => string, labels: MarkerLabel[]): Op[] {
     const out: Op[] = [];
     marks = [];
     const cam = ctx.camPos(), dSun = len3(cam), H = ctx.height();
     const focal = H / 2 / Math.tan(ctx.fov() / 2);
-    holes = [];
-    for (const P of planets) {
-      const d = len3(sub3(P.pos, cam)), r = pxRadius(P.Rpc, d), q = r > 2.5 ? project(P.pos) : null;
-      if (q) holes.push({ x: q[0], y: q[1], r: r * 0.985, d });
+    holes = []; eye = lens();
+    for (const [i, P] of planets.entries()) {
+      const rel = sub3(P.pos, cam), d = len3(rel), c = toLens(eye, rel);
+      if (pxRadius(P.Rpc, d) < 2.5 || !box(eye, c, outer(P))) continue;
+      const h: Hole = { i, c, R: P.Rpc, d, poly: polygon(eye, outline(eye, c, P.Rpc, 0.6)) };
+      // Saturn's rings hide what lies behind them too
+      if (P.p.name === "Saturn") {
+        const x = toLens(eye, P.axes.x), y = toLens(eye, P.axes.y), R = P.Rpc * RING_OUT;
+        h.ring = polygon(eye, Array.from({ length: 180 }, (_, k) => { const g = k / 90 * Math.PI, cg = Math.cos(g) * R, sg = Math.sin(g) * R;
+          return [0, 1, 2].map((j) => c[j] + x[j] * cg + y[j] * sg) as V3; }));
+      }
+      holes.push(h);
     }
     // an orbit shows once it is more than a few dozen pixels across; each planet with it
     for (const [i, P] of planets.entries()) {
-      const a = P.p.el[0] * AU_PC, span = a / Math.max(dSun, 1e-30) * focal;
-      if (span < 18) continue;
-      const fade = Math.min(1, (span - 18) / 30);
+      const span = P.a / Math.max(len3(sub3(P.round, cam)), 1e-30) * focal;
+      if (span < P.from) continue;
+      const fade = Math.min(1, (span - P.from) / 30);
       const sel = picked?.kind === "planet" && picked.i === i;
-      out.push({ t: "path", d: path(P.orbit), stroke: `rgba(255,255,255,${(sel ? 0.45 : 0.24) * fade})`, width: sel ? 1.2 : 1 });
+      const line = { stroke: `rgba(255,255,255,${(sel ? 0.45 : 0.24) * fade})`, width: sel ? 1.2 : 1 };
+      if (i !== MOON) out.push({ t: "path", d: path(P.orbit), ...line });
+      else {
+        // the near half of the Moon's orbit passes in front of the Earth, the far half behind it
+        const dE = len3(sub3(P.round, cam)), near = P.orbit.map((v) => len3(sub3(v, cam)) < dE);
+        for (const side of [true, false]) {
+          let d = "", run: V3[] = [];
+          for (let k = 0; k < P.orbit.length; k++) {
+            if (near[k] === side) { if (!run.length && k) run.push(P.orbit[k - 1]); run.push(P.orbit[k]); }
+            else if (run.length) { d += path(run); run = []; }
+          }
+          d += path(run);
+          out.push({ t: "path", d, ...line, front: side ? dE * (1 - 1e-9) : undefined });
+        }
+      }
       const q = project(P.pos); if (!q) continue;
-      const dc = len3(sub3(P.pos, cam)), disc = pxRadius(P.Rpc, dc);
+      const relP = sub3(P.pos, cam), dc = len3(relP), disc = pxRadius(P.Rpc, dc);
       if (hidden(q, dc)) continue;
-      if (disc < 2.5) out.push({ t: "circle", x: q[0], y: q[1], r: 2.6, fill: css(P.p.colour, 0.95 * fade) });
-      const lift = Math.max(disc, 3) + 4;
-      labels.push({ text: P.p.name, x: q[0] + lift + 2, y: q[1] - lift, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12 });
+      if (disc < 2.5) out.push({ t: "circle", x: q[0], y: q[1], r: 2.6, fill: css(P.p.colour, 0.95 * fade), front: true });
+      // the name sits up and to the right, just off the disc (off its ring when it is picked)
+      const e = disc > 2.5 ? ellipse(eye, toLens(eye, relP), P.Rpc) : null, off = sel ? 14 : 5;
+      const lx = e ? e.x + (Math.max(e.rx, e.ry) + off) * 0.72 : q[0] + 6, ly = e ? e.y - (Math.min(e.rx, e.ry) + off) * 0.72 : q[1] - 6;
+      labels.push({ text: P.p.name, x: lx, y: ly, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12, front: true });
       marks.push({ hit: { kind: "planet", i }, x: q[0], y: q[1] });
     }
     // the probes and the heliopause crossings, once they stand clear of the Sun
     const sunQ = project([0, 0, 0]);
     // out to 1,500 AU: the Sky view (2,000 AU behind the Sun) stays the sky
     const inside = dSun < 1500 * AU_PC;
-    if (sunQ && inside && dSun > 0.02 * AU_PC) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12 });
+    if (sunQ && inside && dSun > 0.02 * AU_PC && !hidden(sunQ, dSun)) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12, front: true });
     const clear = (q: [number, number]) => !sunQ || Math.hypot(q[0] - sunQ[0], q[1] - sunQ[1]) > 14;
     if (inside) {
       for (const [i, C] of crossings.entries()) {
@@ -281,24 +327,30 @@ export function createSolar(ctx: Ctx) {
         // the stretch of each Voyager's path since its crossing: dashed
         const P = probes.find((p) => p.p.name === C.c.probe)!;
         out.push({ t: "path", d: path([C.pos, P.pos]), stroke: "rgba(255,255,255,0.45)", dash: [3, 4] });
-        out.push({ t: "circle", x: q[0], y: q[1], r: 4.5, stroke: "rgba(255,255,255,0.75)", width: 1.2 });
-        labels.push({ text: "Heliopause", x: q[0] + 8, y: q[1] + 14, prio: 380 - i, fill: "rgba(220,220,220,0.8)", size: 11 });
+        out.push({ t: "circle", x: q[0], y: q[1], r: 4.5, stroke: "rgba(255,255,255,0.75)", width: 1.2, front: true });
+        labels.push({ text: "Heliopause", x: q[0] + 8, y: q[1] + 14, prio: 380 - i, fill: "rgba(220,220,220,0.8)", size: 11, front: true });
         marks.push({ hit: { kind: "crossing", i }, x: q[0], y: q[1] });
       }
       for (const [i, P] of probes.entries()) {
         const q = project(P.pos); if (!q || !clear(q) || hidden(q, len3(sub3(P.pos, cam)))) continue;
         const s = 4;
-        out.push({ t: "path", d: `M${q[0]} ${q[1] - s}L${q[0] + s} ${q[1]}L${q[0]} ${q[1] + s}L${q[0] - s} ${q[1]}Z`, fill: "rgba(255,255,255,0.95)" });
-        labels.push({ text: P.p.name, x: q[0] + 8, y: q[1] - 6, prio: 400 - i, fill: "rgba(240,240,240,0.9)", size: 12 });
+        out.push({ t: "path", d: `M${q[0]} ${q[1] - s}L${q[0] + s} ${q[1]}L${q[0]} ${q[1] + s}L${q[0] - s} ${q[1]}Z`, fill: "rgba(255,255,255,0.95)", front: true });
+        labels.push({ text: P.p.name, x: q[0] + 8, y: q[1] - 6, prio: 400 - i, fill: "rgba(240,240,240,0.9)", size: 12, front: true });
         marks.push({ hit: { kind: "probe", i }, x: q[0], y: q[1] });
       }
     }
     // the picked one, ringed like a picked star
+    at = null;
     if (picked) {
       const p = posOf(picked), q = project(p);
       if (q) {
-        const disc = picked.kind === "planet" ? pxRadius(planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? RING_OUT : 1), len3(sub3(p, cam))) : 0;
-        out.push({ t: "circle", x: q[0], y: q[1], r: Math.max(12, disc + 10), stroke: "rgba(255,255,255,0.7)", width: 1.2 });
+        // round a disc the ring follows its outline; from so close that the outline leaves the view there is none
+        const P = picked.kind === "planet" ? planets[picked.i] : null, e = P ? ellipse(eye, toLens(eye, sub3(p, cam)), outer(P)) : null;
+        const white = { stroke: "rgba(255,255,255,0.7)", width: 1.2, front: !hidden(q, len3(sub3(p, cam))) };
+        at = e && e.ry > 2.5 ? { x: e.x, y: e.y, r: Math.max(e.rx, e.ry) + 10 } : { x: q[0], y: q[1], r: P && !e ? H : 12 };
+        if (P && !e) { /* right on it: no ring */ }
+        else if (e && e.ry > 2.5) out.push({ t: "ellipse", x: e.x, y: e.y, rx: e.rx + 10, ry: e.ry + 10, ang: e.ang, ...white });
+        else out.push({ t: "circle", x: q[0], y: q[1], r: 12, ...white });
       }
     }
     return out;
@@ -318,7 +370,14 @@ export function createSolar(ctx: Ctx) {
   function cardHtml(h: SolarHit) {
     const au = len3(posOf(h)) / AU_PC;
     let dot = "#fff", title = "", sub = "", rows = "", how = "", src = "";
-    if (h.kind === "planet") {
+    if (h.kind === "planet" && h.i === MOON) {
+      const P = planets[MOON], km = len3(sub3(P.pos, planets[EARTH].pos)) / KM_PC;
+      dot = css(P.p.colour, 1); title = P.p.name; sub = "The Earth's moon";
+      rows = row("From the Earth today", `${Math.round(km).toLocaleString("en")} km`) + row("Light takes", `${fmt(km / 299792.458, 1)} seconds`) +
+        row("Radius", `${P.p.radiusKm.toLocaleString("en", { maximumFractionDigits: 0 })} km`) + row("Once round the Earth", "27.3 days");
+      how = "Placed for today from the theory of its orbit. It turns once each time round, so the same side always faces the Earth. Up close, NASA's map of it.";
+      src = `J. Meeus, Astronomical Algorithms, after the lunar theory ELP-2000/82. Map: ${MAP_CREDITS.find(([n]) => n === "Moon")![1]}`;
+    } else if (h.kind === "planet") {
       const P = planets[h.i].p;
       dot = css(P.colour, 1); title = P.name; sub = "Planet";
       rows = row("From the Sun", `${fmt(au, au < 10 ? 2 : 1)} AU`) + row("Light takes", lightTime(au).replace(/^/, "")) +
@@ -345,13 +404,43 @@ export function createSolar(ctx: Ctx) {
       `<div class="sh-rows">${rows}</div><h3>How it is drawn</h3><p class="dim">${how}</p><h3>Source</h3><p class="dim">${src}</p>` +
       `<div class="btns"><button class="fly" title="Fly to it (or double-click it)">${FLY}<span>Fly there</span></button></div>`;
   }
+  // the small card beside it, as a star has: what it is, how far, one or two facts, More and the fly button
+  function tagHtml(h: SolarHit) {
+    const au = len3(posOf(h)) / AU_PC, far = `${fmt(au, au < 10 ? 2 : 1)} AU from the Sun`;
+    const km = (r: number) => `${r.toLocaleString("en", { maximumFractionDigits: 0 })} km`;
+    let dot = "", title = "", kind = "", lines: string[] = [];
+    if (h.kind === "planet") {
+      const P = planets[h.i].p, moon = h.i === MOON;
+      dot = `<span class="dot" style="background:${css(P.colour, 1)}"></span>`; title = P.name; kind = moon ? "The Earth's moon" : "Planet";
+      const e = len3(sub3(planets[MOON].pos, planets[EARTH].pos)) / KM_PC;
+      lines = moon ? [`${km(e)} from the Earth`, `Light takes ${fmt(e / 299792.458, 1)} seconds`] : [far, `Light takes ${lightTime(au).replace("light-", "")}`];
+      lines.push(`Radius ${km(P.radiusKm)}`);
+    } else if (h.kind === "probe") {
+      const P = probes[h.i].p;
+      title = P.name; kind = "Spacecraft"; lines = [far, `Light takes ${lightTime(au).replace("light-", "")}`, `${fmt(probeKmS(P), 1)} km/s`];
+    } else {
+      const C = crossings[h.i].c;
+      title = "Heliopause"; kind = `Where ${C.probe} crossed it`; lines = [far, C.date];
+    }
+    return `<button class="x" title="Close">×</button><div class="t1">${dot}<b>${title}</b></div><div class="t2 dimmer">${kind}</div>` +
+      lines.map((l) => `<div class="t2">${l}</div>`).join("") +
+      `<div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click it)">${FLY}</button></div>`;
+  }
+  // the small card, or after More the full panel in its place; never both, like a star's card and sheet
   function show() {
     if (!picked) return;
-    infoEl.classList.remove("hidden"); owns = true;
-    infoEl.innerHTML = cardHtml(picked);
-    infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => release();
-    infoEl.querySelector<HTMLButtonElement>(".fly")!.onclick = () => fly();
+    const el = more ? infoEl : ctx.tag;
+    if (more) ctx.tag.className = "ui hidden"; else hidePanel();
+    if (more) el.classList.remove("hidden"); else el.className = "ui";
+    el.innerHTML = more ? cardHtml(picked) : tagHtml(picked);
+    el.querySelector<HTMLButtonElement>(".x")!.onclick = () => release();
+    el.querySelector<HTMLButtonElement>(".fly")!.onclick = () => fly();
+    const b = el.querySelector<HTMLButtonElement>(".more");
+    if (b) b.onclick = () => { more = true; show(); if (picked) ctx.nudge(posOf(picked)); };
   }
+  function select(h: SolarHit) { ctx.onPick(); picked = h; more = false; show(); }
+  // only while the panel still shows this card: a structure picked since has taken it over
+  function hidePanel() { if (infoEl.querySelector("[data-solar]")) infoEl.classList.add("hidden"); }
   // how close to stop: a few radii from a planet, a little off a probe or a crossing
   // a planet (with Saturn's rings) fills about a third of the screen's narrower side, on a phone as on a desktop
   function stopDist(h: SolarHit) {
@@ -363,29 +452,48 @@ export function createSolar(ctx: Ctx) {
   function fly() { if (picked) ctx.fly(posOf(picked), stopDist(picked)); }
   function release() {
     const had = !!picked;
-    picked = null;
-    // only while the panel still shows this card: a structure picked since has taken it over
-    if (owns && infoEl.querySelector("[data-solar]")) infoEl.classList.add("hidden");
-    owns = false;
+    picked = null; at = null; more = false;
+    if (had) { hidePanel(); ctx.tag.className = "ui hidden"; }
     return had;
   }
+  // the disc (or Saturn's rings) at a point on screen: the nearest one covering it
+  function discAt(x: number, y: number): Hole | null {
+    let best: Hole | null = null;
+    for (const h of holes) if ((!best || h.d < best.d) && (covers(eye, h.c, h.R, x, y) || (h.ring && inPoly(h.ring, x, y)))) best = h;
+    return best;
+  }
+  // a point on a planet's disc belongs to the planet: only something in front of it can be hit there instead
   function hitAt(x: number, y: number, r: number): SolarHit | null {
-    let best: SolarHit | null = null, bd = r;
-    for (const m of marks) { const d = Math.hypot(m.x - x, m.y - y); if (d < bd) { bd = d; best = m.hit; } }
-    // a planet showing a disc is hit anywhere on it
-    if (!best) {
-      const cam = ctx.camPos();
-      for (const m of marks) if (m.hit.kind === "planet") {
-        const P = planets[m.hit.i], disc = pxRadius(P.Rpc, len3(sub3(P.pos, cam)));
-        if (disc > 2.5 && Math.hypot(m.x - x, m.y - y) < disc) return m.hit;
-      }
+    const disc = discAt(x, y), cam = ctx.camPos();
+    let best: SolarHit | null = disc ? { kind: "planet", i: disc.i } : null, bd = r;
+    for (const m of marks) {
+      const d = Math.hypot(m.x - x, m.y - y);
+      if (d < bd && (!disc || len3(sub3(posOf(m.hit), cam)) < disc.d)) { bd = d; best = m.hit; }
     }
     return best;
   }
+  const inPoly = (p: [number, number][], x: number, y: number) => {
+    let is = false;
+    for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+      const [ax, ay] = p[i], [bx, by] = p[j];
+      if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) is = !is;
+    }
+    return is;
+  };
 
   return {
     update, draw, ops,
-    holes: () => holes,
+    // is there a planet, a probe or a crossing under the pointer? Then nothing behind it is pointed at
+    over: (x: number, y: number) => !!hitAt(x, y, 12),
+    // does a disc cover any of this box on screen? A label behind it would be cut, so it is not placed
+    blocks(b: [number, number, number, number]): boolean {
+      return holes.some((h) => {
+        const e = ellipse(eye, h.c, h.R), cx = Math.max(b[0], Math.min(b[2], e?.x ?? 0)), cy = Math.max(b[1], Math.min(b[3], e?.y ?? 0)), my = (b[1] + b[3]) / 2;
+        const pts: [number, number][] = [[cx, cy], [b[0], b[1]], [b[2], b[1]], [b[0], b[3]], [b[2], b[3]], [(b[0] + b[2]) / 2, my], [b[0], my], [b[2], my]];
+        return pts.some(([x, y]) => covers(eye, h.c, h.R, x, y) || (h.ring && inPoly(h.ring, x, y)));
+      });
+    },
+    holes: () => holes.flatMap((h) => (h.ring ? [h.poly, h.ring] : [h.poly]).map((poly) => ({ poly, d: h.d }))),
     // the distance to the nearest planet's surface, the Sun or a probe: flight speed follows it near the Sun
     nearest(p: V3): number {
       let d = len3(p);
@@ -397,28 +505,31 @@ export function createSolar(ctx: Ctx) {
     click(x: number, y: number, r: number): boolean {
       const h = hitAt(x, y, r);
       if (!h) return false;
-      ctx.onPick();
-      picked = h; show(); ctx.face(posOf(h));
+      select(h); ctx.face(posOf(h));
       return true;
     },
     // a double-click on the picked one flies to it
     dblclick(x: number, y: number, r: number): boolean {
       const h = hitAt(x, y, r);
-      if (!h || !picked || h.kind !== picked.kind || h.i !== picked.i) return false;
-      fly(); return true;
+      if (!h) return false;
+      if (picked && h.kind === picked.kind && h.i === picked.i) fly();
+      return true;   // never handed on to what lies behind it
     },
     release,
     // pick one by name (search, headless checks): its card opens and the view turns to it
     pick(name: string, then?: "fly"): boolean {
-      const i = planets.findIndex((P) => P.p.name === name), j = probes.findIndex((P) => P.p.name === name);
-      const h: SolarHit | null = i >= 0 ? { kind: "planet", i } : j >= 0 ? { kind: "probe", i: j } : null;
+      const i = planets.findIndex((P) => P.p.name === name), j = probes.findIndex((P) => P.p.name === name), k = CROSSINGS.findIndex((C) => crossName(C) === name);
+      const h: SolarHit | null = i >= 0 ? { kind: "planet", i } : j >= 0 ? { kind: "probe", i: j } : k >= 0 ? { kind: "crossing", i: k } : null;
       if (!h) return false;
-      ctx.onPick(); picked = h; show();
+      select(h);
       if (then === "fly") fly(); else ctx.face(posOf(h));
       return true;
     },
-    // names for search: the planets, then the probes
-    names(): { name: string; kind: string }[] { return [...planets.map((P) => ({ name: P.p.name, kind: "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" }))]; },
+    // the picked one on screen, for the small card's place beside it
+    at: () => at,
+    // names for search: the planets, then the probes, then the two crossings
+    names(): { name: string; kind: string }[] { return [...planets.map((P, i) => ({ name: P.p.name, kind: i === MOON ? "The Earth's moon" : "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" })),
+      ...CROSSINGS.map((C) => ({ name: crossName(C), kind: "Where it crossed out of the Sun's wind" }))]; },
     escape(): boolean { return release(); },
     pivot(): V3 | null { return picked ? posOf(picked) : null; },
     stopDist(): number { return picked ? (picked.kind === "planet" ? planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? 2.6 : 1.3) : 0.01 * AU_PC) : 0; },
