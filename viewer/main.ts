@@ -2259,8 +2259,14 @@ async function main() {
     if (matchMedia("(max-width: 700px)").matches) { panel.style.left = ""; panel.style.transform = ""; return; }
     const r = btn.getBoundingClientRect(), w = panel.offsetWidth;
     // the maps stay open while you look around, so they sit to the right of the middle
-    panel.style.left = `${Math.max(12, Math.min(innerWidth - 12 - w, panel === mapsEl ? r.left : r.left + r.width / 2 - w / 2))}px`;
+    // and clear of a structure's panel or a star's sheet at the right, where there is room for both
+    const p = panel.getBoundingClientRect(), s = [document.getElementById("sinfo")!, cardEl].find((e) => !e.classList.contains("hidden"))?.getBoundingClientRect();
+    const beside = s && s.bottom > p.top - 8 && s.left - 10 - w >= 12 ? s.left - 10 : innerWidth - 12;
+    panel.style.left = `${Math.max(12, Math.min(beside - w, panel === mapsEl ? r.left : r.left + r.width / 2 - w / 2))}px`;
   }
+  // the maps stay open, so when a panel opens or closes beside them, or the window changes, they make room again
+  const again = () => { if (!mapsEl.classList.contains("hidden")) anchor(mapsEl, mapsBtn); };
+  { const o = new ResizeObserver(again); o.observe(document.getElementById("sinfo")!); o.observe(cardEl); o.observe(mapsEl); }
   // the controls card is not one of these: it stays until its X (owner, 2026-12-20)
   function closePanels() {
     for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn], [mapsEl, mapsBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
