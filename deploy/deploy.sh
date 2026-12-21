@@ -50,6 +50,11 @@ for f in look/atlas.mp4 look/atlas.webm look/atlas-poster.jpg; do
   if [ -f "data/$f" ]; then (cd data && rsync -a --partial --delay-updates --relative "$f" "$REMOTE/data/")
   else echo "data/$f missing: the landing page shows its still picture"; fi
 done
+# #67: the Star type map (viewer/star_types.py), 17 MB; optional too. The .json goes last: it is what offers the map
+for f in look/star-types.bin look/star-types.json; do
+  if [ -f "data/$f" ]; then (cd data && rsync -a --partial --delay-updates --relative "$f" "$REMOTE/data/")
+  else echo "data/$f missing: the atlas has no Maps button"; fi
+done
 
 echo "4/5 send the viewer and the server"
 rsync -a viewer/dist/ "$REMOTE/releases/$ID/www/"

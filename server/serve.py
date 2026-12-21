@@ -13,7 +13,7 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 
 Routes: /healthz, /api/card?row=N, /api/search?q=..., /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
-/atlas.mp4 /atlas.webm /atlas-poster.jpg),
+/atlas.mp4 /atlas.webm /atlas-poster.jpg /star-types.json /star-types.bin),
 everything else from the built viewer (/credits serves credits.html).
 """
 import base64
@@ -62,11 +62,14 @@ DATA_FILES = {
     "/names.json": DATA / "look" / "names.json",
     "/structures.json": DATA / "structures" / "look_structures.json",
 }
-# #71: the video a browser without WebGPU sees on the landing page. Optional: the atlas runs without it
-MEDIA_FILES = {
+# Optional: the atlas runs without them. #71: the video a browser without WebGPU sees on the landing page. #67: the Star
+# type map; without its files the viewer does not offer it
+OPTIONAL_FILES = {
     "/atlas.mp4": DATA / "look" / "atlas.mp4",
     "/atlas.webm": DATA / "look" / "atlas.webm",
     "/atlas-poster.jpg": DATA / "look" / "atlas-poster.jpg",
+    "/star-types.json": DATA / "look" / "star-types.json",
+    "/star-types.bin": DATA / "look" / "star-types.bin",
 }
 
 TYPES = {
@@ -464,8 +467,8 @@ def make_handler(atlas, password, access, visitors, api_slots):
                 return self.api(path, u.query)
             if path == "/stats":
                 return self.stats_page()
-            if path in DATA_FILES or path in MEDIA_FILES:
-                r = rep_for(DATA_FILES.get(path) or MEDIA_FILES[path], "no-cache")  # revalidated each visit: a 304 when unchanged
+            if path in DATA_FILES or path in OPTIONAL_FILES:
+                r = rep_for(DATA_FILES.get(path) or OPTIONAL_FILES[path], "no-cache")  # revalidated each visit: a 304 when unchanged
                 return self.send_file(r) if r else self.error(404, "not found")
             try:
                 f = resolve_static(path)
