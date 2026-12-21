@@ -14,7 +14,7 @@ Planned in [1.2](1.2.md) (grilled 2026-12-20): the solar system, the speedometer
 
 ## 1.3
 
-More stars (the about 115 million measured), the shader and memory work, metallicity and age, the decision on estimated distances and theory, and black holes up close made sharper and faster (baked light paths, the photon ring's fine rings, light travel time, still frames that sharpen; spin and a picture to save still to decide). See [1.2](1.2.md#13). Also the look: stars as pinpricks of light until you are close, still varying in brightness ([#80](https://github.com/forsington/milkywayatlas/issues/80)).
+More stars (the about 115 million measured), the shader and memory work, metallicity and age, the decision on estimated distances and theory, black holes up close made sharper and faster, the look (stars as pinpricks of light until you are close, [#80](https://github.com/forsington/milkywayatlas/issues/80)), and fly-to from the star sheet ([#84](https://github.com/forsington/milkywayatlas/issues/84)). See [1.3](1.3.md).
 
 ## Later
 
@@ -35,7 +35,7 @@ More stars (the about 115 million measured), the shader and memory work, metalli
 
 ## More stars
 
-- **More stars than a browser draws at once.** The about 115 million measured stars are [1.3](1.2.md#13). Beyond them, the full catalogue waits on the modelling decision.
+- **More stars than a browser draws at once.** The about 115 million measured stars are [1.3](1.3.md). Beyond them, the full catalogue waits on the modelling decision.
 - **Stars fainter than G 14** under the certainty slider.
 
 ## More than measured placements
