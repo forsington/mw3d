@@ -62,6 +62,11 @@ def wrap(m: sunpy.map.GenericMap, target: dict) -> tuple[np.ndarray, np.ndarray,
     with propagate_with_solar_surface():
         out = m.reproject_to(target)
     v = np.nan_to_num(out.data, nan=0.0)
+    # just past the picture's edge, carry its own values on, so filtering and the smaller mip levels never pull the edge dark
+    from scipy.ndimage import gaussian_filter as gf
+    ok = np.isfinite(out.data).astype(np.float32)
+    num, den = gf(v * ok, 6, mode="wrap"), gf(ok, 6, mode="wrap")
+    v = np.where(ok > 0, v, np.where(den > 1e-4, num / np.maximum(den, 1e-4), 0.0))
     # how face-on the spacecraft sees each point: cos of the angle between the surface and the line of sight
     lon, lat = np.meshgrid(np.radians(np.linspace(-180, 180, W, endpoint=False) + 180 / W), np.radians(np.linspace(-90, 90, H, endpoint=False) + 90 / H))
     with propagate_with_solar_surface():

@@ -29,15 +29,17 @@ const KNOBS = [
   { k: "hi", label: "Hand-over ends", d: 0.85, min: 0.05, max: 2.5, step: 0.01 },
   { k: "jit", label: "Noise on the hand-over's edge", d: 0.35, min: 0, max: 1.2, step: 0.01 },
   { k: "mean", label: "Blend middle (brightness)", d: 0.15, min: 0, max: 0.6, step: 0.005 },
-  { k: "mg", label: "Made-up brightness", d: 0.9, min: 0.1, max: 2, step: 0.01 },
+  { k: "mg", label: "Made-up brightness", d: 1.0, min: 0.1, max: 2, step: 0.01 },
   { k: "mc", label: "Made-up contrast", d: 1.0, min: 0.2, max: 2.5, step: 0.01 },
   { k: "ar", label: "Made-up active regions", d: 0.4, min: 0, max: 1.5, step: 0.01 },
+  { k: "style", label: "Made-up surface: 1.2 fibrils (else 304 network)", d: 0, min: 0, max: 1, step: 1 },
+  { k: "net", label: "Network cells a radian", d: 16, min: 8, max: 60, step: 0.5 },
 ] as const;
 type Knob = (typeof KNOBS)[number]["k"];
 const num = (k: string, d: number) => (p.has(k) ? Number(p.get(k)) : d);
 export const BLEND = Object.fromEntries(KNOBS.map((x) => [x.k, x.k === "fixed" ? (p.get("blend") === "fixed" ? 1 : num("fixed", 0)) : num(x.k, x.d)])) as Record<Knob, number>;
 // for the shader's uniform: lo, hi, jit, mean / mg, mc, fixed, gain / gamma
-export const blendUniform = () => new Float32Array([BLEND.lo, BLEND.hi, BLEND.jit, BLEND.mean, BLEND.mg, BLEND.mc, BLEND.fixed, BLEND.sungain, BLEND.sungamma, 0, 0, 0]);
+export const blendUniform = () => new Float32Array([BLEND.lo, BLEND.hi, BLEND.jit, BLEND.mean, BLEND.mg, BLEND.mc, BLEND.fixed, BLEND.sungain, BLEND.sungamma, BLEND.style, BLEND.net, 0]);
 let take = Math.max(0, TAKES.findIndex((t) => t.key === (p.get("sun") ?? "A")));
 let ch = p.get("ch") === "171" ? 1 : 0;
 
@@ -140,8 +142,8 @@ function pill() {
   const tune = document.createElement("div"); tune.id = "suntune"; tune.hidden = !p.has("tune"); document.body.append(tune);
   const fmt = (x: number) => (Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
   const fill = () => {
-    tune.innerHTML = KNOBS.map((x) => `<label><span>${x.label}</span>` + (x.k === "fixed"
-      ? `<input type="checkbox" data-k="${x.k}" ${BLEND.fixed ? "checked" : ""}><b></b>`
+    tune.innerHTML = KNOBS.map((x) => `<label><span>${x.label}</span>` + (x.k === "fixed" || x.k === "style"
+      ? `<input type="checkbox" data-k="${x.k}" ${BLEND[x.k] ? "checked" : ""}><b></b>`
       : `<input type="range" data-k="${x.k}" min="${x.min}" max="${x.max}" step="${x.step}" value="${BLEND[x.k]}"><b>${fmt(BLEND[x.k])}</b>`) + `</label>`).join("")
       + `<div class="row"><button data-reset>Reset</button><button data-copy>Copy values</button></div>`;
     tune.querySelectorAll<HTMLInputElement>("input").forEach((inp) => {

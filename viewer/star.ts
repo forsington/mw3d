@@ -193,8 +193,82 @@ fn surface(n: vec3f, mu: f32) -> f32 {
 // PROTOTYPE sun-today: today's picture of the Sun, wrapped in longitude and latitude (R 304, G 171, A how well seen)
 @group(0) @binding(3) var sunTex: texture_2d<f32>;
 @group(0) @binding(4) var sunSmp: sampler;
-struct SunBlend { a: vec4f, b: vec4f, c: vec4f };   // lo, hi, jit, mean / mg, mc, fixed, gain / gamma
+struct SunBlend { a: vec4f, b: vec4f, c: vec4f };   // lo, hi, jit, mean / mg, mc, fixed, gain / gamma, style, net size
 @group(0) @binding(5) var<uniform> SB: SunBlend;
+
+// the distance to the nearest and second-nearest of a cell's jittered points: their difference is 0 on a cell's edge
+fn cells(p: vec3f) -> vec2f {
+  let i = floor(p); let f = p - i;
+  var d1 = 9.0; var d2 = 9.0;
+  for (var z = -1; z <= 1; z++) { for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let o = vec3f(f32(x), f32(y), f32(z));
+    let h = pcg(vec3u(vec3i(i + o) + vec3i(100000)));
+    let r = o + 0.1 + h * 0.8 - f;
+    let d = dot(r, r);
+    if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+  } } }
+  return vec2f(sqrt(d1), sqrt(d2));
+}
+// the quiet Sun the way SDO sees it at 304 angstrom: the chromospheric network. Supergranules, cells about 30,000 km
+// (2.5 degrees) across, outlined by the magnetic field swept to their edges: bright, broken, knotted edges, dim mottled
+// insides, and the same brightness all over at large scales. No coronal holes or wide dark channels: in 304 they hardly
+// show. Plage where a made-up active region is: the same network, crowded and bright
+// detail down to about a pixel: the real picture has it, so the made-up part beside it needs it too
+fn lodN(freq: f32) -> f32 { return smoothstep(0.55, 1.8, S.rpx / freq); }
+fn network304(n: vec3f, mu: f32) -> f32 {
+  let F = 1.0 / sqrt(max(mu, 0.02)); let T = S.t * S.speed;
+  let N = SB.c.z;                                         // cells a radian
+  let p0 = n + S.seed * 17.0;
+  let w1 = n4(p0 * 3.0 + vec3f(0.0, T * 0.004, 0.0)).xyz - 0.5;
+  let w2 = n4(p0 * N * 0.45 + 9.0).xyz - 0.5;
+  let p = (p0 + w1 * 0.05) * N + w2 * 0.55;               // the cells bent a little, so none is round
+  let c = cells(p); let e = c.y - c.x;
+  let lane = 1.0 - smoothstep(0.0, 0.48, e + (n4(p * 2.6 + 3.0).x - 0.5) * 0.5);
+  // the edges are not lines but clumps of fuzzy knots, some bright, many faint, with wide gaps
+  let k1 = n4(p * 2.3 + 11.0); let k2 = n4(ASKEW * p * 5.1 + 17.0);
+  let knots = smoothstep(0.42, 0.95, k1.x * 0.62 + k2.y * 0.50);
+  // and the network gathers: brighter stretches a few cells long, fainter ones between
+  let clump = smoothstep(0.25, 0.8, n4(p * 0.45 + 37.0).x);
+  let pts = pow(k2.w, 5.0) * 2.2 * lodN(N * 5.1 * F);
+  // inside the cells: dim mottles and a fine grain
+  let mott = (n4(ASKEW * p * 3.7 + 23.0).z - 0.5) * 0.9 + (n4(ASKEW * p * 9.0 + 29.0).y - 0.5) * 0.6 * lodN(N * 9.0 * F);
+  let grain = (n4(ASKEW * p * 21.0 + 31.0).x - 0.5) * lodN(N * 21.0 * F);
+  // a finer network inside, from close by
+  let c2 = cells(ASKEW * p * 2.7 + 5.0); let lane2 = (1.0 - smoothstep(0.0, 0.22, c2.y - c2.x)) * lodN(N * 2.7 * F);
+  // plage: made-up active regions, the network crowded and bright about both feet
+  var plage = 0.0; var core = 0.0;
+  for (var i = 0; i < i32(S.nAR); i++) {
+    let g = S.reg[i];
+    let da = n - g.a; let db = n - g.b; let s2 = g.sep * g.sep;
+    let a2 = dot(da, da); let b2 = dot(db, db);
+    if (min(a2, b2) > s2 * 14.0) { continue; }
+    let ba = g.b - g.a; let hh = clamp(dot(da, ba) / dot(ba, ba), 0.0, 1.0); let ds = da - ba * hh;
+    let tear = 0.6 + 1.6 * k1.y;
+    plage += g.str * exp(-dot(ds, ds) / (s2 * 0.55) * tear);
+    core += g.str * S.fl[i / 4][i % 4] * (exp(-a2 / (s2 * 0.030) * tear) + 0.8 * exp(-b2 / (s2 * 0.022) * tear));
+  }
+  let big = (n4(p0 * 1.4 + 41.0).x - 0.5) * 0.25;         // large scales: only a gentle swell
+  // speckle: small sharp bright points everywhere, more of them on the network
+  let spk = pow(n4(ASKEW * p * 12.0 + 47.0).x, 6.0) * lodN(N * 12.0 * F) + pow(n4(ASKEW * p * 27.0 + 53.0).z, 7.0) * lodN(N * 27.0 * F);
+  var I = 0.045 + 0.09 * mott + 0.06 * grain
+        + lane * (0.02 + knots * (0.20 + 0.40 * clump)) + lane2 * 0.02 * knots + pts * (0.2 + lane) * 0.10
+        + spk * (0.35 + 0.9 * lane) * 0.45;
+  // darker and brighter stretches a few cells wide
+  I *= 0.65 + 0.7 * n4(p * 0.22 + 61.0).y;
+  I *= 1.0 + big;
+  I += min(plage, 1.6) * (0.10 + 0.55 * lane + 0.45 * knots + 0.25 * lane2) + core * (0.3 + 0.8 * knots);
+  // a few thin dark filaments, where the noise has a narrow ridge
+  let rf = 1.0 - abs(2.0 * n4(p0 * 2.6 + 12.0).w - 1.0);
+  let fil = smoothstep(0.955, 0.99, rf + (k1.z - 0.5) * 0.05) * smoothstep(0.62, 0.72, n4(p0 * 2.3 + 21.0).z);
+  I *= 1.0 - 0.75 * fil * (1.0 - min(plage, 1.0));
+  // eruptions' flash, as on the made-up surface
+  for (var j = 0; j < ${NEV}; j++) {
+    let ev = S.ev[j]; let c0 = normalize(ev.a + ev.b); let dd = n - c0;
+    I += ev.amp * 2.0 * exp(-dot(dd, dd) / (0.012 * ev.amp + 1e-5)) * exp(-ev.ph * 9.0) * smoothstep(0.0, 0.015, ev.ph);
+  }
+  let lb = 1.0 - mu;
+  return I * (1.0 + 0.6 * lb * lb) + 0.03 * lb * lb;
+}
 fn sunToday(n: vec3f, mu: f32, made: f32) -> f32 {
   let mode = u32(S.spare + 0.5) & 3u; let ch = u32(S.spare + 0.5) >> 2u;
   // the star's frame here: x toward Earth, y north, z east; the map's longitude runs west from Earth
@@ -214,7 +288,8 @@ fn sunToday(n: vec3f, mu: f32, made: f32) -> f32 {
   // The edge of the hand-over is broken up by noise, so it reads as structure rather than a line
   let jit = ((n4(n * 6.0 + 50.0).x - 0.5) + (n4(n * 23.0 + 80.0).y - 0.5) * 0.45) * SB.a.z;
   let sharp = select(t.a / max(mu, 0.04), t.a, SB.b.z > 0.5);
-  let w = smoothstep(SB.a.x, max(SB.a.y, SB.a.x + 0.001), sharp + jit) * smoothstep(0.02, 0.08, t.a);
+  // the picture's own edge (its limb seen edge-on, where it meets nothing) never shows, whatever the noise does
+  let w = smoothstep(SB.a.x, max(SB.a.y, SB.a.x + 0.001), sharp + jit * smoothstep(0.08, 0.25, t.a)) * smoothstep(0.06, 0.14, t.a);
   // the made-up surface brought to the real one's level and contrast
   let m = SB.a.w;
   let made2 = m + (made * SB.b.x - m) * SB.b.y;
@@ -234,8 +309,9 @@ fn sunToday(n: vec3f, mu: f32, made: f32) -> f32 {
   if (re < 1.0 + 1.0 / S.rpx) {
     let x = min(re, 0.99999); let mu = sqrt(1.0 - x * x);
     let n = normalize(qn.x * x * S.ar + qn.y * x * S.au + mu * S.az);
-    var Is = surface(n, mu);
-    if (S.spare > 0.5) { Is = sunToday(n, mu, Is); }   // PROTOTYPE sun-today
+    var Is = 0.0;
+    // PROTOTYPE sun-today: with today's picture, the made-up part is the 304 network (style 0) or the 1.2 surface (1)
+    if (S.spare > 0.5) { Is = sunToday(n, mu, select(network304(n, mu), surface(n, mu), SB.c.y > 0.5)); } else { Is = surface(n, mu); }
     I = Is * cov;
   }
   // ---------- above the limb ----------
