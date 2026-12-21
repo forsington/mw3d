@@ -935,28 +935,15 @@ async function main() {
     const body = least > 0 && (!!so || hole !== null || !sp);
     return onScreen(at, canvas.clientWidth / Math.max(1, canvas.clientHeight), body ? 0.7 * least / d : 0) ? { at, d, least, body } : null;
   }
-  // Round a point by an angle about the galaxy's north and an angle up. The point keeps its place on the screen exactly,
-  // wherever that is, and the horizon stays level: about the axis the camera turns by the same angle, and its pitch is
-  // the one that puts the point back where it was. Turning the pitch by the angle up is right only for a point in the
-  // middle of the screen: off centre it slid 50 to 100 px (owner, 2026-12-21)
+  // Round a point by an angle about the galaxy's north and an angle up: the camera turns by both, then goes to where the
+  // point is as far right, up and ahead of it as before. So the point keeps its place on the screen, wherever that is.
+  // Moving by the two angles and then turning by them is the same only for a point in the middle of the screen: off
+  // centre it slid 50 to 100 px (owner, 2026-12-21)
   function orbit(T: V3, across: number, up: number) {
-    const v = off(T), d = len3(v), { f, r, u } = basis(), P = 1.5705;
-    // the point as the camera sees it: right, up, ahead
-    const x = -dot3(v, r) / d, y = -dot3(v, u) / d, z = -dot3(v, f) / d, q = Math.hypot(y, z), tilt = Math.atan2(y, z);
-    const az = Math.atan2(v[1], v[0]) + across, el0 = Math.asin(Math.max(-1, Math.min(1, v[2] / d)));
-    // the sine of how high the point stands over the horizon, for a pitch; it can stand no higher than the pitch allows
-    const high = (p: number) => q * Math.sin(Math.max(-Math.PI / 2, Math.min(Math.PI / 2, p + tilt)));
-    let el = Math.max(-1.55, Math.min(1.55, el0 + up));
-    cam.yaw += across;
-    if (Math.abs(cam.pitch + tilt) < Math.PI / 2) {
-      const s = Math.max(high(-P), Math.min(high(P), -Math.sin(el))), pitch = Math.asin(Math.max(-1, Math.min(1, s / q))) - tilt;
-      el = -Math.asin(s);
-      // off to one side, the way to it turns a little as the pitch changes
-      const side = (p: number) => Math.atan2(x, q * Math.cos(p + tilt));
-      cam.yaw += side(pitch) - side(cam.pitch);
-      cam.pitch = Math.max(-P, Math.min(P, pitch));
-    } else cam.pitch = Math.max(-P, Math.min(P, cam.pitch - (el - el0)));   // it stands past straight up or down
-    placeCam(T, [d * Math.cos(el) * Math.cos(az), d * Math.cos(el) * Math.sin(az), d * Math.sin(el)]);
+    const v = off(T), a = basis(), x = dot3(v, a.r), y = dot3(v, a.u), z = dot3(v, a.f);
+    cam.yaw += across; cam.pitch = Math.max(-1.5705, Math.min(1.5705, cam.pitch - up));
+    const b = basis(), to = add3(add3(mul3(b.r, x), mul3(b.u, y)), mul3(b.f, z));
+    placeCam(T, mul3(to, len3(v) / len3(to)));   // the same distance to the last digit, however long the drag
   }
   // the wheel comes in notches and a trackpad in bursts: each step is spread over the next tenth of a second or so, and
   // adds up to the same reach
