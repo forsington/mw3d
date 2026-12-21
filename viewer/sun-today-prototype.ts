@@ -6,7 +6,8 @@
 //      Sun's rotation); the made-up surface only where neither sees
 //   off  the 1.2 look
 // The pictures come from viewer/sun_today_prototype.py (Helioviewer), wrapped onto the whole Sun in longitude and latitude.
-// Tuning: ?sungain= (default 3.2) and ?sungamma= (default 1.9) map the picture's brightness onto the shader's.
+// Tuning: the T key (or the Tune button on the pill) opens sliders for every value below; they take effect at once and
+// are kept in the URL, so a link carries them. Reset puts the defaults back.
 import { radecToIcrs, icrsToGal, PLANETS, planetPc, julian, type V3 } from "./ephem";
 
 const TAKES = [
@@ -19,14 +20,24 @@ const CH = ["304", "171"];
 type Info = { time: string; pictures: { spacecraft: string; channel: number; time: string; lon: number; lat: number }[]; credit: string };
 
 const p = new URLSearchParams(location.search);
-export const SUN_GAIN = Number(p.get("sungain") ?? 3.2), SUN_GAMMA = Number(p.get("sungamma") ?? 1.9);
-// the hand-over between the picture and the made-up surface. Each one a URL parameter for tuning:
-//   blend=fixed  hand over by the spacecraft's view alone (default: by its view against ours)
-//   lo, hi  where the hand-over starts and ends; jit  how much noise breaks its edge up
-//   mean, mg, mc  the made-up surface's brightness scaled by mg, its contrast about mean by mc; ar  its regions' strength
+// the hand-over between the picture and the made-up surface, each value a URL parameter and a slider
+const KNOBS = [
+  { k: "sungain", label: "Picture brightness", d: 3.2, min: 0.5, max: 8, step: 0.05 },
+  { k: "sungamma", label: "Picture contrast (gamma)", d: 1.9, min: 0.8, max: 3.5, step: 0.05 },
+  { k: "fixed", label: "Hand over by the spacecraft's view only", d: 0, min: 0, max: 1, step: 1 },
+  { k: "lo", label: "Hand-over starts", d: 0.25, min: 0, max: 1.5, step: 0.01 },
+  { k: "hi", label: "Hand-over ends", d: 0.85, min: 0.05, max: 2.5, step: 0.01 },
+  { k: "jit", label: "Noise on the hand-over's edge", d: 0.35, min: 0, max: 1.2, step: 0.01 },
+  { k: "mean", label: "Blend middle (brightness)", d: 0.15, min: 0, max: 0.6, step: 0.005 },
+  { k: "mg", label: "Made-up brightness", d: 0.9, min: 0.1, max: 2, step: 0.01 },
+  { k: "mc", label: "Made-up contrast", d: 1.0, min: 0.2, max: 2.5, step: 0.01 },
+  { k: "ar", label: "Made-up active regions", d: 0.4, min: 0, max: 1.5, step: 0.01 },
+] as const;
+type Knob = (typeof KNOBS)[number]["k"];
 const num = (k: string, d: number) => (p.has(k) ? Number(p.get(k)) : d);
-export const BLEND = { fixed: p.get("blend") === "fixed", lo: num("lo", 0.25), hi: num("hi", 0.85), jit: num("jit", 0.35),
-  mean: num("mean", 0.15), mg: num("mg", 0.9), mc: num("mc", 1.0), ar: num("ar", 0.4) };
+export const BLEND = Object.fromEntries(KNOBS.map((x) => [x.k, x.k === "fixed" ? (p.get("blend") === "fixed" ? 1 : num("fixed", 0)) : num(x.k, x.d)])) as Record<Knob, number>;
+// for the shader's uniform: lo, hi, jit, mean / mg, mc, fixed, gain / gamma
+export const blendUniform = () => new Float32Array([BLEND.lo, BLEND.hi, BLEND.jit, BLEND.mean, BLEND.mg, BLEND.mc, BLEND.fixed, BLEND.sungain, BLEND.sungamma, 0, 0, 0]);
 let take = Math.max(0, TAKES.findIndex((t) => t.key === (p.get("sun") ?? "A")));
 let ch = p.get("ch") === "171" ? 1 : 0;
 
@@ -113,23 +124,56 @@ function pill() {
   #sunpill button { border-radius: 999px; padding: 2px 10px; border: 1px solid transparent; background: none; color: #bbb; cursor: pointer; font: inherit; }
   #sunpill button.on { border-color: rgba(255,255,255,0.5); color: #fff; background: rgba(255,255,255,0.08); }
   #sunpill span { padding: 0 8px; color: #999; }
+  #suntune { position: fixed; top: 76px; left: 16px; z-index: 50; width: 400px; padding: 10px 14px;
+    background: rgba(8,8,8,0.92); border: 1px solid rgba(255,255,255,0.25); border-radius: 14px; font: 12px Oxanium, system-ui, sans-serif; color: #ddd; }
+  #suntune[hidden] { display: none; }
+  #suntune label { display: grid; grid-template-columns: 190px 1fr 44px; align-items: center; gap: 8px; margin: 3px 0; }
+  #suntune input[type=range] { width: 100%; accent-color: #fff; }
+  #suntune b { font-weight: 400; text-align: right; color: #fff; font-variant-numeric: tabular-nums; }
+  #suntune .row { display: flex; gap: 6px; justify-content: flex-end; margin-top: 8px; }
+  #suntune button { border-radius: 999px; padding: 2px 10px; border: 1px solid rgba(255,255,255,0.3); background: none; color: #ddd; cursor: pointer; font: inherit; }
+  @media (max-width: 700px) { #suntune { top: 96px; width: calc(100vw - 24px); } #suntune label { grid-template-columns: 130px 1fr 40px; } }
   @media (max-width: 700px) { #sunpill { top: 52px; } }`;
   document.head.append(css);
   const el = document.createElement("div"); el.id = "sunpill"; document.body.append(el);
+  // the tuning panel: one slider a value, its number beside it
+  const tune = document.createElement("div"); tune.id = "suntune"; tune.hidden = !p.has("tune"); document.body.append(tune);
+  const fmt = (x: number) => (Math.abs(x) >= 10 ? x.toFixed(1) : x.toFixed(3).replace(/0+$/, "").replace(/\.$/, ""));
+  const fill = () => {
+    tune.innerHTML = KNOBS.map((x) => `<label><span>${x.label}</span>` + (x.k === "fixed"
+      ? `<input type="checkbox" data-k="${x.k}" ${BLEND.fixed ? "checked" : ""}><b></b>`
+      : `<input type="range" data-k="${x.k}" min="${x.min}" max="${x.max}" step="${x.step}" value="${BLEND[x.k]}"><b>${fmt(BLEND[x.k])}</b>`) + `</label>`).join("")
+      + `<div class="row"><button data-reset>Reset</button><button data-copy>Copy values</button></div>`;
+    tune.querySelectorAll<HTMLInputElement>("input").forEach((inp) => {
+      const k = inp.dataset.k as Knob;
+      inp.oninput = () => {
+        BLEND[k] = inp.type === "checkbox" ? (inp.checked ? 1 : 0) : Number(inp.value);
+        if (inp.type === "range") inp.nextElementSibling!.textContent = fmt(BLEND[k]);
+        render();
+      };
+    });
+    tune.querySelector<HTMLButtonElement>("[data-reset]")!.onclick = () => { for (const x of KNOBS) BLEND[x.k] = x.d; fill(); render(); };
+    tune.querySelector<HTMLButtonElement>("[data-copy]")!.onclick = () => { void navigator.clipboard?.writeText(KNOBS.map((x) => `${x.k}=${BLEND[x.k]}`).join("&")); };
+  };
+  fill();
   const sdo = info!.pictures.find((q) => q.spacecraft === "SDO" && q.channel === 304)!;
   const render = () => {
     el.innerHTML = TAKES.map((t, i) => `<button data-i="${i}" class="${i === take ? "on" : ""}">${t.key}</button>`).join("")
-      + `<button data-c="1">${CH[ch]} Å</button><span>SDO ${sdo.time.slice(0, 16).replace("T", " ")} UTC</span>`;
+      + `<button data-c="1">${CH[ch]} Å</button><button data-t="1" class="${tune.hidden ? "" : "on"}">Tune</button><span>SDO ${sdo.time.slice(0, 16).replace("T", " ")} UTC</span>`;
     el.querySelectorAll<HTMLButtonElement>("button[data-i]").forEach((b) => b.onclick = () => { take = Number(b.dataset.i); render(); });
     el.querySelector<HTMLButtonElement>("button[data-c]")!.onclick = () => { ch = 1 - ch; render(); };
+    el.querySelector<HTMLButtonElement>("button[data-t]")!.onclick = () => { tune.hidden = !tune.hidden; render(); };
     const q = new URLSearchParams(location.search);
     q.set("sun", TAKES[take].key); if (ch) q.set("ch", "171"); else q.delete("ch");
+    q.delete("blend");
+    for (const x of KNOBS) { if (BLEND[x.k] === x.d) q.delete(x.k); else q.set(x.k, String(BLEND[x.k])); }
     history.replaceState(null, "", "?" + q.toString());
   };
   addEventListener("keydown", (e) => {
     if ((e.target as HTMLElement)?.tagName === "INPUT") return;
     if (e.key === "[" || e.key === "]") { take = (take + (e.key === "]" ? 1 : TAKES.length - 1)) % TAKES.length; render(); }
     if (e.key === "v") { ch = 1 - ch; render(); }
+    if (e.key === "T") { tune.hidden = !tune.hidden; render(); }
   });
   render();
 }
