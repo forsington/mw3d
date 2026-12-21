@@ -54,6 +54,34 @@ def test_ranges():
     assert serve.parse_range("items=0-1", 100) is None
 
 
+def test_star_types_served():
+    """#67: the Star type file in full, in part (a phone holding the first stars) and unchanged; a 404 without it."""
+    import http.client
+    import threading
+    with tempfile.TemporaryDirectory() as d:
+        f = pathlib.Path(d, "star-types.bin")
+        f.write_bytes(bytes(range(200)))
+        kept, serve.OPTIONAL_FILES = serve.OPTIONAL_FILES, {"/star-types.bin": f, "/star-types.json": pathlib.Path(d, "none.json")}
+        srv = serve.Server(("127.0.0.1", 0), serve.make_handler(None, None, serve.AccessLog(None), serve.Visitors(), threading.Semaphore(1)))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def get(path, **headers):
+                c = http.client.HTTPConnection(*srv.server_address)
+                c.request("GET", path, headers=headers)
+                r = c.getresponse()
+                return r, r.read()
+            r, body = get("/star-types.bin")
+            assert (r.status, body, r.headers["Cache-Control"]) == (200, f.read_bytes(), "no-cache")
+            tag = r.headers["ETag"]
+            r, body = get("/star-types.bin", Range="bytes=0-99")
+            assert (r.status, body, r.headers["Content-Range"]) == (206, f.read_bytes()[:100], "bytes 0-99/200")
+            assert get("/star-types.bin", **{"If-None-Match": tag})[0].status == 304
+            assert get("/star-types.json")[0].status == 404
+        finally:
+            srv.shutdown()
+            serve.OPTIONAL_FILES = kept
+
+
 def test_static_paths():
     with tempfile.TemporaryDirectory() as d:
         www = pathlib.Path(d, "www")

@@ -18,7 +18,7 @@ deploy/deploy.sh --no-data     # only the viewer or the server changed
 
 It builds the viewer (`viewer/dist`, without the data), sends the changed data files and a new release to the server, builds the image, restarts the container and checks `/healthz` on the bind address and from inside the Caddy container. If the new release does not come up healthy, the last one is started again and the deploy fails.
 
-Data files go to `~/milkywayatlas/data` on the server and are shared by all releases: `look/stars.bin`, `meta.json`, `names.json`, `cards/`, `sources/ident2.doc.gz`, `structures/look_structures.json`, `stars/summary.json`, `stars/naked_eye_unmeasured.parquet`. They are sent only when changed.
+Data files go to `~/milkywayatlas/data` on the server and are shared by all releases: `look/stars.bin`, `meta.json`, `names.json`, `cards/`, `sources/ident2.doc.gz`, `structures/look_structures.json`, `stars/summary.json`, `stars/naked_eye_unmeasured.parquet`. They are sent only when changed. The landing page's video and the Star type map (`look/star-types.bin`, `look/star-types.json`) are optional and go out with `--no-data` too.
 
 ## Roll back
 
@@ -50,4 +50,4 @@ Each with its unique visitors for the day. No cookies are set and nothing is sen
 
 ## Caching
 
-`stars.bin`, `meta.json`, `names.json` and `structures.json` are sent with ETag and Last-Modified and `Cache-Control: no-cache`: each visit revalidates and gets a 304 while they are unchanged. Browsers do not keep a 255 MB file in their HTTP cache, so the viewer keeps `stars.bin` in Cache Storage and revalidates it by its ETag (`viewer/starcache.ts`). The JSON files and the viewer's pages are sent with brotli or gzip; `stars.bin` is sent as it is, with its Content-Length, and takes Range requests. The Caddy block leaves `stars.bin` out of `encode` for that reason.
+`stars.bin`, `meta.json`, `names.json`, `structures.json` and the `star-types` files are sent with ETag and Last-Modified and `Cache-Control: no-cache`: each visit revalidates and gets a 304 while they are unchanged. Browsers do not keep a 255 MB file in their HTTP cache, so the viewer keeps `stars.bin` in Cache Storage and revalidates it by its ETag (`viewer/starcache.ts`). The JSON files and the viewer's pages are sent with brotli or gzip; `stars.bin` is sent as it is, with its Content-Length, and takes Range requests. The Caddy block leaves `stars.bin` out of `encode` for that reason.

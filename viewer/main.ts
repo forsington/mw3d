@@ -13,6 +13,7 @@ import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
 import { createSolar } from "./solar";
+import { createMaps } from "./maps";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 
 type Meta = {
@@ -173,6 +174,7 @@ fn starRow(t: u32) -> u32 {
 }
 `;
 
+// /*map:...*/ marks where maps.ts (#67) puts its lines when stars are coloured by type or singled out; else they are comments
 const SPLAT = COMMON + /* wgsl */`
 struct Star { pos: vec3f, packed: u32 };
 @group(0) @binding(1) var<storage, read> stars: array<Star>;
@@ -183,6 +185,7 @@ struct Star { pos: vec3f, packed: u32 };
 struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
 struct Sprites { count: atomic<u32>, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
 @group(0) @binding(5) var<storage, read_write> sprites: Sprites;
+/*map:bindings*/
 const SPRITE_FADE = 10.0;  // brighter than magnitude -2.5, brighter than any star in the Sun's sky: the dot starts handing over to the sprite
 const SPRITE_FLUX = 100.0; // by magnitude -5 the sprite has it all, so there is no pop
 
@@ -195,6 +198,7 @@ fn rnd(v: u32) -> f32 { return f32(pcg(v)) / 4294967296.0; }
 
 fn addPx(x: i32, y: i32, rgb: vec3f, salt: u32) {
   if (x < 0 || y < 0 || x >= i32(frame.screen.x) || y >= i32(frame.screen.y)) { return; }
+  /*map:add*/
   let k = (u32(y) * u32(frame.screen.x) + u32(x)) * 3u;
   // round at random in proportion, so crowds of faint stars still add up
   let v = min(rgb * ${SCALE}.0, vec3f(2.0e7)) + vec3f(rnd(salt), rnd(salt + 1u), rnd(salt + 2u));
@@ -262,7 +266,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   var rgb = colours[ci].rgb;
   if (frame.certainty == 2u) { rgb = hues[q].rgb; }
   let d = max(length(st.pos), 1e-6);
-  let fsun = pow(10.0, -0.4 * M) * 100.0 / (d * d);   // flux at the Sun, 1 = magnitude 0
+  var fsun = pow(10.0, -0.4 * M) * 100.0 / (d * d);   // flux at the Sun, 1 = magnitude 0
+  /*map:star*/
   let salt = pcg(i ^ frame.seed) ;
   var keep = 1.0;   // the share of a close star's light still drawn as a dot
 
@@ -338,6 +343,7 @@ struct Pick { at: vec2f, radius: f32, pad: f32 };
 @group(0) @binding(1) var<storage, read> stars: array<Star>;
 @group(0) @binding(2) var<uniform> pick: Pick;
 @group(0) @binding(3) var<storage, read_write> result: array<atomic<u32>, 2>;
+/*map:bindings*/
 
 fn score(i: u32) -> f32 {
   let st = stars[i];
@@ -349,6 +355,7 @@ fn score(i: u32) -> f32 {
   let dpx = length(px - pick.at);
   if (dpx > pick.radius) { return 0.0; }
   let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
+  /*map:star*/
   let d = max(length(st.pos), 1e-6);
   let rc = fromCam(st.pos);
   let flux = pow(10.0, -0.4 * M) * 100.0 / max(dot(rc, rc), 1e-12);
@@ -608,6 +615,7 @@ let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
 let solar: ReturnType<typeof createSolar> | undefined;
+let maps: ReturnType<typeof createMaps> | undefined;
 
 function relFromSlider(s: number) {
   return s <= 90 ? 0.01 * Math.pow(10, s / 90) : 0.1 * Math.pow(31, (s - 90) / 10);
@@ -832,7 +840,7 @@ async function main() {
     if (e.key === "6") go("solar");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
-    if (e.key === "c" && look.key === "D") { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); }
+    if (e.key === "c" && look.key === "D") setErrorColours(!certaintyColour);
     if (e.key === "m" && look.key === "D") { toggleAllMarkers(); }
     keys.add(e.key.toLowerCase());
     if (e.shiftKey) keys.add("shift");
@@ -955,6 +963,11 @@ async function main() {
     document.body.className = l.key + (params.has("debug") ? " debug" : "");
     uploadColours();
     buildCertainty(); buildMarkers(); buildLegend(); buildDials(); buildExposure();
+  }
+  // colouring by distance error and by star type (#67) exclude each other
+  function setErrorColours(on: boolean) {
+    certaintyColour = on; buildCertainty(); buildLegend();
+    if (on) maps?.off(); else maps?.render();
   }
   // ticket #16: the switcher now cycles the close-star looks; the card stays D
   const CLOSE = [{ mode: 2, name: "Soft" }, { mode: 1, name: "Lens" }, { mode: 0, name: "Off" }];
@@ -1458,18 +1471,20 @@ async function main() {
 
     solar!.update();
     const enc = device.createCommandEncoder();
+    maps!.begin(enc, W, H, lightBuf!);
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
     enc.clearBuffer(spriteBuf);
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
-    cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); cp.dispatchWorkgroups(gx, gy);
+    if (!maps!.splat(cp)) { cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); }
+    cp.dispatchWorkgroups(gx, gy);
     cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
     cp.end();
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
       ...(tsQuery ? { timestampWrites: { querySet: tsQuery, endOfPassWriteIndex: 1 } } : {}),
     });
-    rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3);
+    if (!maps!.tone(rp)) { rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3); }
     if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
     solar!.draw(rp);
     rp.end();
@@ -2006,6 +2021,10 @@ async function main() {
   const pickBG = device.createBindGroup({ layout: pickBGL, entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
     { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
+  // 1.2 (#67): Star type and the colour-brightness chart
+  maps = createMaps({ device, format, common: COMMON, splat: SPLAT, pick: PICK, frame: frameBuf, stars: starBuf, sprites: spriteBuf,
+    colours: colourBuf, hues: hueBuf, pickAt: pickUni, pickOut: pickRes, held: N, inFile: IN_FILE, temperature: meta.colours, toast,
+    starsColoured: () => { if (certaintyColour) setErrorColours(false); }, errorColours: () => certaintyColour });
   let pendingPick: null | { x: number; y: number; r?: number } = null, pickBusy = false;
   function encodePick(enc: GPUCommandEncoder, gx: number, gy: number) {
     if (!pendingPick || pickBusy) return false;
@@ -2013,9 +2032,11 @@ async function main() {
     device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, (pendingPick.r ?? 12) * dpr, 0]));
     device.queue.writeBuffer(pickRes, 0, new Uint32Array([0, 0xffffffff]));
     const cp = enc.beginComputePass();
-    cp.setBindGroup(0, pickBG);
-    cp.setPipeline(pickBest); cp.dispatchWorkgroups(gx, gy);
-    cp.setPipeline(pickWhich); cp.dispatchWorkgroups(gx, gy);
+    if (!maps!.pick(cp, gx, gy)) {
+      cp.setBindGroup(0, pickBG);
+      cp.setPipeline(pickBest); cp.dispatchWorkgroups(gx, gy);
+      cp.setPipeline(pickWhich); cp.dispatchWorkgroups(gx, gy);
+    }
     cp.end();
     enc.copyBufferToBuffer(pickRes, 0, pickRead, 0, 8);
     pendingPick = null;
@@ -2129,14 +2150,16 @@ async function main() {
   // ---------- the dock (1.1, #38): the menu and places open above their buttons; one open at a time ----------
   const menuEl = document.getElementById("menu")!, placesEl = document.getElementById("places")!, ctlEl = document.getElementById("controls")!;
   const menuBtn = document.getElementById("menubtn")!, placesBtn = document.getElementById("placesbtn")!;
+  const mapsEl = document.getElementById("maps")!, mapsBtn = document.getElementById("mapsbtn")!;
   function anchor(panel: HTMLElement, btn: HTMLElement) {
     if (matchMedia("(max-width: 700px)").matches) { panel.style.left = ""; panel.style.transform = ""; return; }
     const r = btn.getBoundingClientRect(), w = panel.offsetWidth;
-    panel.style.left = `${Math.max(12, Math.min(innerWidth - 12 - w, r.left + r.width / 2 - w / 2))}px`;
+    // the maps stay open while you look around, so they sit to the right of the middle
+    panel.style.left = `${Math.max(12, Math.min(innerWidth - 12 - w, panel === mapsEl ? r.left : r.left + r.width / 2 - w / 2))}px`;
   }
   // the controls card is not one of these: it stays until its X (owner, 2026-12-20)
   function closePanels() {
-    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
+    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn], [mapsEl, mapsBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
   }
   function togglePanel(panel: HTMLElement, btn: HTMLElement) {
     const open = panel.classList.contains("hidden");
@@ -2147,12 +2170,15 @@ async function main() {
   }
   menuBtn.onclick = (e) => { e.stopPropagation(); togglePanel(menuEl, menuBtn); };
   placesBtn.onclick = (e) => { e.stopPropagation(); togglePanel(placesEl, placesBtn); };
+  mapsBtn.onclick = (e) => { e.stopPropagation(); togglePanel(mapsEl, mapsBtn); };
   document.addEventListener("pointerdown", (e) => {
     const t = e.target as Node;
-    if (![menuEl, placesEl, ctlEl, menuBtn, placesBtn].some((x) => x.contains(t))) closePanels();
+    // the maps are the key to the colours in the view, so on a wide screen they stay open while you look around
+    if (t === canvas && !mapsEl.classList.contains("hidden") && !matchMedia("(max-width: 700px)").matches) return;
+    if (![menuEl, placesEl, mapsEl, ctlEl, menuBtn, placesBtn, mapsBtn].some((x) => x.contains(t))) closePanels();
   });
   addEventListener("keydown", (e) => { if (e.key === "Escape") closePanels(); });
-  document.getElementById("colourbtn")!.onclick = () => { certaintyColour = !certaintyColour; buildCertainty(); buildLegend(); };
+  document.getElementById("colourbtn")!.onclick = () => setErrorColours(!certaintyColour);
   // #46: the controls card, shown once on a first visit and again from ? in the menu (or the ? key).
   // Touch screens get the gestures, everything else the mouse and keys.
   const CTL_SEEN = "milkywayatlas-controls-seen";
@@ -2246,7 +2272,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; } }; // for headless checks
+  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; } }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);
