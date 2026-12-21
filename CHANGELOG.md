@@ -12,7 +12,7 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 - **Maps.** A Maps button colours the stars by temperature, as always, or by star type: main sequence, subgiants, giants and white dwarfs, corrected for dust. Click a type, or drag a box on the colour and brightness chart, to single those stars out.
 - **More kinds of objects:** 2,917 stars with planets, with their 3,948 planets listed in the star sheets, 148 white dwarfs and 403 planetary nebulae.
 - **A speedometer** under the distance: your speed as a multiple of the speed of light, and stars that stretch into streaks as you go faster.
-- **Places in groups,** 22 of them now, with seven black holes, Voyager 1 and the Helix Nebula.
+- **Places in groups,** 21 of them now, with seven black holes, Voyager 1 and the Helix Nebula.
 - **Search finds stars that cannot be placed,** and says why.
 - **A short film of the atlas** on the landing page for browsers without WebGPU.
 
