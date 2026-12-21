@@ -52,12 +52,12 @@ fn n4(p: vec3f) -> vec4f {
 // a giant's outline is a little uneven: its radius in a direction along the limb, in broad swells and never a corner. The
 // strands stand on the same outline. How much: Betelgeuse's departs from round by up to 6% of its radius either way in
 // submillimetre light, which comes from 1.1 to 1.3 radii up (Dent et al. 2026, arXiv:2608.19339). The surface below is
-// smoother, so the largest giants get 2.5% (4% at the most), and one of 45 solar radii a tenth of a percent
+// smoother, so the largest giants get about 3% (5% at the most), and one of 45 solar radii a tenth of a percent
 fn edgeAt(rim: vec3f) -> f32 {
   if (S.giant <= 0.0) { return 1.0; }
   let T = S.t * S.speed; let p = S.seed * 40.0;
-  return 1.0 + S.giant * (0.017 * sin(dot(rim, vec3f(1.5, -1.0, 1.2)) + p + T * 0.017) + 0.012 * sin(dot(rim, vec3f(-1.7, 2.1, 1.4)) + p * 1.7 - T * 0.023)
-    + 0.006 * sin(dot(rim, vec3f(2.6, 1.6, -2.9)) + p * 2.3 + T * 0.031));
+  return 1.0 + S.giant * (0.021 * sin(dot(rim, vec3f(2.3, -1.6, 1.9)) + p + T * 0.017) + 0.018 * sin(dot(rim, vec3f(-2.5, 3.1, 2.1)) + p * 1.7 - T * 0.023)
+    + 0.009 * sin(dot(rim, vec3f(3.4, 2.3, -3.9)) + p * 2.3 + T * 0.031));
 }
 fn pcg(v0: vec3u) -> vec3f {
   var v = v0 * 1664525u + 1013904223u;

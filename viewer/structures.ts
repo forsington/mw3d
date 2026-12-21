@@ -178,7 +178,7 @@ export function createStructures(ctx: Ctx) {
   let data: Data | null = null;
   let obj: Objects | null = null;
   const items: Item[] = [];
-  let hovered: Item | null = null, picked: Item | null = null;
+  let hovered: Item | null = null, picked: Item | null = null, onLine: Item | null = null;
   // per name: placed this frame, and how far faded in
   let labelState = new Map<string, { on: boolean; vis: number; want: number }>();
   let lastDraw = performance.now();
@@ -493,6 +493,7 @@ export function createStructures(ctx: Ctx) {
     let insideAssoc = 0; // B: standing inside a young association
     const labels: { it: Item; x: number; y: number; prio: number; anchor: "start" | "middle"; size: number; italic?: boolean; caps?: boolean; alpha: number; px?: number }[] = [];
     const hits: { it: Item; x: number; y: number; r: number }[] = [];
+    const lineStars: [number, number][] = [];   // the drawn stars the constellation lines run between, on screen
     const segHits: { it: Item; a: [number, number]; b: [number, number] }[] = [];
     const focus = (it: Item) => it === hovered || it === picked;
 
@@ -789,6 +790,8 @@ export function createStructures(ctx: Ctx) {
             if (L < 6 || L > 4000) continue;
             if ((A[0] < 0 && B[0] < 0) || (A[0] > W && B[0] > W) || (A[1] < 0 && B[1] < 0) || (A[1] > H && B[1] > H)) continue;
             const da = drawn(ha), db = drawn(hb);
+            if (da) lineStars.push(A);
+            if (db) lineStars.push(B);
             segHits.push({ it, a: A, b: B });
             const g = Math.min(6 / L, 0.3);
             const x1 = A[0] + dx * g, y1 = A[1] + dy * g, x2 = B[0] - dx * g, y2 = B[1] - dy * g;
@@ -838,6 +841,9 @@ export function createStructures(ctx: Ctx) {
         if (dd < bd) { bd = dd; best = s.it; }
       }
     }
+
+    // on one of the figure's own stars the star is meant, not the figure whose lines meet in it
+    if (best?.kind === "const" && lineStars.some(([x, y]) => Math.hypot(x - mx, y - my) < (touching ? 22 : 11))) best = null;
 
     // ----- labels: ranked, placed in screen space, never overlapping (ticket #30) -----
     type Cand = { key: string; text: string; it: Item | null; x: number; y: number; anchor: "start" | "middle"; size: number;
@@ -917,7 +923,10 @@ export function createStructures(ctx: Ctx) {
     }
     labelState = next;
 
-    if (labelHit) best = labelHit;   // the name under the pointer is what you meant
+    // the name under the pointer is what you meant, unless one of the figure's stars shows through it right there
+    if (labelHit?.kind === "const" && lineStars.some(([x, y]) => Math.hypot(x - mx, y - my) < (touching ? 14 : 8))) { labelHit = null; best = null; }
+    if (labelHit) best = labelHit;
+    onLine = best?.kind === "const" && !labelHit ? best : null;
     (window as any).mwLabels = // for headless checks
       ranked.map((c) => [c.text, Math.round(c.x), Math.round(c.y), Math.round(c.rank), Math.round(c.px), keep.has(c.key)]);
     if (best !== hovered) hovered = best;
@@ -946,13 +955,15 @@ export function createStructures(ctx: Ctx) {
     layerOn(k: Kind) { return on[k]; },
     setLayer(k: Kind, v: boolean) { on[k] = v; if (picked && !on[picked.kind]) unpick(); },
     // a click on the canvas: true when it picked a structure (then the star pick is skipped)
-    click(): boolean {
-      if (!hovered) return false;
-      if (picked !== hovered) more = false;
-      picked = hovered; renderInfo(); return true;
+    click(it = hovered): boolean {
+      if (!it) return false;
+      if (picked !== it) more = false;
+      picked = it; renderInfo(); return true;
     },
-    dblclick(): boolean {
-      if (!hovered || hovered !== picked) return false;
+    // the constellation whose lines, not its name, are under the pointer: a bright star there comes before it
+    onLine: () => onLine,
+    dblclick(it = hovered): boolean {
+      if (!it || it !== picked) return false;
       fly(); return true;
     },
     // nothing is under the pointer any more: the markers are hidden

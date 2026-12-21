@@ -2162,7 +2162,15 @@ async function main() {
   maps = createMaps({ device, format, common: COMMON, splat: SPLAT, pick: PICK, frame: frameBuf, stars: starBuf, sprites: spriteBuf,
     colours: colourBuf, hues: hueBuf, pickAt: pickUni, pickOut: pickRes, held: N, inFile: IN_FILE, temperature: meta.colours, toast,
     starsColoured: () => { if (certaintyColour) setErrorColours(false); }, errorColours: () => certaintyColour });
-  let pendingPick: null | { x: number; y: number; r?: number } = null, pickBusy = false;
+  type Figure = ReturnType<NonNullable<typeof structs>["onLine"]>;
+  let pendingPick: null | { x: number; y: number; r?: number; figure?: Figure } = null, pickBusy = false;
+  // a click on a constellation's line: a star at least this bright from the camera is what was meant, else the figure
+  let pickFigure: Figure = null;
+  const FIGURE_MAG = 5.5;
+  const pickStructure = (it?: Figure) => {   // a structure or a star is selected, never both
+    if (!structs!.click(it ?? undefined)) return false;
+    solar?.release(); closeCard(); structs!.refreshInfo(); const c = structs!.pivot(); if (c) nudgeIntoView(c); return true;
+  };
   function encodePick(enc: GPUCommandEncoder, gx: number, gy: number) {
     if (!pendingPick || pickBusy) return false;
     const dpr = window.devicePixelRatio || 1;
@@ -2176,7 +2184,7 @@ async function main() {
     }
     cp.end();
     enc.copyBufferToBuffer(pickRes, 0, pickRead, 0, 8);
-    pendingPick = null;
+    pickFigure = pendingPick.figure ?? null; pendingPick = null;
     return true;
   }
   function readPick() {
@@ -2184,7 +2192,13 @@ async function main() {
     pickRead.mapAsync(GPUMapMode.READ).then(() => {
       const r = new Uint32Array(pickRead.getMappedRange().slice(0));
       pickRead.unmap(); pickBusy = false;
-      if (r[0] === 0 || r[1] === 0xffffffff) { flyWhenReady = false; return; }   // a double-click on empty sky flies nowhere
+      const none = r[0] === 0 || r[1] === 0xffffffff, figure = pickFigure; pickFigure = null;
+      if (figure && (none || -2.5 * Math.log10(new Float32Array(r.buffer, 0, 1)[0]) > FIGURE_MAG)) {
+        const fly = flyWhenReady;
+        pickStructure(figure); if (fly) structs!.dblclick(figure);
+        return;
+      }
+      if (none) { flyWhenReady = false; return; }   // a double-click on empty sky flies nowhere
       if (selected?.row === r[1]) { if (flyWhenReady && selected.rec && Number.isFinite(selected.pos[0])) flyToSelected(); return; }
       pickRow(r[1]);
     });
@@ -2221,7 +2235,8 @@ async function main() {
       }
       else if (solar?.click(e.clientX, e.clientY, touch ? 24 : 12)) { /* a planet, a probe or a heliopause crossing */ }
       else if (onStar(e.clientX, e.clientY)) { if (star!.state.row !== selected?.row) { solar?.release(); structs!.escape(); pickRow(star!.state.row); } }   // the star's own disc
-      else if (structs!.click()) { solar?.release(); closeCard(); structs!.refreshInfo(); const c = structs!.pivot(); if (c) nudgeIntoView(c); }   // a structure or a star is selected, never both
+      else if (structs!.onLine()) pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 22 : 10, figure: structs!.onLine() };
+      else if (pickStructure()) { /* a structure */ }
       else pendingPick = { x: e.clientX, y: e.clientY, r: touch ? 24 : 12 };   // a fingertip is wider than a pointer
       if (touch) {
         const now = performance.now();
