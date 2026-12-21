@@ -17,6 +17,17 @@ ID="$(date -u +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD)"
 [ -z "$(git status --porcelain)" ] || ID="$ID-dirty"
 echo "release $ID"
 
+# The large files from a CDN (deploy/cdn.py, viewer/data.ts), if deploy/.env names one: sent there first, as the
+# build needs their names. Without ATLAS_DATA_URL the site serves them itself, as before
+VITE_DATA_URL="" VITE_DATA_FILES="" ATLAS_DATA_ORIGIN=""
+if [ -n "${ATLAS_DATA_URL:-}" ]; then
+  echo "0/5 the large files to the CDN"
+  VITE_DATA_FILES=$(uv run --quiet deploy/cdn.py)
+  VITE_DATA_URL=$ATLAS_DATA_URL
+  ATLAS_DATA_ORIGIN=$(printf '%s' "$ATLAS_DATA_URL" | sed -E 's|^(https://[^/]+).*|\1|')
+fi
+export VITE_DATA_URL VITE_DATA_FILES
+
 echo "1/5 build the viewer"
 (cd viewer && pnpm install --frozen-lockfile --silent && pnpm build >/dev/null)
 [ -f viewer/dist/index.html ] || { echo "viewer/dist/index.html missing after build" >&2; exit 1; }
@@ -71,5 +82,5 @@ ATLAS_CADDYFILE_IN_CONTAINER=${ATLAS_CADDYFILE_IN_CONTAINER:-/etc/caddy/Caddyfil
 EOF
 
 echo "5/5 start the container"
-ssh "$ATLAS_SSH" "ATLAS_BIND='$ATLAS_BIND' ATLAS_PROXY_CONTAINER='${ATLAS_PROXY_CONTAINER:-}' bash $ATLAS_REMOTE_DIR/remote.sh start $ID"
+ssh "$ATLAS_SSH" "ATLAS_BIND='$ATLAS_BIND' ATLAS_PROXY_CONTAINER='${ATLAS_PROXY_CONTAINER:-}' ATLAS_DATA_ORIGIN='$ATLAS_DATA_ORIGIN' bash $ATLAS_REMOTE_DIR/remote.sh start $ID"
 echo "deployed $ID"

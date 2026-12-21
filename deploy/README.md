@@ -48,6 +48,17 @@ The container restarts by itself (`--restart unless-stopped`), also after a rebo
 
 Each with its unique visitors for the day. No cookies are set and nothing is sent anywhere else.
 
+## The large files from a CDN
+
+With `ATLAS_DATA_URL` set in `deploy/.env`, the large files (`stars.bin`, `star-types.bin` and the landing page's film) are served from a Cloudflare R2 bucket rather than by the server, so a crowd of first visits does not depend on the server's line. `deploy.sh` runs `deploy/cdn.py` first: it sends each file that is not yet there, named by a hash of its content (`stars.<hash>.bin`), with a year-long immutable cache, checks that the bucket's public address answers with CORS and Range, and gives the names to the build (`VITE_DATA_URL`, `VITE_DATA_FILES`, read in `viewer/data.ts`). The server's CSP allows that origin (`ATLAS_DATA_ORIGIN`). The server keeps its own copies too: if the CDN fails, the viewer loads them from the site. Old files stay in the bucket, so a rolled-back release still finds its own.
+
+Setting it up, once:
+
+1. In Cloudflare, add the domain and move its nameservers there; copy every existing DNS record first, with the site's records as DNS only (grey cloud).
+2. Create an R2 bucket, and connect a custom domain to it (for example `data.` and the site's domain) under the bucket's Settings, Public access.
+3. Create an R2 API token with Object Read & Write on the bucket. Put its S3 credentials, the account ID, the bucket name and the custom domain's address in `deploy/.env` (see `.env.example`).
+4. Set the bucket's CORS rules: `uv run deploy/cdn.py --cors` with a token that has Admin Read & Write, or paste the same rules in the bucket's Settings.
+
 ## Caching
 
 `stars.bin`, `meta.json`, `names.json`, `structures.json` and the `star-types` files are sent with ETag and Last-Modified and `Cache-Control: no-cache`: each visit revalidates and gets a 304 while they are unchanged. Browsers do not keep a 255 MB file in their HTTP cache, so the viewer keeps `stars.bin` in Cache Storage and revalidates it by its ETag (`viewer/starcache.ts`). The JSON files and the viewer's pages are sent with brotli or gzip; `stars.bin` is sent as it is, with its Content-Length, and takes Range requests. The Caddy block leaves `stars.bin` out of `encode` for that reason.

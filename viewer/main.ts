@@ -17,6 +17,7 @@ import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
+import { dataUrl } from "./data";
 
 type Meta = {
   count: number;
@@ -784,7 +785,7 @@ async function main() {
   const MAP_N = 384, MAP_R = 4000, DIST_LO = 0, DIST_STEP = 0.1, DIST_N = 47;
   const mapBins = new Uint32Array(MAP_N * MAP_N), distBins = new Uint32Array(DIST_N);
   // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
-  loadStars("/stars.bin", N * 16, (rec, off) => {
+  loadStars("stars.bin", dataUrl("stars.bin"), N * 16, (rec, off) => {
     device.queue.writeBuffer(starBuf, off, rec);
     const base = off / 16;
     const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);

@@ -14,7 +14,7 @@ Planned in [1.2](1.2.md) (grilled 2026-12-20): the solar system, the speedometer
 
 ## 1.3
 
-More stars (the about 115 million measured), the shader and memory work, metallicity and age, and the decision on estimated distances and theory. See [1.2](1.2.md#13).
+More stars (the about 115 million measured), the shader and memory work, metallicity and age, and the decision on estimated distances and theory. See [1.2](1.2.md#13). Also the look: stars as pinpricks of light until you are close, still varying in brightness ([#80](https://github.com/forsington/milkywayatlas/issues/80)).
 
 ## Later
 
