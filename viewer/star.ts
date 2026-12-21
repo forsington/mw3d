@@ -372,7 +372,7 @@ fn prominence(e: Event, k: u32, id: u32, s: f32) -> P {
 }`;
 
 const POST = /* wgsl */`
-struct Post { step: vec2f, thresh: f32, alpha: f32, c: vec2f, size: vec2f, hue: f32, s0: f32, s1: f32, dim: f32, gold: vec3f, rpx: f32, glow: vec3f, boost: f32, reach: vec3f, clear: f32 };
+struct Post { step: vec2f, thresh: f32, alpha: f32, c: vec2f, size: vec2f, hue: f32, dock: f32, s1: f32, dim: f32, gold: vec3f, rpx: f32, glow: vec3f, boost: f32, reach: vec3f, clear: f32 };
 @group(0) @binding(0) var<uniform> U: Post;
 @group(0) @binding(1) var smp: sampler;
 @group(0) @binding(2) var t0: texture_2d<f32>;
@@ -404,6 +404,9 @@ fn tap(uv: vec2f) -> vec3f {
   let h = textureSampleLevel(t0, smp, i.uv, 0.0) * U.alpha;
   var c = h.rgb + (textureSampleLevel(t1, smp, i.uv, 0.0).rgb * 0.38 + textureSampleLevel(t2, smp, i.uv, 0.0).rgb * 0.42) * U.alpha;
   c *= U.boost;
+  // the page darkens behind the dock (#fade), and yellow only darkened is olive green: cool the gas there first, so it
+  // goes down the ramp through orange to red
+  c *= mix(1.0, 0.22, smoothstep(1.0 - U.dock, 1.0 - 0.5 * U.dock, i.uv.y));
   // SDO's colour ramp: the strong channel leads, the others follow late, so faint gas is deep red, bright gas climbs
   // through orange and yellow to white (for a hot star: deep blue to white)
   let m = max(max(c.r, max(c.g, c.b)), 1e-4);
@@ -481,6 +484,13 @@ export function createStar(ctx: Ctx) {
   // the same code for both. A desktop draws every pixel of its screen; a phone gets a smaller target, shorter smears
   // and fewer strands. many, segs: strands a region and pieces a strand, on a small disc and on one that fills the view
   const Q = phone ? { pixels: 0.55e6, taps: 4, many: [44, 60], segs: [18, 24] } : { pixels: Infinity, taps: 6, many: [130, 230], segs: [28, 48] };
+
+  // how much of the view's height the page's fade behind the dock takes; measured again only when the size changes
+  let dock = 0, dockAt = "";
+  function dockShare(W: number, H: number): number {
+    if (dockAt !== `${W} ${H}`) { dockAt = `${W} ${H}`; dock = (document.getElementById("fade")?.offsetHeight ?? 0) / Math.max(1, innerHeight); }
+    return dock;
+  }
 
   // 64 x 64 x 64 random bytes, four to a point; at() is the shader's n4().x, for what is the same all over the star
   const N = 64, noise = new Uint8Array(N * N * N * 4);
@@ -618,7 +628,7 @@ export function createStar(ctx: Ctx) {
     const c = bb(T), pw = c.map((v) => Math.pow(v, 18 - 8 * hot)), g = 2.7;
     const tint: V3 = [g * Math.max(0.10, pw[0]), g * (0.055 + 0.945 * pw[1]), g * (0.010 + 0.990 * pw[2])];
     const gold = c.map((v, i) => Math.max([0, 0.09, 0.015][i], (0.45 + 0.55 * v) ** (1 + 15 * G.gold))), px1 = H / 1000;
-    device.queue.writeBuffer(finalU, 0, new Float32Array([0, 0, 0, alpha, ...mid, W, H, G.hue, 0, 0, sinking, ...gold, rpx,
+    device.queue.writeBuffer(finalU, 0, new Float32Array([0, 0, 0, alpha, ...mid, W, H, G.hue, dockShare(W, H), 0, sinking, ...gold, rpx,
       ...G.amp.map((v) => v * take), G.boost, ...G.reach.map((v) => v * px1), G.clear]));
     if (!alpha) return;
 

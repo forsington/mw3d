@@ -1980,13 +1980,18 @@ async function main() {
     if (!selected || !Number.isFinite(selected.pos[0])) return;
     const c = cardLook; cardLook = { ...c, jump: "fly" }; jumpTo(selected.pos, selected.rec ? landing(selected.rec) : undefined); cardLook = c;
   }
-  // every star is seen from the same distance, so their sizes compare: where the Sun's disc is LAND.sun of the view's
-  // height (owner, 2026-12-21). One too big for that is seen from where it fills LAND.most of the shorter side
-  const LAND = { sun: 0.045, most: 0.7 };
+  // every star up to LAND.fair Suns wide is seen from the same distance, so their sizes compare: where the Sun's disc is
+  // LAND.sun of the view's height. No one distance shows both it and a supergiant (Betelgeuse reaches 3.6 AU out, where
+  // the Sun is a dot), so a wider star is seen from farther back, still the bigger on screen the bigger it is, and
+  // Betelgeuse is LAND.top of the shorter side: too big to see whole (owner, 2026-12-21)
+  const LAND = { sun: 0.045, fair: 10, betelgeuse: 764, top: 1.5, most: 1.54 };   // most: the wheel stops at 1.5 radii, 1.55
   function landing(r: Rec): number | undefined {
-    const R = radiusPc(r); if (!Number.isFinite(R)) return undefined;
-    const half = Math.tan(30 * Math.PI / 180), away = (R: number, share: number) => R / Math.sin(Math.atan(share * half));
-    return Math.max(away(RSUN_PC, LAND.sun), away(R, LAND.most * Math.min(1, canvas.clientWidth / Math.max(1, canvas.clientHeight))));
+    const R = radiusPc(r) / RSUN_PC; if (!Number.isFinite(R)) return undefined;
+    const away = (R: number, share: number) => R * RSUN_PC / Math.sin(Math.atan(share * Math.tan(30 * Math.PI / 180)));
+    if (R <= LAND.fair) return away(1, LAND.sun);
+    const from = LAND.sun * LAND.fair, side = Math.min(1, canvas.clientWidth / Math.max(1, canvas.clientHeight));
+    const share = from + (Math.max(from, LAND.top * side) - from) * Math.log(R / LAND.fair) / Math.log(LAND.betelgeuse / LAND.fair);
+    return Math.max(away(1, LAND.sun), away(R, Math.min(LAND.most, share)));
   }
   function faceSelected() {
     // selecting turns the view to the star, which becomes the pivot for dragging
