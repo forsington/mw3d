@@ -4,7 +4,8 @@
 #landing { position: fixed; inset: 0; z-index: 40; background: #000; color: #d8dce4; transition: opacity 0.9s ease;
   font-family: Oxanium, -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; }
 #landing.gone { opacity: 0; pointer-events: none; }
-#landing img.sky { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%;
+#landing video.sky { filter: brightness(0.78); }   /* #71: the film moves behind the text; a little darker than the still */
+#landing img.sky, #landing video.sky { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 50% 30%;
   transition: opacity 0.9s ease; }
 #landing::after { content: ""; position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.6) 100%); }

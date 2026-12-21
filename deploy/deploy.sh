@@ -44,6 +44,12 @@ if [ "$DATA" = yes ]; then
 else
   echo "3/5 data skipped"
 fi
+# #71: the landing page's video for browsers without WebGPU (viewer/record-video.mjs); small, optional, sent with or
+# without --no-data (rsync skips it when unchanged)
+for f in look/atlas.mp4 look/atlas.webm look/atlas-poster.jpg; do
+  if [ -f "data/$f" ]; then (cd data && rsync -a --partial --delay-updates --relative "$f" "$REMOTE/data/")
+  else echo "data/$f missing: the landing page shows its still picture"; fi
+done
 
 echo "4/5 send the viewer and the server"
 rsync -a viewer/dist/ "$REMOTE/releases/$ID/www/"

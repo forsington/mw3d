@@ -1,0 +1,435 @@
+// 1.2 (#58, #59): the solar system. The eight planets where JPL's orbit elements put them today, their orbits, each
+// planet up close as a sphere wearing NASA's own map of it; Voyager 1 and 2 and New Horizons, and the two points where
+// the Voyagers crossed the heliopause. Positions are fixed when the page opens (a planet moves a few of its own widths
+// an hour, which would drift under a camera parked beside it).
+import { AU_PC, KM_PC, LIGHT_HOUR_AU, PLANETS, PROBES, CROSSINGS, julian, planetPc, orbitPc, bodyAxes, probePc,
+  probeKmS, eclAuToGalPc, type V3, type Planet } from "./ephem";
+import type { Op } from "./overlay";
+import type { MarkerLabel } from "./structures";
+import earthUrl from "./planets/earth.jpg?url";
+import mercuryUrl from "./planets/mercury.jpg?url";
+import marsUrl from "./planets/mars.jpg?url";
+import jupiterUrl from "./planets/jupiter.jpg?url";
+import saturnUrl from "./planets/saturn.jpg?url";
+import neptuneUrl from "./planets/neptune.jpg?url";
+
+const len3 = (a: V3) => Math.hypot(a[0], a[1], a[2]);
+const sub3 = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+// NASA's maps, one per planet; Venus and Uranus show no markings in visible light, so they are their colour
+// (what Venus's cloud tops and Uranus's haze look like to Mariner 10 and Voyager 2)
+const MAPS: Record<string, string | null> = {
+  Mercury: mercuryUrl, Venus: null, Earth: earthUrl, Mars: marsUrl, Jupiter: jupiterUrl, Saturn: saturnUrl, Uranus: null, Neptune: neptuneUrl,
+};
+export const MAP_CREDITS: [string, string][] = [
+  ["Mercury", "MESSENGER global mosaic, PIA16298 (NASA/Johns Hopkins University Applied Physics Laboratory/Carnegie Institution of Washington)"],
+  ["Earth", "Blue Marble Next Generation, December (NASA Earth Observatory, Reto Stöckli)"],
+  ["Mars", "NASA 3D Resources, Mars (Viking colour mosaic)"],
+  ["Jupiter", "Cassini's map of Jupiter, PIA07782 (NASA/JPL/Space Science Institute)"],
+  ["Saturn", "NASA 3D Resources, Saturn, its colour toned down toward Cassini's true-colour views"],
+  ["Neptune", "NASA 3D Resources, Neptune (after Voyager 2)"],
+  ["Venus, Uranus", "a plain colour: in visible light Venus's clouds and Uranus's haze show almost no markings"],
+];
+
+// Saturn's rings, inner and outer edge of each (km, from the planet's centre) and how much light each stops
+const SATURN_RINGS: [number, number, number][] = [[74658, 92000, 0.12], [92000, 117580, 0.85], [117580, 122170, 0.08], [122170, 136775, 0.55]];
+const RING_OUT = 136775 / 58232;
+
+export type SolarHit = { kind: "planet" | "probe" | "crossing"; i: number };
+type Ctx = {
+  device: GPUDevice; format: GPUTextureFormat;
+  camPos: () => V3; basis: () => { f: V3; r: V3; u: V3 }; fov: () => number;
+  width: () => number; height: () => number;   // CSS pixels
+  pixels: () => [number, number];               // the canvas in device pixels
+  fly: (target: V3, at: number) => void; face: (target: V3) => void;
+  onPick: () => void;   // a solar object was picked: close the star card and the structure panel
+};
+
+const SHADER = /* wgsl */`
+struct Ball {
+  centre: vec3f, kind: f32,        // camera to the centre, in the ball's radii; kind 0 a sphere, 1 with Saturn's rings, 2 the Earth
+  bx: vec3f, layer: f32,           // the body's axes in the atlas frame; layer: its map, or -1 for a plain colour
+  by: vec3f, sat: f32,             // sat: how much colour to keep from the map (Saturn's is toned down)
+  bz: vec3f, pad0: f32,
+  sun: vec3f, pad1: f32,           // toward the Sun, from the ball
+  colour: vec3f, pad2: f32,
+  rect: vec4f,                     // the quad on screen, in clip space: x0, y0, x1, y1
+};
+struct View { r: vec4f, u: vec4f, f: vec4f, screen: vec4f };   // camera axes; screen: width, height, tan(fov/2), aspect
+@group(0) @binding(0) var<uniform> view: View;
+@group(0) @binding(1) var<storage, read> balls: array<Ball>;
+@group(0) @binding(2) var maps: texture_2d_array<f32>;
+@group(0) @binding(3) var samp: sampler;
+
+struct VOut { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) id: u32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> VOut {
+  let c = array<vec2f, 6>(vec2f(0, 0), vec2f(1, 0), vec2f(0, 1), vec2f(0, 1), vec2f(1, 0), vec2f(1, 1))[v];
+  let b = balls[i];
+  var o: VOut;
+  o.pos = vec4f(mix(b.rect.x, b.rect.z, c.x), mix(b.rect.y, b.rect.w, c.y), 0.0, 1.0);
+  o.id = i;
+  return o;
+}
+const PI = 3.14159265;
+fn ringAlpha(r: f32) -> f32 {
+  ${SATURN_RINGS.map(([a, b, k]) => `if (r >= ${(a / 58232).toFixed(5)} && r < ${(b / 58232).toFixed(5)}) { return ${k.toFixed(2)}; }`).join("\n  ")}
+  return 0.0;
+}
+fn lin(c: vec3f) -> vec3f { return pow(c, vec3f(2.2)); }
+@fragment fn fs(in: VOut) -> @location(0) vec4f {
+  let b = balls[in.id];
+  let ndc = vec2f(in.pos.x / view.screen.x * 2.0 - 1.0, 1.0 - in.pos.y / view.screen.y * 2.0);
+  let d = normalize(view.f.xyz + ndc.x * view.screen.z * view.screen.w * view.r.xyz + ndc.y * view.screen.z * view.u.xyz);
+  let c = b.centre;
+  // the sphere
+  let bb = dot(d, c);
+  let disc = bb * bb - (dot(c, c) - 1.0);
+  var ts = 1e30;
+  var col = vec4f(0.0);
+  if (disc > 0.0) {
+    let t = bb - sqrt(disc);
+    if (t > 0.0) {
+      ts = t;
+      let n = d * t - c;
+      let nb = vec3f(dot(n, b.bx), dot(n, b.by), dot(n, b.bz));
+      var albedo = b.colour;
+      if (b.layer >= 0.0) {
+        let lon = atan2(nb.y, nb.x);
+        let lat = asin(clamp(nb.z, -1.0, 1.0));
+        let uv = vec2f(fract(lon / (2.0 * PI) + 0.5), 0.5 - lat / PI);
+        let tx = textureSampleLevel(maps, samp, uv, i32(b.layer), 0.0).rgb;
+        let g = dot(tx, vec3f(0.299, 0.587, 0.114));
+        albedo = mix(vec3f(g) * b.colour / max(dot(b.colour, vec3f(0.299, 0.587, 0.114)), 1e-3), tx, b.sat);
+      }
+      let lit = max(dot(n, b.sun), 0.0);
+      // the shadow of Saturn's rings on the planet, roughly: light reaching this point through the ring plane
+      var through = 1.0;
+      if (b.kind > 0.5 && b.kind < 1.5) {
+        let s = dot(b.sun, b.bz);
+        if (abs(s) > 1e-4) {
+          let k = -dot(n, b.bz) / s;
+          if (k > 0.0) { let q = n + b.sun * k; through = 1.0 - ringAlpha(length(q)); }
+        }
+      }
+      var lc = lin(albedo) * (lit * through * 1.15 + 0.0015);
+      // the Earth's air: the map's oceans are near black, seen from space they are blue, more so toward the limb
+      if (b.kind > 1.5) { lc += vec3f(0.012, 0.035, 0.11) * lit * (1.0 + 2.0 * pow(1.0 - max(dot(n, -d), 0.0), 2.0)); }
+      col = vec4f(pow(lc, vec3f(1.0 / 2.2)), 1.0);
+    }
+  }
+  // Saturn's rings, in front of or behind the planet
+  if (b.kind > 0.5 && b.kind < 1.5) {
+    let dn = dot(d, b.bz);
+    if (abs(dn) > 1e-6) {
+      let t = dot(c, b.bz) / dn;
+      if (t > 0.0) {
+        let p = d * t - c;
+        let a = ringAlpha(length(p));
+        if (a > 0.0) {
+          // the planet's shadow on the rings
+          let pb = dot(p, b.sun);
+          let pc = dot(p, p) - 1.0;
+          let sd = pb * pb - pc;
+          let shade = select(1.0, 0.06, sd > 0.0 && -pb - sqrt(sd) > 0.0);
+          let lit = (0.25 + 0.75 * abs(dot(b.sun, b.bz))) * shade;
+          let rc = vec4f(pow(lin(vec3f(0.84, 0.78, 0.64)) * lit, vec3f(1.0 / 2.2)) * a, a);
+          if (t < ts) { col = rc + col * (1.0 - a); } else if (col.a == 0.0) { col = rc; }
+        }
+      }
+    }
+  }
+  if (col.a <= 0.0) { discard; }
+  return col;
+}`;
+
+export function createSolar(ctx: Ctx) {
+  const jd = julian(Date.now());
+  const planets = PLANETS.map((p) => ({ p, pos: planetPc(p, jd), Rpc: p.radiusKm * KM_PC, axes: bodyAxes(p, jd), orbit: orbitPc(p, jd) }));
+  const probes = PROBES.map((p) => ({ p, pos: probePc(p, jd) }));
+  const crossings = CROSSINGS.map((c) => ({ c, pos: eclAuToGalPc(c.pos) }));
+  let picked: SolarHit | null = null, owns = false;
+
+  // ---------- the GPU side: one quad per planet near enough to show a disc ----------
+  const { device } = ctx;
+  const mod = device.createShaderModule({ code: SHADER });
+  const pipe = device.createRenderPipeline({
+    layout: "auto",
+    vertex: { module: mod, entryPoint: "vs" },
+    fragment: { module: mod, entryPoint: "fs", targets: [{ format: ctx.format, blend: {
+      color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+      alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" } } }] },
+    primitive: { topology: "triangle-list" },
+  });
+  const viewBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const BALL = 112;   // bytes per Ball
+  const ballBuf = device.createBuffer({ size: BALL * 8, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  const withMap = PLANETS.filter((p) => MAPS[p.name]).map((p) => p.name);
+  const MW = 1024, MH = 512;
+  const tex = device.createTexture({ size: [MW, MH, withMap.length], format: "rgba8unorm",
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT });
+  const samp = device.createSampler({ magFilter: "linear", minFilter: "linear", addressModeU: "repeat" });
+  const bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: { buffer: viewBuf } }, { binding: 1, resource: { buffer: ballBuf } },
+    { binding: 2, resource: tex.createView({ dimension: "2d-array" }) }, { binding: 3, resource: samp }] });
+  // the maps load the first time a planet is near enough to show a disc, not with the page
+  const loaded = new Set<string>();
+  let loading = false;
+  async function loadMaps() {
+    if (loading) return; loading = true;
+    await Promise.all(withMap.map(async (name, layer) => {
+      try {
+        const img = await createImageBitmap(await (await fetch(MAPS[name]!)).blob(), { resizeWidth: MW, resizeHeight: MH });
+        device.queue.copyExternalImageToTexture({ source: img }, { texture: tex, origin: [0, 0, layer] }, [MW, MH]);
+        loaded.add(name);
+      } catch { /* the planet stays its plain colour */ }
+    }));
+  }
+
+  // how many CSS pixels a ball of radius R at camera distance d covers, as a radius
+  const pxRadius = (R: number, d: number) => {
+    const s = Math.min(R / Math.max(d, 1e-30), 0.999);
+    return s / Math.sqrt(1 - s * s) / Math.tan(ctx.fov() / 2) * ctx.height() / 2;
+  };
+  let drawCount = 0;
+  // before the frame's render pass: which planets show a disc, and their quads
+  function update() {
+    const cam = ctx.camPos(), { f, r, u } = ctx.basis(), W = ctx.width(), H = ctx.height();
+    const th = Math.tan(ctx.fov() / 2), aspect = W / Math.max(1, H);
+    const data = new ArrayBuffer(BALL * 8), fl = new Float32Array(data);
+    let n = 0;
+    for (const P of planets) {
+      const rel = sub3(P.pos, cam), d = len3(rel);
+      const ext = P.p.name === "Saturn" ? RING_OUT : 1;
+      const px = pxRadius(P.Rpc * ext, d);
+      if (px < 1.5 || d < P.Rpc * 1.0001) continue;
+      if (dot3(rel, f) <= -P.Rpc * ext) continue;   // behind
+      if (!loading && withMap.length) loadMaps();
+      // the quad: the ball's bounding circle on screen, in clip space (a generous square; the shader cuts the disc)
+      const z = dot3(rel, f);
+      let rect: [number, number, number, number];
+      if (z <= P.Rpc * ext * 1.05) rect = [-1, -1, 1, 1];
+      else {
+        const cx = dot3(rel, r) / z / (th * aspect), cy = dot3(rel, u) / z / th;
+        const rr = (px / (H / 2)) * 1.15;   // clip units, vertical; horizontal is divided by the aspect
+        rect = [cx - rr / aspect, cy - rr, cx + rr / aspect, cy + rr];
+        if (rect[0] > 1 || rect[2] < -1 || rect[1] > 1 || rect[3] < -1) continue;
+      }
+      const o = n * BALL / 4, k = 1 / P.Rpc, sun = len3(P.pos) > 0 ? P.pos.map((v) => -v / len3(P.pos)) : [0, 0, 1];
+      const layer = withMap.indexOf(P.p.name);
+      fl.set([rel[0] * k, rel[1] * k, rel[2] * k, P.p.name === "Saturn" ? 1 : P.p.name === "Earth" ? 2 : 0], o);
+      fl.set([...P.axes.x, layer >= 0 && loaded.has(P.p.name) ? layer : -1], o + 4);
+      fl.set([...P.axes.y, P.p.name === "Saturn" ? 0.45 : 1], o + 8);
+      fl.set([...P.axes.z, 0], o + 12);
+      fl.set([...sun, 0], o + 16);
+      fl.set([...P.p.colour.map((c) => c / 255), 0], o + 20);
+      fl.set(rect, o + 24);
+      n++;
+    }
+    drawCount = n;
+    if (!n) return;
+    device.queue.writeBuffer(ballBuf, 0, data, 0, n * BALL);
+    const [pw, ph] = ctx.pixels();
+    device.queue.writeBuffer(viewBuf, 0, new Float32Array([...r, 0, ...u, 0, ...f, 0, pw, ph, th, aspect]));
+  }
+  // in the frame's render pass, after the stars
+  function draw(rp: GPURenderPassEncoder) {
+    if (!drawCount) return;
+    rp.setPipeline(pipe); rp.setBindGroup(0, bg); rp.draw(6, drawCount);
+  }
+
+  // ---------- the overlay: orbits, dots for planets too small to show a disc, the probes, the crossings ----------
+  const css = (c: number[], a: number) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+  let marks: { hit: SolarHit; x: number; y: number }[] = [];
+  // the discs on screen: the overlay paints nothing inside them, and what lies behind one is not marked
+  let holes: { x: number; y: number; r: number; d: number }[] = [];
+  const hidden = (q: [number, number], d: number) => holes.some((h) => h.d < d && Math.hypot(q[0] - h.x, q[1] - h.y) < h.r + 2);
+  function ops(project: (p: V3) => [number, number] | null, path: (pts: V3[]) => string, labels: MarkerLabel[]): Op[] {
+    const out: Op[] = [];
+    marks = [];
+    const cam = ctx.camPos(), dSun = len3(cam), H = ctx.height();
+    const focal = H / 2 / Math.tan(ctx.fov() / 2);
+    holes = [];
+    for (const P of planets) {
+      const d = len3(sub3(P.pos, cam)), r = pxRadius(P.Rpc, d), q = r > 2.5 ? project(P.pos) : null;
+      if (q) holes.push({ x: q[0], y: q[1], r: r * 0.985, d });
+    }
+    // an orbit shows once it is more than a few dozen pixels across; each planet with it
+    for (const [i, P] of planets.entries()) {
+      const a = P.p.el[0] * AU_PC, span = a / Math.max(dSun, 1e-30) * focal;
+      if (span < 18) continue;
+      const fade = Math.min(1, (span - 18) / 30);
+      const sel = picked?.kind === "planet" && picked.i === i;
+      out.push({ t: "path", d: path(P.orbit), stroke: `rgba(255,255,255,${(sel ? 0.45 : 0.24) * fade})`, width: sel ? 1.2 : 1 });
+      const q = project(P.pos); if (!q) continue;
+      const dc = len3(sub3(P.pos, cam)), disc = pxRadius(P.Rpc, dc);
+      if (hidden(q, dc)) continue;
+      if (disc < 2.5) out.push({ t: "circle", x: q[0], y: q[1], r: 2.6, fill: css(P.p.colour, 0.95 * fade) });
+      const lift = Math.max(disc, 3) + 4;
+      labels.push({ text: P.p.name, x: q[0] + lift + 2, y: q[1] - lift, prio: 420 - i, fill: css(P.p.colour.map((c) => Math.round(c * 0.5 + 128)), 0.9 * fade), size: 12 });
+      marks.push({ hit: { kind: "planet", i }, x: q[0], y: q[1] });
+    }
+    // the probes and the heliopause crossings, once they stand clear of the Sun
+    const sunQ = project([0, 0, 0]);
+    // out to 1,500 AU: the Sky view (2,000 AU behind the Sun) stays the sky
+    const inside = dSun < 1500 * AU_PC;
+    if (sunQ && inside && dSun > 0.02 * AU_PC) labels.push({ text: "Sun", x: sunQ[0] + 9, y: sunQ[1] - 8, prio: 430, fill: "rgba(255,225,170,0.85)", size: 12 });
+    const clear = (q: [number, number]) => !sunQ || Math.hypot(q[0] - sunQ[0], q[1] - sunQ[1]) > 14;
+    if (inside) {
+      for (const [i, C] of crossings.entries()) {
+        const q = project(C.pos); if (!q || !clear(q) || hidden(q, len3(sub3(C.pos, cam)))) continue;
+        // the stretch of each Voyager's path since its crossing: dashed
+        const P = probes.find((p) => p.p.name === C.c.probe)!;
+        out.push({ t: "path", d: path([C.pos, P.pos]), stroke: "rgba(255,255,255,0.45)", dash: [3, 4] });
+        out.push({ t: "circle", x: q[0], y: q[1], r: 4.5, stroke: "rgba(255,255,255,0.75)", width: 1.2 });
+        labels.push({ text: "Heliopause", x: q[0] + 8, y: q[1] + 14, prio: 380 - i, fill: "rgba(220,220,220,0.8)", size: 11 });
+        marks.push({ hit: { kind: "crossing", i }, x: q[0], y: q[1] });
+      }
+      for (const [i, P] of probes.entries()) {
+        const q = project(P.pos); if (!q || !clear(q) || hidden(q, len3(sub3(P.pos, cam)))) continue;
+        const s = 4;
+        out.push({ t: "path", d: `M${q[0]} ${q[1] - s}L${q[0] + s} ${q[1]}L${q[0]} ${q[1] + s}L${q[0] - s} ${q[1]}Z`, fill: "rgba(255,255,255,0.95)" });
+        labels.push({ text: P.p.name, x: q[0] + 8, y: q[1] - 6, prio: 400 - i, fill: "rgba(240,240,240,0.9)", size: 12 });
+        marks.push({ hit: { kind: "probe", i }, x: q[0], y: q[1] });
+      }
+    }
+    // the picked one, ringed like a picked star
+    if (picked) {
+      const p = posOf(picked), q = project(p);
+      if (q) {
+        const disc = picked.kind === "planet" ? pxRadius(planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? RING_OUT : 1), len3(sub3(p, cam))) : 0;
+        out.push({ t: "circle", x: q[0], y: q[1], r: Math.max(12, disc + 10), stroke: "rgba(255,255,255,0.7)", width: 1.2 });
+      }
+    }
+    return out;
+  }
+
+  // ---------- picking and the card ----------
+  const posOf = (h: SolarHit): V3 => h.kind === "planet" ? planets[h.i].pos : h.kind === "probe" ? probes[h.i].pos : crossings[h.i].pos;
+  const infoEl = document.getElementById("sinfo")!;
+  const fmt = (v: number, d = 1) => v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d });
+  const sig = (v: number, n = 3) => Number(v.toPrecision(n)).toLocaleString("en", { maximumFractionDigits: 12 });
+  function lightTime(au: number) {
+    const h = au / LIGHT_HOUR_AU;
+    return h < 1 ? `${fmt(h * 60, 1)} light-minutes` : `${fmt(h, 1)} light-hours`;
+  }
+  const row = (k: string, v: string) => `<div class="sh-v"><span>${k}</span><b>${v}</b></div>`;
+  const FLY = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg>`;
+  function cardHtml(h: SolarHit) {
+    const au = len3(posOf(h)) / AU_PC;
+    let dot = "#fff", title = "", sub = "", rows = "", how = "", src = "";
+    if (h.kind === "planet") {
+      const P = planets[h.i].p;
+      dot = css(P.colour, 1); title = P.name; sub = "Planet";
+      rows = row("From the Sun", `${fmt(au, au < 10 ? 2 : 1)} AU`) + row("Light takes", lightTime(au).replace(/^/, "")) +
+        row("Radius", `${P.radiusKm.toLocaleString("en", { maximumFractionDigits: 0 })} km`) +
+        row("A year", P.periodYr < 2 ? `${Math.round(P.periodYr * 365.25)} days` : `${fmt(P.periodYr, 1)} years`) +
+        row("A day", `${Math.abs(P.dayHours) < 48 ? `${fmt(Math.abs(P.dayHours), 1)} hours` : `${Math.round(Math.abs(P.dayHours) / 24)} days`}${P.dayHours < 0 ? ", turning backward" : ""}`);
+      how = "Placed for today from JPL's orbit elements. Up close, NASA's map of it.";
+      src = `JPL, Approximate Positions of the Planets (Standish), valid 1800 to 2050. Map: ${MAP_CREDITS.find(([n]) => n.includes(P.name))?.[1] ?? ""}`;
+    } else if (h.kind === "probe") {
+      const P = probes[h.i].p;
+      title = P.name; sub = "Spacecraft";
+      rows = row("From the Sun", `${fmt(au, 1)} AU`) + row("Light takes", lightTime(au)) +
+        row("Speed", `${fmt(probeKmS(P), 1)} km/s`) + row("Launched", P.launched);
+      how = "Where JPL tracked it on 20 December 2026, moved on at its measured speed.";
+      src = `JPL Horizons, spacecraft ${P.id}`;
+    } else {
+      const C = crossings[h.i].c;
+      title = "Heliopause"; sub = `Where ${C.probe} crossed it`;
+      rows = row("From the Sun", `${fmt(au, 1)} AU`) + row("Crossed", C.date);
+      how = "Where the Sun's wind gives way to the gas between the stars. Measured at two points only, so no surface is drawn.";
+      src = `${C.ref}; position from JPL Horizons`;
+    }
+    return `<button class="x" title="Close (Esc)" data-solar>×</button><div class="sh-head"><span class="dot" style="background:${dot}"></span><div><h2>${title}</h2><div class="sh-sub">${sub}</div></div></div>` +
+      `<div class="sh-rows">${rows}</div><h3>How it is drawn</h3><p class="dim">${how}</p><h3>Source</h3><p class="dim">${src}</p>` +
+      `<div class="btns"><button class="fly" title="Fly to it (or double-click it)">${FLY}<span>Fly there</span></button></div>`;
+  }
+  function show() {
+    if (!picked) return;
+    infoEl.classList.remove("hidden"); owns = true;
+    infoEl.innerHTML = cardHtml(picked);
+    infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = () => release();
+    infoEl.querySelector<HTMLButtonElement>(".fly")!.onclick = () => fly();
+  }
+  // how close to stop: a few radii from a planet, a little off a probe or a crossing
+  // a planet (with Saturn's rings) fills about a third of the screen's narrower side, on a phone as on a desktop
+  function stopDist(h: SolarHit) {
+    if (h.kind !== "planet") return 0.4 * AU_PC;
+    const P = planets[h.i], R = P.Rpc * (P.p.name === "Saturn" ? RING_OUT : 1);
+    const half = Math.atan(Math.tan(ctx.fov() / 2) * Math.min(1, ctx.width() / Math.max(1, ctx.height())));
+    return R / Math.sin(Math.atan(Math.tan(half) * 0.36));
+  }
+  function fly() { if (picked) ctx.fly(posOf(picked), stopDist(picked)); }
+  function release() {
+    const had = !!picked;
+    picked = null;
+    // only while the panel still shows this card: a structure picked since has taken it over
+    if (owns && infoEl.querySelector("[data-solar]")) infoEl.classList.add("hidden");
+    owns = false;
+    return had;
+  }
+  function hitAt(x: number, y: number, r: number): SolarHit | null {
+    let best: SolarHit | null = null, bd = r;
+    for (const m of marks) { const d = Math.hypot(m.x - x, m.y - y); if (d < bd) { bd = d; best = m.hit; } }
+    // a planet showing a disc is hit anywhere on it
+    if (!best) {
+      const cam = ctx.camPos();
+      for (const m of marks) if (m.hit.kind === "planet") {
+        const P = planets[m.hit.i], disc = pxRadius(P.Rpc, len3(sub3(P.pos, cam)));
+        if (disc > 2.5 && Math.hypot(m.x - x, m.y - y) < disc) return m.hit;
+      }
+    }
+    return best;
+  }
+
+  return {
+    update, draw, ops,
+    holes: () => holes,
+    // the distance to the nearest planet's surface, the Sun or a probe: flight speed follows it near the Sun
+    nearest(p: V3): number {
+      let d = len3(p);
+      for (const P of planets) d = Math.min(d, Math.max(len3(sub3(P.pos, p)) - P.Rpc, P.Rpc * 0.05));
+      for (const P of probes) d = Math.min(d, Math.max(len3(sub3(P.pos, p)), 1e-4 * AU_PC));
+      return d;
+    },
+    // a click or tap at x, y (CSS pixels): true when it picked a planet, a probe or a crossing
+    click(x: number, y: number, r: number): boolean {
+      const h = hitAt(x, y, r);
+      if (!h) return false;
+      ctx.onPick();
+      picked = h; show(); ctx.face(posOf(h));
+      return true;
+    },
+    // a double-click on the picked one flies to it
+    dblclick(x: number, y: number, r: number): boolean {
+      const h = hitAt(x, y, r);
+      if (!h || !picked || h.kind !== picked.kind || h.i !== picked.i) return false;
+      fly(); return true;
+    },
+    release,
+    // pick one by name (search, headless checks): its card opens and the view turns to it
+    pick(name: string, then?: "fly"): boolean {
+      const i = planets.findIndex((P) => P.p.name === name), j = probes.findIndex((P) => P.p.name === name);
+      const h: SolarHit | null = i >= 0 ? { kind: "planet", i } : j >= 0 ? { kind: "probe", i: j } : null;
+      if (!h) return false;
+      ctx.onPick(); picked = h; show();
+      if (then === "fly") fly(); else ctx.face(posOf(h));
+      return true;
+    },
+    // names for search: the planets, then the probes
+    names(): { name: string; kind: string }[] { return [...planets.map((P) => ({ name: P.p.name, kind: "Planet" })), ...probes.map((P) => ({ name: P.p.name, kind: "Spacecraft" }))]; },
+    escape(): boolean { return release(); },
+    pivot(): V3 | null { return picked ? posOf(picked) : null; },
+    stopDist(): number { return picked ? (picked.kind === "planet" ? planets[picked.i].Rpc * (planets[picked.i].p.name === "Saturn" ? 2.6 : 1.3) : 0.01 * AU_PC) : 0; },
+    // the view: above the planets' plane, far enough out to see Neptune's orbit whole
+    view(aspect: number): { to: V3; lookTo: V3 } {
+      const north = eclAuToGalPc([0, 0, 1]), side = eclAuToGalPc([-1, -0.35, 0]);
+      const nn = len3(north), sn = len3(side);
+      const a = 35 * Math.PI / 180, half = Math.atan(Math.tan(30 * Math.PI / 180) * Math.min(1, aspect));
+      const dist = 33 * AU_PC / Math.tan(half) * 1.08;
+      const dir: V3 = [0, 1, 2].map((k) => side[k] / sn * Math.cos(a) + north[k] / nn * Math.sin(a)) as V3;
+      return { to: dir.map((v) => v * dist) as V3, lookTo: [0, 0, 0] };
+    },
+  };
+}

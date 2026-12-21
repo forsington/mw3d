@@ -1,0 +1,36 @@
+# Checks on every pull request and on pushes to main and release branches.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main, "release/**"]
+jobs:
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: viewer/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: viewer
+      - run: pnpm check
+        working-directory: viewer
+      - run: pnpm build
+        working-directory: viewer
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+      - name: Recipe tests
+        run: uv run test_recipe.py
+        working-directory: pipeline
+      - name: Server tests
+        run: uv run test_serve.py
+        working-directory: server

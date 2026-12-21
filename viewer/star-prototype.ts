@@ -1,5 +1,5 @@
-// PROTOTYPE (#68, branch prototype/star): a star up close. Throwaway: three takes on one route, ?star=A|B|C,
-// a floating pill and the [ ] keys to switch. "Now" is the 1.1 look. Not for main as it stands.
+// PROTOTYPE (#68, branch prototype/star): a star up close. Throwaway: ?star=A|C, a floating pill and the [ ] keys to
+// switch. "Now" is the 1.1 look, C (star-euv.ts) is the one to build; A is here for comparison. Not for main as it stands.
 //
 // The rule (owner, 2026-12-20): the star's size, colour and temperature are its measured values (the sheet's radius,
 // published sizes included); the surface is drawn as a star of that kind looks, by one rule for every star.
@@ -7,10 +7,9 @@
 // Hot stars: finer, brighter, bluer, smoother, a strong wind. Giants: puffier, a few huge cells, a ragged edge.
 
 export const TAKES = [
-  { key: "now", name: "Now", line: "The 1.1 look" },
-  { key: "A", name: "A  Photosphere and corona", line: "Granulation, faculae, spots, loops at the limb, streamers, an outflowing wind" },
-  { key: "B", name: "B  Light", line: "The same idea in a few layers of noise, for phones" },
-  { key: "C", name: "C  Active star", line: "A, plus a loop arcade and an eruption every few seconds" },
+  { key: "now", mode: 0 },   // the 1.1 look
+  { key: "A", mode: 1 },     // photosphere and corona, in visible light (this file)
+  { key: "C", mode: 3 },     // the extreme-ultraviolet Sun (star-euv.ts)
 ] as const;
 
 // the hero uniform: 80 bytes
@@ -99,7 +98,6 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
 }
 
 @fragment fn fs(inp: VO) -> @location(0) vec4f {
-  let mode = hero.mode;
   let q = inp.off / hero.rpx;          // in stellar radii, y down
   let r = length(q);
   let qn = q / max(r, 1e-6);
@@ -147,20 +145,17 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
     let gDetail = smoothstep(2.5, 9.0, cellPx);   // granules smaller than a few pixels fade out, so they never shimmer
     var g = 0.6;
     var gran = 0.6;
-    if (giant < 0.99 && mode != 2u) {
+    if (giant < 0.99) {
       let c2 = cells2(ns * N * 0.32 + w * 1.6, t * churn);
       gran = (0.3 + 0.7 * smoothstep(0.0, 0.6, c2.x)) * (0.55 + 0.45 * (1.0 - smoothstep(0.0, 0.75, c2.y))) * (0.82 + 0.36 * noise3(ns * N * 1.1 + w));   // thin soft lanes, bright centres
       gran = mix(0.6, gran, gDetail);
     }
-    if (mode == 2u) {
-      g = 0.3 + 0.7 * pow(ridge(ns * N * 0.5 + w * 2.0 + vec3f(0.0, 0.0, t * 0.05 * churn)), 1.5);
-    } else {
+    {
       let cv = cells(ns * N * mix(0.32, 0.5, giant) + w * 1.6, t * churn);
       g = smoothstep(0.0, mix(0.4, 0.8, giant), cv);   // thin dark lanes, bright cell centres
       g = g * (0.85 + 0.3 * fbm2(ns * N * 1.3 + w));
     }
     g = mix(0.75, g, gDetail);
-    if (mode == 2u) { gran = g * 0.8; }
     // large swirling flows: ridged, domain-warped, drifting
     let plasma = ridge(ns * 3.2 + w * 2.6 + vec3f(flow * 0.5, 0.0, 0.0));
     let swirl = fbm3(ns * 5.0 + w * 3.5);
@@ -186,15 +181,6 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
     // limb darkening for dwarfs: strong for cool and Sun-like stars, gentler for hot ones
     let u = mix(mix(0.8, 0.86, cool), 0.5, hot);
     vDwarf *= 1.0 - u * (1.0 - pow(mu, 0.6));
-    if (mode == 3u) {
-      // a flare where the eruption leaves the surface
-      let P = 9.0; let k = floor(t / P); let ph = fract(t / P);
-      let a = h1(k + hero.seed * 17.0) * 6.2831853;
-      let fp = vec2f(cos(a), sin(a)) * 0.93;
-      let fd = length(q / edge - fp);
-      let fl = exp(-fd * fd / 0.004) * exp(-ph * 9.0) * 3.0 * conv;
-      v += fl; vDwarf += fl;
-    }
     // dwarfs are emissive: the tone map turns the bright centre yellow-white, the dim limb orange
     let tintC = mix(lo * vec3f(1.0, 0.82, 0.6), mid, smoothstep(0.0, 0.75, mu)) * vec3f(1.0, 0.95, 0.74);
     let tintH = mix(mid, mix(mid, hi, 0.6), smoothstep(0.2, 1.0, mu)) * vec3f(0.85, 0.95, 1.15);   // hot: bluer toward the centre
@@ -223,26 +209,25 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
   let vw = mix(0.25, 1.2, hot) * mix(1.0, 0.25, giant);
   let wq = rs * mix(14.0, 22.0, hot) + vec3f(0.0, 0.0, log(1.0 + hh) * 4.0 - t * vw);
   var wind = 0.0;
-  if (mode == 2u) { wind = pow(noise3(wq), 5.0); }
-  else { wind = pow(noise3(wq), 5.0) * 0.7 + pow(noise3(wq * 2.1 + 7.0), 6.0) * 0.5; }
+  { wind = pow(noise3(wq), 5.0) * 0.7 + pow(noise3(wq * 2.1 + 7.0), 6.0) * 0.5; }
   wind *= smoothstep(0.0, 0.06, hh) * exp(-hh / mix(1.6, 3.0, hot)) * mix(0.8, 1.6, hot) * (0.5 + streamer);
   // bloom: a soft halo of the star's own light
   let halo = exp(-hh * 3.2) * 0.32 + exp(-hh * 0.7) * 0.07;
 
   var glow = mix(mid, hi, 0.4) * (corona + halo) + warm * (spic * 1.1 + prom) + mix(mid, hi, 0.6) * wind;
 
-  // loops (A, C): arcs of hot gas standing on the active regions, drawn as real 3D arcs so they turn with the star
-  if (mode == 1u || mode == 3u) {
+  // loops: arcs of hot gas standing on the active regions, drawn as real 3D arcs so they turn with the star
+  {
     if (r < edge * 2.2) {
       var lp = 0.0;
-      let nl = select(6, 10, mode == 3u);
+      let nl = 6;
       for (var k = 0; k < nl; k++) {
         let kk = f32(k) + hero.seed * 31.0;
         let o = h33(vec3f(kk, kk * 1.7, 3.1));
         let cS = normalize(vec3f(o.x * 2.0 - 1.0, (0.18 + 0.2 * o.y) * select(-1.0, 1.0, o.z > 0.5), o.z * 2.0 - 1.0));
         let tng = normalize(cross(cS, vec3f(0.0, 1.0, 0.0)) + vec3f(0.0, (o.y - 0.5) * 0.6, 0.0));
         let wdt = 0.05 + 0.08 * o.x;
-        let ht = (0.06 + 0.16 * o.y) * (1.0 + 1.5 * giant) * select(1.0, 1.4, mode == 3u);
+        let ht = (0.06 + 0.16 * o.y) * (1.0 + 1.5 * giant);
         // an arc seen edge-on is a straight rod: fade it out, keep the ones seen more face-on
         let pn = rotX(rotY(normalize(cross(cS, tng)), -spin), -tilt);
         let faceOn = smoothstep(0.4, 0.75, abs(dot(pn, FW)));
@@ -267,22 +252,9 @@ fn segDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
       }
       let loopCol = mix(warm, mid, 0.4) * 1.4;
       lp *= 1.0 - 0.75 * giant;   // giants: weak fields, few loops
-      glow += loopCol * lp * conv * select(1.3, 1.7, mode == 3u);
+      glow += loopCol * lp * conv * 1.3;
       col += loopCol * lp * conv * 0.6 * (1.0 - out_);   // loops in front of the disc too
     }
-  }
-
-  // an eruption (C): a bubble of gas thrown off the limb every few seconds, swelling and fading
-  if (mode == 3u) {
-    let P = 9.0; let k = floor(t / P); let ph = fract(t / P);
-    let a = h1(k + hero.seed * 17.0) * 6.2831853;
-    let dir = vec2f(cos(a), sin(a));
-    let size = 0.15 + ph * 2.4;
-    let centre = dir * (edge + size * 0.85);
-    let d = length(q - centre) / size;
-    let shell = exp(-pow((d - 1.0) / 0.08, 2.0)) * (0.7 + 0.6 * fbm2(vec3f(q * 6.0, t))) + 0.25 * smoothstep(1.0, 0.0, d);
-    let fade = pow(1.0 - ph, 1.6) * smoothstep(0.0, 0.05, ph);
-    glow += warm * shell * fade * 1.4 * conv * step(0.0, dot(q, dir));
   }
 
   col = col + glow * out_;
@@ -316,21 +288,19 @@ export function starSwitcher(get: () => number, set: (m: number) => void) {
   const css = document.createElement("style");
   css.textContent = `
   #starpill { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 50; display: flex; gap: 4px; align-items: center;
-    background: rgba(8,8,8,0.92); border: 1px solid rgba(255,255,255,0.25); border-radius: 999px; padding: 4px 6px 4px 12px;
+    background: rgba(8,8,8,0.92); border: 1px solid rgba(255,255,255,0.25); border-radius: 999px; padding: 4px 6px;
     font: 12px Oxanium, system-ui, sans-serif; color: #ddd; }
-  #starpill b { font-weight: 600; margin-right: 6px; }
   #starpill button { border-radius: 999px; padding: 2px 10px; border: 1px solid transparent; background: none; color: #bbb; cursor: pointer; font: inherit; }
   #starpill button.on { border-color: rgba(255,255,255,0.5); color: #fff; background: rgba(255,255,255,0.08); }
-  #starpill span { color: #888; margin: 0 6px; max-width: 340px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  @media (max-width: 700px) { #starpill { top: 52px; } #starpill span { display: none; } }`;
+  @media (max-width: 700px) { #starpill { top: 52px; } }`;
   document.head.append(css);
   const el = document.createElement("div");
   el.id = "starpill";
   document.body.append(el);
   const render = () => {
-    const m = get();
-    el.innerHTML = `<b>Star</b>` + TAKES.map((tk, i) => `<button data-i="${i}" class="${i === m ? "on" : ""}">${tk.key}</button>`).join("") + `<span>${TAKES[m].line}</span>`;
-    el.querySelectorAll<HTMLButtonElement>("button").forEach((b) => b.onclick = () => { set(Number(b.dataset.i)); render(); });
+    const m = TAKES.findIndex((t) => t.mode === get());
+    el.innerHTML = TAKES.map((tk, i) => `<button data-i="${i}" class="${i === m ? "on" : ""}">${tk.key}</button>`).join("");
+    el.querySelectorAll<HTMLButtonElement>("button").forEach((b) => b.onclick = () => { set(TAKES[Number(b.dataset.i)].mode); render(); });
     const p = new URLSearchParams(location.search);
     if (m === 0) p.delete("star"); else p.set("star", TAKES[m].key);
     const qs = p.toString().replace(/=(&|$)/g, "$1");
@@ -338,12 +308,11 @@ export function starSwitcher(get: () => number, set: (m: number) => void) {
   };
   window.addEventListener("keydown", (e) => {
     if ((e.target as HTMLElement)?.tagName === "INPUT") return;
-    if (e.key === "[" || e.key === "]") { set((get() + (e.key === "]" ? 1 : TAKES.length - 1)) % TAKES.length); render(); }
+    if (e.key === "[" || e.key === "]") { set(TAKES[(TAKES.findIndex((t) => t.mode === get()) + (e.key === "]" ? 1 : TAKES.length - 1)) % TAKES.length].mode); render(); }
   });
   render();
 }
 export function modeFromUrl(): number {
   const k = new URLSearchParams(location.search).get("star");
-  const i = TAKES.findIndex((t) => t.key === k);
-  return i < 0 ? 0 : i;
+  return TAKES.find((t) => t.key === k)?.mode ?? 0;
 }

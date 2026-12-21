@@ -1,5 +1,6 @@
 import { clippedPath } from "./clip";
 import { CAPS_SPACING, OVERLAY_FONT, type Linear, type Op, type Radial } from "./overlay";
+import { objectsReady, type Objects } from "./objects";
 // PROTOTYPE (ticket #19, throwaway): how are structures labelled, and how are their zones drawn?
 // Three variants on the floating bar (?zones=A|B|C, ← →):
 //   A Outlines  every zone drawn as a thin wireframe, every label on (crowding culled)
@@ -19,7 +20,7 @@ const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
 
-export type Kind = "const" | "glob" | "open" | "assoc" | "cloud" | "wave" | "bubble" | "arms";
+export type Kind = "const" | "glob" | "open" | "assoc" | "cloud" | "wave" | "bubble" | "arms" | "planet" | "wd" | "bh" | "pn";
 const KINDS: { k: Kind; name: string; colour: string }[] = [
   { k: "const", name: "Constellations", colour: "160,175,205" },
   { k: "glob", name: "Globular clusters", colour: "232,184,106" },
@@ -29,6 +30,11 @@ const KINDS: { k: Kind; name: string; colour: string }[] = [
   { k: "wave", name: "Radcliffe Wave", colour: "111,199,184" },
   { k: "bubble", name: "Local Bubble", colour: "127,176,160" },
   { k: "arms", name: "Spiral arms and bar", colour: "150,165,200" },
+  // 1.2: none of these is a star's colour (blue to white to orange) or on the green-to-red of how sure a distance is
+  { k: "planet", name: "Stars with planets", colour: "255,120,190" },
+  { k: "wd", name: "White dwarfs", colour: "80,222,245" },
+  { k: "bh", name: "Black holes", colour: "176,104,255" },
+  { k: "pn", name: "Planetary nebulae", colour: "70,240,190" },
 ];
 const COL: Record<Kind, string> = Object.fromEntries(KINDS.map((k) => [k.k, k.colour])) as Record<Kind, string>;
 export const KIND_COLOUR = COL;
@@ -42,6 +48,7 @@ const kindOne = (it: Item) => it.extra?.centre ? "Sagittarius A*" : KIND_ONE[it.
 const KIND_ONE: Record<Kind, string> = {
   const: "Constellation", glob: "Globular cluster", open: "Open cluster", assoc: "Young association", cloud: "Star-forming cloud",
   wave: "Gas structure", bubble: "Cavity in the gas", arms: "Model of the galaxy",
+  planet: "Star with planets", wd: "White dwarf", bh: "Black hole", pn: "Planetary nebula",
 };
 
 export const ZONES = [
@@ -116,6 +123,9 @@ const FAMOUS = new Set([
   "47 Tucanae", "Omega Centauri", "M13", "M92", "M3", "M4", "M5", "M15", "M22", "M2", "M10", "M12", "M80", "M55", "M53", "M79",
   "Orion", "Taurus", "Perseus", "Ophiuchus", "Coalsack", "Lupus", "Chamaeleon", "Rosette", "Lagoon", "North America", "California",
   "Cepheus", "CygnusX", "Aquila Rift", "Maddalena", "Mon R2", "Vela C", "Serpens",
+  "Gaia BH1", "Gaia BH2", "Gaia BH3", "Cygnus X-1", "V404 Cygni", "Sagittarius A*",
+  "Helix Nebula", "Ring Nebula", "Dumbbell Nebula", "Southern Ring Nebula", "Eskimo Nebula", "Cat's Eye Nebula",
+  "Owl Nebula", "Saturn Nebula", "Ghost of Jupiter", "Little Dumbbell Nebula", "Blue Snowball Nebula", "Skull Nebula",
 ]);
 
 // the headline names: labelled from the start in every take (arms and the galactic centre only once pulled out)
@@ -147,8 +157,10 @@ export function createStructures(ctx: Ctx) {
   let zones: ZoneKey = (ZONES.find((z) => z.key === params.get("zones"))?.key ?? "A") as ZoneKey;
   const take: TakeKey = (TAKES.find((t) => t.key === params.get("labels")?.toUpperCase())?.key ?? "B") as TakeKey; // the owner picked B (2026-12-20)
   // on at the start (owner, 2026-12-20): constellations, the Local Bubble, the spiral arms and bar
-  const on: Record<Kind, boolean> = { const: true, glob: false, open: false, assoc: false, cloud: false, wave: false, bubble: true, arms: true };
+  const on: Record<Kind, boolean> = { const: true, glob: false, open: false, assoc: false, cloud: false, wave: false, bubble: true, arms: true,
+    planet: false, wd: false, bh: false, pn: false };
   let data: Data | null = null;
+  let obj: Objects | null = null;
   const items: Item[] = [];
   let hovered: Item | null = null, picked: Item | null = null;
   // per name: placed this frame, and how far faded in
@@ -193,6 +205,18 @@ export function createStructures(ctx: Ctx) {
   fetch("/structures.json").then((r) => r.json()).then((d: Data) => {
     data = d; build(d);
     if (d.star_count !== ctx.starCount()) console.warn(`structures.json was built for ${d.star_count} stars, stars.bin has ${ctx.starCount()}: rerun structures.py`);
+  });
+
+  // 1.2: black holes and planetary nebulae are items (hover, card, search); hosts and white dwarfs are stars of the
+  // atlas, marked where they are drawn, and their star's sheet says the rest
+  objectsReady.then((o) => {
+    obj = o;
+    let id = 1_000_000;
+    items.push({ id: id++, kind: "bh", name: "Sagittarius A*", also: "Galactic centre", c: [R0, 0, -ZSUN], famous: true, extra: { sgr: true } });
+    for (const b of o.black_holes) items.push({ id: id++, kind: "bh", name: b.name, also: "", c: b.c, famous: FAMOUS.has(b.name), extra: { bh: b } });
+    for (const n of o.nebulae) items.push({ id: id++, kind: "pn", name: n.name, also: n.also, c: n.c, r2: n.r ?? undefined, famous: FAMOUS.has(n.name), extra: { pn: n } });
+    if (o.star_count !== ctx.starCount()) console.warn(`objects.json was built for ${o.star_count} stars, stars.bin has ${ctx.starCount()}: rerun objects.py`);
+    buildPanel();
   });
 
   function build(d: Data) {
@@ -293,6 +317,8 @@ export function createStructures(ctx: Ctx) {
   setZones(zones);
 
   // ---------- text for the tooltip and the info panel ----------
+  const pct = (rel: number) => `${rel < 0.1 ? (rel * 100).toFixed(1) : Math.round(rel * 100)}%`;
+  const sig2 = (v: number) => v >= 10 ? String(Math.round(v)) : v.toFixed(1);
   const ly = (pc: number) => {
     const v = pc * PC_IN_LY;
     return v >= 1000 ? `${(Math.round(v / 100) * 100).toLocaleString("en")} light-years` : `${v >= 100 ? Math.round(v / 10) * 10 : v >= 10 ? Math.round(v) : v.toFixed(1)} light-years`;
@@ -353,6 +379,27 @@ export function createStructures(ctx: Ctx) {
       facts.push(["Inner edge", "250 to 1,000 light-years away"]);
       how = "The surface is the inner edge of its dust shell, smoothed.";
       source = "Pelgrims et al. 2020, from the Lallement et al. 2019 dust map, CC0";
+    } else if (it.kind === "bh") {
+      const b = it.extra?.bh;
+      if (it.extra?.sgr) {
+        facts.push(["Distance", ly(d)], ["Mass", "4.1 million times the Sun"]);
+        how = "At the galaxy's centre, where the atlas puts it. Its mass is measured from the stars that orbit it.";
+        source = "GRAVITY Collaboration 2018 (A&A 615, L15)";
+      } else {
+        facts.push(["Distance", ly(b.d)], ["How sure", `within ${pct(b.rel)}`]);
+        if (b.mass) facts.push(["Mass", b.mass_lo && b.mass_hi ? `${sig2(b.mass)} times the Sun, ${sig2(b.mass_lo)} to ${sig2(b.mass_hi)}` : `${sig2(b.mass)} times the Sun`]);
+        if (b.period) facts.push(["Orbit", b.period >= 730 ? `${(b.period / 365.25).toFixed(1)} years` : `${Math.round(b.period)} days`]);
+        how = b.row !== null
+          ? "The black hole is dark: what is measured is the star going round it, which the atlas draws here. Placed by " + b.how + "."
+          : "The black hole is dark: what is measured is its companion. Placed by " + b.how + ".";
+        source = b.ref;
+      }
+    } else if (it.kind === "pn") {
+      const n = it.extra!.pn;
+      facts.push(["Distance", ly(n.d)], ["How sure", `within ${pct(n.rel)}`]);
+      if (n.r) facts.push(["Radius", ly(n.r)], ["Radius on the sky", n.rang >= 60 ? `${(n.rang / 60).toFixed(1)} arcminutes` : `${Math.round(n.rang)} arcseconds`]);
+      how = "Placed by its central star's Gaia parallax. The sphere is the nebula's mean radius at that distance.";
+      source = "González-Santamaría et al. 2021 (A&A 656, A51), from Gaia EDR3";
     } else if (it.extra?.centre) {
       facts.push(["Distance", ly(d)]);
       how = "A point where the black hole Sagittarius A* sits, at the distance the atlas uses for the centre.";
@@ -394,7 +441,8 @@ export function createStructures(ctx: Ctx) {
         return;
       }
     }
-    const r = it.r2 ?? (it.axes ? Math.max(...it.axes.map(len3)) : it.kind === "cloud" ? 40 : it.kind === "wave" ? 1500 : 3000);
+    const r = it.r2 ?? (it.axes ? Math.max(...it.axes.map(len3)) : it.kind === "cloud" ? 40 : it.kind === "wave" ? 1500
+      : it.extra?.sgr ? 100 : it.kind === "bh" ? 0.5 : it.kind === "pn" ? 0.3 : 3000);
     const at = it.kind === "arms" ? 6000 : r * 2.6 / Math.tan(ctx.fov() / 2) * 0.6;
     ctx.jump(it.c, Math.max(at, 5));
   }
@@ -637,6 +685,51 @@ export function createStructures(ctx: Ctx) {
       hits.push({ it, x: C[0], y: C[1], r: 8 });
     }
 
+    // ----- 1.2: stars with planets and white dwarfs, marked on their stars -----
+    // A mark shrinks with distance to a dot, so from far off they read as the haze round the Sun they are. Only stars
+    // already loaded are marked. They take no pointer: a click goes to the star, whose sheet lists its planets.
+    if (obj && (on.planet || on.wd)) {
+      const n = ctx.loaded();
+      const mark = (rows: number[][], k: Kind) => {
+        const col = COL[k];
+        for (const h of rows) {
+          if (h[0] >= n) continue;
+          const p: V3 = [h[1], h[2], h[3]];
+          const s = project(p); if (!s || offscreen(s[0], s[1], 0)) continue;
+          const r = Math.max(1, Math.min(6, 6 * 15 / Math.max(len3(sub3(p, cam)), 1)));
+          if (r < 1.8) { front.push({ t: "circle", x: s[0], y: s[1], r: 1, fill: `rgba(${col},0.7)` }); continue; }
+          if (k === "planet") front.push({ t: "circle", x: s[0], y: s[1], r: r + 1.5, stroke: `rgba(${col},0.85)`, width: 1.1 });
+          else front.push({ t: "path", d: `M${s[0]} ${s[1] - r - 2}l${r + 2} ${r + 2}l${-r - 2} ${r + 2}l${-r - 2} ${-r - 2}z`, stroke: `rgba(${col},0.85)`, width: 1.1 });
+        }
+      };
+      if (on.wd) mark(obj.white_dwarfs, "wd");
+      if (on.planet) mark(obj.hosts as unknown as number[][], "planet");
+    }
+
+    // ----- 1.2: black holes (a dark disc in a ring) and planetary nebulae (spheres at their true size) -----
+    for (const it of items) {
+      if ((it.kind !== "bh" && it.kind !== "pn") || !on[it.kind]) continue;
+      const C = project(it.c); if (!C) continue;
+      const F = focus(it), col = COL[it.kind];
+      const rA = it.kind === "pn" && it.r2 ? apparent(it.c, it.r2) : 0;
+      if (!Number.isFinite(rA)) continue;   // inside the nebula
+      if (offscreen(C[0], C[1], rA)) continue;
+      if (it.kind === "bh") {
+        const r = it.extra?.sgr ? 5 : 4;
+        front.push({ t: "circle", x: C[0], y: C[1], r, fill: "rgba(0,0,0,0.85)", stroke: `rgba(${col},${F ? 1 : 0.85})`, width: F ? 1.8 : 1.4 });
+      } else if (rA >= 3) {
+        mid.push({ t: "circle", x: C[0], y: C[1], r: rA, fill: S_GRAD.pn, alpha: Math.min(1, (F ? 1.6 : 1) * Math.min(1, 320 / rA)), stroke: `rgba(${col},${F ? 0.9 : 0.5})`, width: 0.8 });
+      } else {
+        front.push({ t: "circle", x: C[0], y: C[1], r: 2.4, stroke: `rgba(${col},${F ? 1 : 0.75})`, width: 1.1 });
+      }
+      const off = Math.max(rA, it.kind === "bh" ? 5 : 3) + 4;
+      // the famous ones are named from anywhere; the rest (hundreds of catalogue codes) once near or big on screen
+      const near = it.kind === "pn" ? rA >= 8 : len3(sub3(it.c, cam)) < 150;
+      if (it.famous || F || near) labels.push({ it, x: C[0] + off, y: C[1] + 4, prio: (it.famous ? 30 : 0) + (it.kind === "bh" ? 8 : 0) + Math.min(rA, 40) * 0.5,
+        anchor: "start", size: 10.5, alpha: 1, px: it.kind === "pn" ? rA * 4 : f * 2 / Math.max(len3(sub3(it.c, cam)), 1) });
+      hits.push({ it, x: C[0], y: C[1], r: Math.max(8, Math.min(rA, 40)) });
+    }
+
     // ----- constellations -----
     if (on.const) {
       // full out to 15 pc, gone by 200 pc: away from the Sun the figures come apart into noise (owner, 2026-12-20)
@@ -832,6 +925,8 @@ export function createStructures(ctx: Ctx) {
       if (!picked) return 0;
       if (picked.r1) return Math.max(picked.r1, 0.5);
       if (picked.axes) return Math.max(Math.min(...picked.axes.map(len3)) * 0.5, 1);
+      if (picked.kind === "pn") return Math.max((picked.r2 ?? 0.3) * 0.5, 0.05);
+      if (picked.kind === "bh") return picked.extra?.sgr ? 5 : 0.05;
       return picked.kind === "cloud" ? 5 : picked.kind === "wave" ? 300 : picked.kind === "bubble" ? 0 : 10;
     },
     pivot(): V3 | null { return picked && picked.kind !== "const" && picked.kind !== "arms" ? picked.c : picked?.kind === "arms" && (picked.axes || picked.extra?.centre) ? picked.c : null; },
@@ -859,6 +954,7 @@ export function createStructures(ctx: Ctx) {
     counts(): Record<Kind, number> {
       const c = Object.fromEntries(KINDS.map((k) => [k.k, 0])) as Record<Kind, number>;
       for (const it of items) c[it.kind]++;
+      if (obj) { c.planet = obj.hosts.length; c.wd = obj.white_dwarfs.length; }
       return c;
     },
     choose(id: number) {
