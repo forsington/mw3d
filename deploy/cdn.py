@@ -72,7 +72,8 @@ def main() -> None:
             print(f"cdn.py: sending {key} ({path.stat().st_size / 1e6:.0f} MB)", file=sys.stderr)
             s3.upload_file(str(path), bucket, key, ExtraArgs={"ContentType": kind, "CacheControl": CACHE})
         # the site's visitors must get it: public, with CORS for the site, and Range for stars.bin
-        req = urllib.request.Request(f"{base}/{key}", headers={"Origin": origins[0], "Range": "bytes=0-15"})
+        req = urllib.request.Request(f"{base}/{key}", headers={"Origin": origins[0], "Range": "bytes=0-15",
+                                     "User-Agent": "milkywayatlas-deploy"})  # Cloudflare turns away Python-urllib
         with urllib.request.urlopen(req, timeout=30) as r:
             if r.status != 206 or r.headers.get("Access-Control-Allow-Origin") not in (origins[0], "*"):
                 sys.exit(f"cdn.py: {base}/{key} answered {r.status}, CORS {r.headers.get('Access-Control-Allow-Origin')!r}: "
