@@ -169,8 +169,38 @@ const hairO = (id: string) => BLACK(id) + `<g fill="#fff"><path d="${O.left}"/><
   `<circle cx="${O.cx}" cy="${O.cy}" r="7.5" fill="none" stroke="#fff" stroke-width="1.4"/>` +
   [72, 79, 86, 93, 100].map((a, i) => { const t = a * Math.PI / 180, r0 = 13, r1 = i % 2 ? 36 : 44; return `<line x1="${O.cx + Math.cos(t) * r0}" y1="${O.cy + Math.sin(t) * r0}" x2="${O.cx + Math.cos(t) * r1}" y2="${O.cy + Math.sin(t) * r1}" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>`; }).join("");
 
-const TAKES: Take[] = [{ key: "O1", name: "Solid", draw: solidO }, { key: "O2", name: "Line", draw: lineO }, { key: "O3", name: "Emblem", draw: emblemO },
-  { key: "O4", name: "Scan lines", draw: scanO }, { key: "O5", name: "Orbit", draw: orbitO }, { key: "O6", name: "Hairlines", draw: hairO }];
+// Q1 to Q6 (owner: "vary the mark around a bit"): the same idea, a star and its light making an A, composed
+// differently. Flat white on black
+const V = (() => {
+  const P = (pts: number[][]) => `<path d="M${pts.map((q) => q.map((v) => +v.toFixed(2)).join(" ")).join(" L")} Z" fill="#fff"/>`;
+  // a streak from (ax, ay) to (bx, by), a point at the start, w wide at the end; level: the end cut flat along y
+  const st = (ax: number, ay: number, bx: number, by: number, w: number, level = false) => {
+    if (level) return P([[ax, ay], [bx - w / 2, by], [bx + w / 2, by]]);
+    const dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy), nx = -dy / l * w / 2, ny = dx / l * w / 2;
+    return P([[ax, ay], [bx + nx, by + ny], [bx - nx, by - ny]]);
+  };
+  // streaks out of a point at angles (degrees from straight down, right positive), from r0 to r1
+  const fan = (cx: number, cy: number, angles: number[], r0: number, r1: (i: number) => number, w: (i: number) => number) =>
+    angles.map((a, i) => { const t = a * Math.PI / 180, dx = Math.sin(t), dy = Math.cos(t); return st(cx + dx * r0, cy + dy * r0, cx + dx * r1(i), cy + dy * r1(i), w(i)); }).join("");
+  const dot = (x: number, y: number, r: number) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#fff"/>`;
+  const ring = (x: number, y: number, r: number, w: number) => `<circle cx="${x}" cy="${y}" r="${r}" fill="none" stroke="#fff" stroke-width="${w}"/>`;
+  return { P, st, fan, dot, ring };
+})();
+// Q1. Balanced: a still A, the star at its top, light between the legs
+const q1 = (id: string) => BLACK(id) + V.st(50, 24, 24, 88, 13, true) + V.st(50, 24, 76, 88, 13, true) + V.fan(50, 24, [-8, 0, 8], 10, (i) => (i === 1 ? 44 : 38), () => 4.5) + V.dot(50, 17, 5);
+// Q2. Tunnel: both legs rush out past the bottom corners, the jump seen head on
+const q2 = (id: string) => BLACK(id) + V.fan(50, 30, [-34, -17, 0, 17, 34], 9, (i) => [100, 60, 52, 60, 100][i], (i) => [20, 6, 5, 6, 20][i]) + V.dot(50, 30, 5);
+// Q3. Vanishing point: the star a ring, every streak out of it, the outer two the A's legs
+const q3 = (id: string) => BLACK(id) + V.fan(50, 26, [-24, -12, -4, 4, 12, 24], 11, (i) => [68, 44, 52, 52, 44, 68][i], (i) => [13, 4, 3.5, 3.5, 4, 13][i]) + V.ring(50, 26, 6.5, 3);
+// Q4. Leaning: the A tips forward, its streaks parallel to the leading leg
+const q4 = (id: string) => BLACK(id) + V.st(40, 18, 20, 88, 12, true) + V.st(40, 18, 92, 96, 16) + V.st(41, 32, 70, 78, 5) + V.st(38, 48, 58, 80, 3.6) + V.dot(40, 18, 5.5);
+// Q5. Cut out: one wide beam of light from the star, the A's inside cut out of it
+const q5 = (id: string) => BLACK(id) + V.P([[50, 22], [18, 90], [86, 90]]) + `<path d="M50 40 L37 90 L69 90 Z" fill="#000"/>` + V.fan(50, 40, [-4, 4], 4, () => 52, () => 3.5) + V.dot(50, 14, 5.5);
+// Q6. Many: seven streaks, widening from the middle out, the widest the legs
+const q6 = (id: string) => BLACK(id) + V.fan(50, 22, [-27, -18, -9, 0, 9, 18, 27], 9, (i) => [72, 52, 46, 42, 46, 52, 72][i], (i) => [12, 5, 3.5, 2.8, 3.5, 5, 12][i]) + V.dot(50, 22, 4.5);
+
+const TAKES: Take[] = [{ key: "O", name: "O as it was", draw: solidO }, { key: "Q1", name: "Balanced", draw: q1 }, { key: "Q2", name: "Tunnel", draw: q2 },
+  { key: "Q3", name: "Vanishing point", draw: q3 }, { key: "Q4", name: "Leaning", draw: q4 }, { key: "Q5", name: "Cut out", draw: q5 }, { key: "Q6", name: "Many", draw: q6 }];
 let n = 0;
 const svg = (t: Take) => `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">${t.draw("lg" + n++)}</svg>`;
 
@@ -190,6 +220,6 @@ if (door && land) {
   door.insertAdjacentHTML("afterbegin", `<div class="logo"></div>`);
   land.insertAdjacentHTML("beforeend", `<div class="logos">${TAKES.map((t) => `<button data-k="${t.key}" title="${t.key}. ${t.name}">${svg(t)}<span>${t.key}. ${t.name}</span></button>`).join("")}</div>`);
   land.querySelectorAll<HTMLButtonElement>(".logos button").forEach((b) => (b.onclick = () => show(b.dataset.k!)));
-  let k = "O1"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "O1"; } catch { /* private mode */ }
+  let k = "Q1"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "Q1"; } catch { /* private mode */ }
   show(k);
 }
