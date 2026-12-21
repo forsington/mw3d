@@ -1,6 +1,6 @@
 # The atlas prototype. Needs the stars on disk (pipeline/README.md), then:
 #   make atlas   build the viewer's files if missing, start the card server (5178) and the viewer (5177)
-#   make files   rebuild the viewer's files from data/stars/ (stars.bin, cards, names, structures)
+#   make files   rebuild the viewer's files from data/stars/ (stars.bin, star types, cards, names, structures)
 #   make serve   build the viewer and run the production server on http://127.0.0.1:5185
 #   make deploy  build, send and start the production server (deploy/README.md)
 
@@ -12,6 +12,7 @@ atlas:
 .PHONY: files
 files:
 	cd pipeline && uv run ../viewer/export.py
+	cd pipeline && uv run ../viewer/star_types.py
 	cd pipeline && uv run ../viewer/cards.py --build
 	cd pipeline && uv run ../viewer/structures.py
 

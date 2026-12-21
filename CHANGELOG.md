@@ -2,9 +2,31 @@
 
 What changed in each release of the Milky Way Atlas, newest first. Plans for each release are in [`releases/`](releases/).
 
-## Unreleased
+## 1.2 (2026-12-21)
 
-- A shorter README. The disk figures moved to the pipeline README.
+### New
+
+- **A star up close.** Fly to a star and its surface churns: dark filaments, white-hot active regions with loops above them, a glowing edge and eruptions, the way the Sun looks in extreme ultraviolet. Every star has it, in its own size and colour. The surface itself is drawn, not measured. Where a star's size is not known, it is drawn at the size its brightness and colour suggest, and its card says N/A.
+- **Black holes up close.** Thirty of them, from Gaia BH21, 650 light-years away, to Sagittarius A* at the centre. Each is drawn at the size its mass gives it and bends the light of the atlas's own stars around it. The ones known to feed have a disc of hot gas.
+- **The solar system.** A sixth view: the Sun, the eight planets where they are today, the Moon, Voyager 1 and 2, New Horizons, and the points where the Voyagers crossed the heliopause. Up close the planets and the Moon wear NASA's image maps.
+- **Maps.** A Maps button colours the stars by temperature, as always, or by star type: main sequence, subgiants, giants and white dwarfs, corrected for dust. Click a type, or drag a box on the colour and brightness chart, to single those stars out.
+- **More kinds of objects:** 2,917 stars with planets, with their 3,948 planets listed in the star sheets, 148 white dwarfs and 403 planetary nebulae.
+- **A speedometer** under the distance: your speed as a multiple of the speed of light, and stars that stretch into streaks as you go faster.
+- **Places in groups,** 21 of them now, with seven black holes, Voyager 1 and the Helix Nebula.
+- **Search finds stars that cannot be placed,** and says why.
+- **A short film of the atlas** on the landing page for browsers without WebGPU.
+
+### Changed
+
+- The atlas opens close to the Sun, with the Sun as a disc.
+- Flying to a star lands at the same distance from every star up to ten times as wide as the Sun, so you can compare their sizes. Bigger stars are seen from farther back, and the largest do not fit the screen.
+- The atlas opens after the brightest 8.4 million stars, half the download. The rest arrive while you look around.
+- What you have picked stays still on the screen while you circle it, and the wheel moves smoothly.
+- A star with no measured colour shows N/A for its size and temperature.
+
+### Fixed
+
+- Clicking a star in a constellation picks the star, not the constellation.
 
 ## 1.1 (2026-12-20)
 

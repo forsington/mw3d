@@ -243,10 +243,14 @@ def open_atlas(memory_limit="6GB", threads=None):
 
     # which row each Hipparcos number lands on, and why the others are not drawn
     hip_row = dict(con.sql("select hip, row from cards where hip is not null").fetchall())
-    hip_why = {}
-    for hip, x, plx in con.sql(f"select hip, x, parallax_used from '{EXTRA}'").fetchall():
+    # #70: one short reason per star, and the facts that are known, so its card can open without a placement
+    hip_why, hip_facts = {}, {}
+    for hip, x, plx, v, hv, sp, ra, dec, hplx, hplx_e in con.sql(
+            f"select hip, x, parallax_used, v_mag, hip_vmag, hip_sptype, coalesce(hip_ra, ra), coalesce(hip_dec, dec), hip_plx, hip_e_plx from '{EXTRA}'").fetchall():
         if hip not in hip_row:
-            hip_why[hip] = "no positive parallax" if not plx or plx <= 0 else "would land too far from the galaxy's centre" if x is None else "not matched to a star in the atlas"
+            hip_why[hip] = "No measured distance" if not plx or plx <= 0 else "Distance too unsure to place" if x is None else "Not matched to a star in the atlas"
+            hip_facts[hip] = {k: val for k, val in (("v_mag", v if v is not None else hv), ("sptype", sp), ("ra", ra), ("dec", dec),
+                                                    ("parallax", hplx), ("parallax_error", hplx_e)) if val is not None}
     hd_hip = {int(a): int(b) for a, b in read_ident("ident2.doc.gz") if a.isdigit() and b.isdigit()}
     vmag = dict(con.sql("select row, v_mag from cards where hip is not null").fetchall())
     # names by Hipparcos number, for the card
@@ -293,9 +297,12 @@ def open_atlas(memory_limit="6GB", threads=None):
         others = first + list(dict.fromkeys(x["label"] for x in by_hip.get(hip, []) if x["label"] not in (label, e["label"])))[:3] if hip else first
         out["also"] = others
         if row is None:
-            out["why"] = ("not drawn: " + hip_why[hip]) if hip in hip_why else (
-                "not in the atlas: no Hipparcos number to link the name" if not hip else
-                "not in the atlas: no record brighter than G 14 with a positive parallax")
+            out["why"] = hip_why.get(hip) or ("Not matched to a star in the atlas" if not hip else "No reliable distance")
+            out["unplaced"] = True
+            if hip in hip_facts:
+                out["facts"] = hip_facts[hip]
+            if e.get("id"):
+                out["id"] = e["id"]
         out["mag"] = vmag.get(row) if row is not None else None
         return out
 
@@ -307,7 +314,7 @@ def open_atlas(memory_limit="6GB", threads=None):
             return []
         out = []
         if norm(t) in ("sun", "sol", "thesun"):
-            out.append({"label": "Sun", "sun": True, "why": "the atlas's origin, not a catalogued star"})
+            out.append({"label": "Sun", "sun": True, "why": "The atlas's origin"})
         m = re.fullmatch(r"(?i)\s*hip\s*(\d+)\s*", t)
         if m:
             h = int(m.group(1))
@@ -320,19 +327,19 @@ def open_atlas(memory_limit="6GB", threads=None):
             if h:
                 out.append(hit({"label": f"HD {d}", "hip": h, "source": "Henry Draper number, through Hipparcos Table 2"}))
             else:
-                out.append({"label": f"HD {d}", "why": "no Hipparcos star carries this HD number"})
+                out.append({"label": f"HD {d}", "why": "No Hipparcos star has this HD number"})
             return out
         m = re.fullmatch(r"(?i)\s*(gaia\s*(dr\d)\s*)?(\d{6,})\s*", t)
         if m:
             rel, sid = (m.group(2) or "dr4").lower(), int(m.group(3))
             if sid >= 2**63:  # no Gaia id is this long, and DuckDB's BIGINT would refuse it
-                return [{"label": t, "why": "no star in the atlas has this Gaia DR4 id"}]
+                return [{"label": t, "why": "No star in the atlas has this Gaia DR4 id"}]
             if rel != "dr4":
-                return [{"label": t, "why": f"a Gaia {rel.upper()} id: the atlas keeps only DR4 ids"}]
+                return [{"label": t, "why": f"A Gaia {rel.upper()} id: the atlas keeps only DR4 ids"}]
             rows, _ = q("select row, v_mag from cards where source_id = ?", sid)
             if rows:
                 return [{"label": f"Gaia DR4 {sid}", "source": "Gaia DR4 source id", "row": rows[0][0], "mag": rows[0][1], "also": []}]
-            return [{"label": f"Gaia DR4 {sid}", "why": "no star in the atlas has this Gaia DR4 id"}]
+            return [{"label": f"Gaia DR4 {sid}", "why": "No star in the atlas has this Gaia DR4 id"}]
         k = norm(t)
         if not k:
             return out

@@ -4,6 +4,8 @@
 // Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
 // sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
 
+import { isWhiteDwarf, planetsOf } from "./objects";
+
 type Rec = Record<string, any>;
 type Facts = {
   title: string; others: string[]; links: [string, string][];
@@ -73,7 +75,8 @@ export function starSize(r: Rec, T_of: (ci: number) => number, rel: number): Siz
 function ownSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
   if (r.sun) return { R: 1, why: "", L: 1, total: true, T: T_SUN };
   const M = r.abs_mag_v, ci = r.colour_index;
-  const T = r.temperature_k ?? (Number.isFinite(ci) ? T_of(ci) : NaN);
+  // a star with no measured colour (921) is given the Sun's temperature to be drawn with: that is no measurement to size it by
+  const T = r.colour_from === "none" ? NaN : r.temperature_k ?? (Number.isFinite(ci) ? T_of(ci) : NaN);
   const Lvis = Number.isFinite(M) ? 10 ** (-0.4 * (M - 4.83)) : NaN;
   if (!Number.isFinite(M) || !Number.isFinite(T)) return { R: null, why: "No colour or no brightness for it", L: Lvis, total: false, T };
   const inT = T >= SIZE_T[0] && T <= SIZE_T[1];
@@ -84,6 +87,44 @@ function ownSize(r: Rec, T_of: (ci: number) => number, rel: number): Size {
   if (r.distance_pc > SIZE_PC) return no("Too far: dust would skew it");
   if (r.unreliable_astrometry) return no("Gaia marks its astrometry unreliable");
   return { R: Math.sqrt(L) / (T / T_SUN) ** 2, why: "", L, total: true, T };
+}
+
+// ---------- the size a star is drawn at up close (#69) ----------
+// The size above where there is one. Every other star gets the size its brightness and colour suggest, by the same
+// relation, R = √L ÷ (T / 5,772 K)², with what the size above does without because it would not be a measurement:
+//   dust       Gaia's own estimate for the star (its record's ag and ebpminrp), as star_types.py uses it: not when it
+//              alone would put the star well below the main sequence
+//   cool stars past 3,300 K the temperature and the bolometric correction for a colour come from COOL
+// and it is kept within what stars of its kind can be. It is for drawing only: the card and the sheet say N/A.
+export const DRAWN = {
+  white: [0.008, 0.02],                                    // a white dwarf: the Earth is 0.0092
+  least: 0.08,                                             // any other star: the smallest that burn hydrogen
+  most: 1500, light: 1e6,                                  // the largest red supergiants (Levesque et al. 2005), and about the brightest stars
+  colour: 0.82,                                            // no colour known (921 stars): the Sun's, as the pipeline gives them its temperature
+} as const;
+// BP-RP, temperature, BC_V, absolute V on the main sequence: Pecaut & Mamajek (2013, ApJS 208, 9), the table "A Modern Mean
+// Dwarf Stellar Color and Effective Temperature Sequence", version on E. Mamajek's page, M2.5V to M8V
+const COOL = [[2.39, 3470, -1.78], [2.5, 3430, -1.93], [2.78, 3270, -2.28], [2.94, 3210, -2.51], [3.16, 3110, -2.84], [3.35, 3060, -3.11],
+  [3.71, 2930, -3.58], [4.16, 2810, -4.13], [4.5, 2740, -4.62], [4.86, 2570, -5.65]];
+const LINE = [[-0.12, 0.5], [0.068, 1.35], [0.377, 2.57], [0.587, 3.37], [0.823, 4.8], [0.983, 5.78], [1.34, 6.98], [1.84, 8.8], [2.5, 11.15], [3.35, 14.15], [4.16, 16.32], [4.86, 18.6]];
+function along(t: readonly number[][], x: number, k: number) {
+  let i = 1; while (i < t.length - 1 && x > t[i][0]) i++;
+  const [a, b] = [t[i - 1], t[i]];
+  return a[k] + (b[k] - a[k]) * Math.min(1, Math.max(0, (x - a[0]) / (b[0] - a[0])));
+}
+export type Drawn = { R: number; T: number; known: boolean };   // solar radii; the temperature of its colour, not corrected
+export function drawnSize(r: Rec, T_of: (ci: number) => number, rel: number): Drawn {
+  const s = starSize(r, T_of, rel), coloured = Number.isFinite(r.colour_index);
+  const T = Number.isFinite(s.T) ? s.T : T_of(DRAWN.colour);
+  if (s.R !== null) return { R: s.R, T, known: true };
+  let M = Number.isFinite(r.abs_mag_v) ? r.abs_mag_v as number : 5, c = coloured ? Math.max(-0.6, r.colour_index) : DRAWN.colour;   // bluer than -0.6 is a bad measurement
+  const dim = Math.max(0, r.ag ?? 0) / 0.86, red = Math.max(0, r.ebpminrp ?? 0);
+  if (coloured && !(M - dim > along(LINE, c - red, 1) + 1 && M <= along(LINE, c, 1) + 1)) { M -= dim; c -= red; }
+  const t = T_of(c), cool = t < SIZE_T[0], hot = cool ? along(COOL, c, 1) : t, bc = cool ? along(COOL, c, 2) : bcV(t);
+  const R = Math.sqrt(Math.min(DRAWN.light, 10 ** (-0.4 * (M - 4.83 + bc - BC_SUN)))) / (hot / T_SUN) ** 2;
+  // the white dwarfs of star_types.py: far below the main sequence, and not red
+  const [lo, hi] = coloured && M > 10 + 2.6 * c && c < 1.2 ? DRAWN.white : [DRAWN.least, DRAWN.most];
+  return { R: Math.min(hi, Math.max(lo, R)), T, known: false };
 }
 
 // ---------- the sheet ----------
@@ -237,7 +278,7 @@ export function createSheet(ctx: SheetCtx) {
     const lo = -4, hi = 6, X = (v: number) => 92 + (Math.min(hi, Math.max(lo, Math.log10(v))) - lo) / (hi - lo) * (W - 170);
     const rows: [string, number | null, string][] = [
       ["Size", R, R === null ? "N/A" : `${xSun(R)}×`],
-      ["Temperature", k.T / 5772, `${xSun(k.T / 5772)}×`],
+      ["Temperature", Number.isFinite(k.size.T) ? k.size.T / 5772 : null, Number.isFinite(k.size.T) ? `${xSun(k.T / 5772)}×` : "N/A"],
       ["Light", k.L, `${xSun(k.L)}×`]];
     const n = rows.length;
     const ticks = [-4, -2, 0, 2, 4, 6].map((e) => `<line x1="${X(10 ** e)}" y1="4" x2="${X(10 ** e)}" y2="${n * 22 + 2}" stroke="rgba(255,255,255,${e === 0 ? 0 : 0.07})"/>
@@ -251,24 +292,37 @@ export function createSheet(ctx: SheetCtx) {
     return `<section class="sh-sun">${discs}${axis}</section>`;
   }
 
+  // 1.2 (#61): the star's planets, from the NASA Exoplanet Archive. Sizes and masses only where measured; a mass from
+  // the star's wobble alone is a minimum (≥). Big ones in Jupiters, small ones in Earths.
+  function planets(r: Rec) {
+    const ps = planetsOf(r.row); if (!ps?.length) return "";
+    const RJ = 11.209, MJ = 317.83;
+    const orbit = (d: number | null) => d === null ? "N/A" : d >= 730 ? `${num(d / 365.25, 1)} years` : `${num(d, d < 10 ? 2 : d < 100 ? 1 : 0)} days`;
+    const size = (re: number | null) => re === null ? "N/A" : re >= 6 ? `${num(re / RJ, 2)} Jupiter` : `${num(re, 2)} Earth`;
+    const mass = (me: number | null, k: string | null) => me === null ? "N/A" : (k === "min" ? "≥ " : "") + (me >= 60 ? `${num(me / MJ, 2)} Jupiter` : `${num(me, me < 10 ? 2 : 1)} Earth`);
+    return `<h3>Planets</h3><table class="sh-pub sh-pl"><tr class="hd"><td>Planet</td><td class="n">Orbit</td><td class="n">Size</td><td class="n">Mass</td><td class="n">Found</td></tr>
+      ${ps.map(([n, P, re, me, k, yr, how]) => `<tr><td${tip(how)}>${esc(n)}</td><td class="n">${orbit(P)}</td><td class="n">${size(re)}</td><td class="n">${mass(me, k)}</td><td class="n">${yr ?? ""}</td></tr>`).join("")}</table>`;
+  }
+
   function html(r: Rec) {
     const k = read(r), { f } = k;
     const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
     const pub = ctx.published(r);
     return `<button class="x" title="Close (Esc)">×</button>
       <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
-      ${f.others.length ? `<div class="sh-sub">${f.others.map(esc).join(", ")}</div>` : ""}</div></div>
+      ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}</div></div>
       ${nextToSun(k)}
       ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
       ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
         : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}
-      ${row("Temperature", Kfmt(k.T), tempStrip(r, k))}
+      ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(r, k) : "")}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
       ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
       ${row("In the sky", `l ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, b ${num(k.b * 180 / Math.PI, 1)}°`, skyChart(k))}
       ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k))}
+      ${planets(r)}
       <h3>Raw data</h3><div class="sh-rows">${ctx.derived(r, f).map(([l, v, h]) => `<div class="sh-v"${tip(h.replace(/<[^>]+>/g, ""))}><span>${l}</span><b>${v}</b></div>`).join("")}</div>
       ${pub.length ? `<h3>Published values</h3><table class="sh-pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>` : ""}
       <h3>Source</h3><table class="sh-src">${ctx.provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>

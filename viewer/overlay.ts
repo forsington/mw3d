@@ -18,6 +18,7 @@ type Paint = {
   cap?: CanvasLineCap;
   alpha?: number;          // the element's opacity
   blur?: number;           // a Gaussian blur, px (SVG's feGaussianBlur stdDeviation)
+  front?: boolean | number;   // in front of the planets: painted over their discs, all of them or those farther than this
 };
 export type Op =
   | ({ t: "path"; d: string } & Paint)
@@ -26,7 +27,7 @@ export type Op =
   | ({ t: "line"; x1: number; y1: number; x2: number; y2: number } & Paint)
   | ({ t: "rect"; x: number; y: number; w: number; h: number } & Paint)
   | { t: "text"; x: number; y: number; text: string; size: number; anchor: "start" | "middle"; italic?: boolean; caps?: boolean;
-      fill: string; halo: string };
+      fill: string; halo: string; front?: boolean };
 
 // the labels' face, as the SVG overlay had it
 export const OVERLAY_FONT = `-apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif`;
@@ -113,14 +114,32 @@ export function createOverlay(canvas: HTMLCanvasElement) {
     [...op.text].forEach((ch, i) => { g.strokeText(ch, x, op.y); g.fillText(ch, x, op.y); x += ws[i] + ls; });
   }
 
+  // paint nothing inside this polygon from here on
+  function cut(poly: [number, number][]) {
+    if (poly.length < 3) return;
+    g.beginPath(); g.rect(-1e5, -1e5, 2e5, 2e5);
+    poly.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath();
+    g.clip("evenodd");
+  }
+
   return {
-    // paint the ops in order over a cleared canvas
-    draw(ops: Op[]) {
+    // paint the ops in order over a cleared canvas; nothing is painted inside a hole (a planet's disc, #58)
+    draw(ops: Op[], holes: { poly: [number, number][]; d: number }[] = []) {
       size();
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.clearRect(0, 0, canvas.width, canvas.height);
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      for (const op of ops) if (op.t === "text") text(op); else paint(op);
+      if (holes.length) {
+        g.save();
+        // one clip after another, so holes that overlap (Saturn and its rings, the Moon before the Earth) add up
+        for (const h of holes) cut(h.poly);
+      }
+      const one = (op: Op) => { if (op.t === "text") text(op); else paint(op); };
+      for (const op of ops) if (!holes.length || !op.front) one(op);
+      if (holes.length) { g.restore(); for (const op of ops) if (op.front) {
+        const nearer = typeof op.front === "number" ? holes.filter((h) => h.d < (op.front as number)) : [];
+        g.save(); for (const h of nearer) cut(h.poly); one(op); g.restore();
+      } }
       if (hasSpacing) (g as any).letterSpacing = "0px";
     },
   };
