@@ -1,6 +1,7 @@
 // The front door (#26): the landing page in front of the atlas. Nothing heavy loads until Enter.
 // The atlas waits on enter(); ?enter skips the page on a browser that can run the atlas (for tests and development).
 import { beginLoading, starsThatFit, STARS_IN_FILE } from "./loading";
+import { dataUrl } from "./data";
 
 export const MESSAGE = "The Milky Way Atlas needs WebGPU. It works in Chrome and Edge on Windows and macOS, Chrome on Android 12 " +
   "or later, Safari 26 on Mac, iPhone and iPad, and Firefox on Windows and on Apple Silicon Macs.";
@@ -36,9 +37,9 @@ function showVideo(landing: HTMLElement) {
   v.className = "sky";
   v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
   v.setAttribute("muted", ""); v.setAttribute("playsinline", ""); // iOS reads the attributes
-  v.poster = "/atlas-poster.jpg";
+  v.poster = dataUrl("atlas-poster.jpg");
   v.setAttribute("aria-label", "A flight through the atlas: the sky from the Sun, the stars around it, the galaxy");
-  for (const [src, type] of [["/atlas.webm", "video/webm"], ["/atlas.mp4", "video/mp4"]]) {
+  for (const [src, type] of [[dataUrl("atlas.webm"), "video/webm"], [dataUrl("atlas.mp4"), "video/mp4"]]) {
     const s = document.createElement("source");
     s.src = src; s.type = type;
     v.append(s);

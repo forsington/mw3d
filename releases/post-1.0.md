@@ -14,7 +14,7 @@ Planned in [1.2](1.2.md) (grilled 2026-12-20): the solar system, the speedometer
 
 ## 1.3
 
-More stars (the about 115 million measured), the shader and memory work, metallicity and age, the decision on estimated distances and theory, and black holes up close made sharper and faster (baked light paths, the photon ring's fine rings, light travel time, still frames that sharpen; spin and a picture to save still to decide). See [1.2](1.2.md#13).
+More stars (the about 115 million measured), the shader and memory work, metallicity and age, the decision on estimated distances and theory, and black holes up close made sharper and faster (baked light paths, the photon ring's fine rings, light travel time, still frames that sharpen; spin and a picture to save still to decide). See [1.2](1.2.md#13). Also the look: stars as pinpricks of light until you are close, still varying in brightness ([#80](https://github.com/forsington/milkywayatlas/issues/80)).
 
 ## Later
 
@@ -25,6 +25,8 @@ More stars (the about 115 million measured), the shader and memory work, metalli
 - **Pulsars with a measured parallax** (418 in the ATNF catalogue) and **star-forming regions with radio parallaxes** (about 200, Reid et al. 2019).
 - **The 3D dust map** (Edenhofer et al. 2024), volume-rendered.
 - **Show how different stars are in size.** Filed 2026-12-20. Stars range from red dwarfs a tenth of the Sun's size to supergiants like Betelgeuse, hundreds of times bigger. Find a way to see and compare that, for example the picked star beside the Sun at true scale, or a size scale in the star sheet. The radius each star is drawn at, from its brightness and colour, already exists in the viewer.
+
+- **A logo.** Postponed 2026-12-21: about 30 takes around the jump to lightspeed and an A, from glowing bursts to flat wedges, and none was right. They are kept on the branch `prototype/logo` (`viewer/logos.ts`, drawn on the landing page). Until then the tab has no icon.
 
 ## New
 

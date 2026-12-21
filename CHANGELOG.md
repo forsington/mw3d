@@ -2,6 +2,24 @@
 
 What changed in each release of the Milky Way Atlas, newest first. Plans for each release are in [`releases/`](releases/).
 
+## 1.2.1 (2026-12-21)
+
+### New
+
+- **A handle on the small card** at the top of the screen, to drag it out of the way. It goes back to its place when you pick something else.
+- **The version** in a corner of the landing page, linking to this changelog.
+
+### Changed
+
+- The stars download from a content delivery network: faster for most visitors, and many can arrive at once. If it fails, the atlas falls back to its own server.
+- The solar system is the second view in the dock, after the sky. The keys follow: 1 Sky, 2 Solar system, 3 Neighbourhood, 4 Galaxy, 5 Top, 6 Side.
+
+### Fixed
+
+- A long flight, to Cygnus X-1 for example, no longer pauses with the camera looking sideways and then swings round. It turns toward where it is going from the start.
+- The atlas no longer stalls the first time you come near a black hole.
+- The page no longer scrolls on phones.
+
 ## 1.2 (2026-12-21)
 
 ### New

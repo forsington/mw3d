@@ -17,6 +17,7 @@ import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
+import { dataUrl } from "./data";
 
 type Meta = {
   count: number;
@@ -91,6 +92,14 @@ const len3 = (a: V3) => Math.hypot(a[0], a[1], a[2]);
 const norm3 = (a: V3): V3 => mul3(a, 1 / (len3(a) || 1));
 const cross3 = (a: V3, b: V3): V3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 const dot3 = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+// from one direction to another along the shorter way round, evenly; straight back, round any side
+function slerp3(a: V3, b: V3, t: number): V3 {
+  const w = Math.acos(Math.max(-1, Math.min(1, dot3(a, b))));
+  if (w < 1e-6) return b;
+  if (Math.PI - w < 1e-3) { const p = norm3(cross3(a, Math.abs(a[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0])); return add3(mul3(a, Math.cos(Math.PI * t)), mul3(p, Math.sin(Math.PI * t))); }
+  const s = Math.sin(w);
+  return add3(mul3(a, Math.sin((1 - t) * w) / s), mul3(b, Math.sin(t * w) / s));
+}
 const f32 = Math.fround;
 
 // ---------- camera ----------
@@ -776,7 +785,7 @@ async function main() {
   const MAP_N = 384, MAP_R = 4000, DIST_LO = 0, DIST_STEP = 0.1, DIST_N = 47;
   const mapBins = new Uint32Array(MAP_N * MAP_N), distBins = new Uint32Array(DIST_N);
   // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
-  loadStars("/stars.bin", N * 16, (rec, off) => {
+  loadStars("stars.bin", dataUrl("stars.bin"), N * 16, (rec, off) => {
     device.queue.writeBuffer(starBuf, off, rec);
     const base = off / 16;
     const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
@@ -858,12 +867,13 @@ async function main() {
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
     if (e.key === "Escape") { if (infoOpen()) toggleInfo(); else if (unplacedOpen()) hideUnplaced(); else if (!solar?.escape() && !structs!.escape()) closeCard(); return; }
+    // the dock's order (owner, 2026-12-21: the solar system next to the sky)
     if (e.key === "1") go("sun");
-    if (e.key === "2") go("near");
-    if (e.key === "3") go("out");
-    if (e.key === "4") go("top");
-    if (e.key === "5") go("side");
-    if (e.key === "6") go("solar");
+    if (e.key === "2") go("solar");
+    if (e.key === "3") go("near");
+    if (e.key === "4") go("out");
+    if (e.key === "5") go("top");
+    if (e.key === "6") go("side");
     if (e.key === "d" && e.altKey) {}
     if (e.key === "t") { showDials = !showDials; buildDials(); }
     if (e.key === "c" && look.key === "D") setErrorColours(!certaintyColour);
@@ -1474,17 +1484,27 @@ async function main() {
   // Clamping a tag that did not fit pushed it over the star, on a phone after every fly-to (owner, 2026-12-20).
   // The side it took last stays while it still fits, so the tag does not hop about as the view turns.
   let tagSide = "R";
+  // dragged by its handle, the card stays where it was dropped while the same thing is picked
+  let tagHeld: { name: string; x: number; y: number } | null = null;
+  const tagName = () => tagEl.querySelector(".t1")?.textContent ?? "";
+  function tagMoved(): boolean {
+    if (!tagHeld || tagHeld.name !== tagName()) { tagHeld = null; return false; }
+    const x = Math.max(4, Math.min(tagHeld.x, canvas.clientWidth - tagEl.offsetWidth - 4)), y = Math.max(4, Math.min(tagHeld.y, canvas.clientHeight - tagEl.offsetHeight - 110));   // clear of the dock
+    tagEl.style.left = `${x}px`; tagEl.style.top = `${y}px`;
+    return true;
+  }
   // a picked black hole's small card: beside its bent light and its disc where there is room, else in the corner its
   // panel opens in. Every frame, since up close the overlay is not drawn
   function placeHoleTag() {
     const h = tagEl.classList.contains("hidden") ? null : structs!.held(), q = h && screenAt(h.c);
     if (!h || !q) return;
     const s = bh!.shape(h.name);
-    if (placeTag(q, s.wide, s.tall)) return;
+    if (placeTag(q, s.wide, s.tall) || tagMoved()) return;
     tagEl.style.left = `${canvas.clientWidth - tagEl.offsetWidth - 14}px`; tagEl.style.top = canvas.clientWidth > 700 ? "14px" : "56px";
   }
   // above, below: how far the thing itself reaches up and down, where that is less than to the sides (a black hole's disc)
   function placeTag(q: [number, number], ring: number, tall = ring): boolean {
+    if (tagMoved()) return true;
     const tw = tagEl.offsetWidth, th = tagEl.offsetHeight, W0 = canvas.clientWidth, H0 = canvas.clientHeight;
     const gap = ring + 9, x0 = 12, x1 = W0 - tw - 12, y0 = 56, y1 = H0 - th - 110;
     const at: Record<string, [number, number]> = {
@@ -1684,6 +1704,18 @@ async function main() {
   let selected: null | { row: number; pos: V3; rec: Rec | null } = null;
   let more = false; // B: tag expanded into the full card
   const cardEl = document.getElementById("card")!, tagEl = document.getElementById("tag")!, toastEl = document.getElementById("toast")!;
+  // #74: the small card's handle (see tagHeld)
+  new MutationObserver(() => { if (!tagEl.querySelector(".grip")) tagEl.insertAdjacentHTML("afterbegin", `<div class="grip" title="Drag to move"></div>`); })
+    .observe(tagEl, { childList: true });
+  tagEl.addEventListener("pointerdown", (e) => {
+    if (!(e.target as HTMLElement).classList.contains("grip")) return;
+    e.preventDefault(); e.stopPropagation();
+    const ox = e.clientX - tagEl.offsetLeft, oy = e.clientY - tagEl.offsetTop, id = e.pointerId;
+    tagEl.setPointerCapture(id); tagEl.classList.add("moving");
+    const move = (m: PointerEvent) => { if (m.pointerId !== id) return; tagHeld = { name: tagName(), x: m.clientX - ox, y: m.clientY - oy }; tagMoved(); };
+    const up = (m: PointerEvent) => { if (m.pointerId !== id) return; tagEl.classList.remove("moving"); tagEl.removeEventListener("pointermove", move); tagEl.removeEventListener("pointerup", up); tagEl.removeEventListener("pointercancel", up); };
+    tagEl.addEventListener("pointermove", move); tagEl.addEventListener("pointerup", up); tagEl.addEventListener("pointercancel", up);
+  });
 
   function setCardLook(c: CardLook) {
     cardLook = c;
@@ -2137,7 +2169,8 @@ async function main() {
     // of it
     const g = t < 0.25 ? t * t / 0.4375 : (t - 0.125) / 0.875;
     const e = F.toRel ? 1 - Math.pow(1 - g, 2.2) : t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-    const turn = Math.min(1, t / 0.35), et = 1 - Math.pow(1 - turn, 3); // look first, then go
+    // look first, then go. Into a black hole the distance falls fast early, so the turn is over sooner
+    const turn = Math.min(1, t / (F.toRel ? 0.2 : 0.35)), et = 1 - Math.pow(1 - turn, 3);
     if (F.move) {
       // distance to the star falls in log, so long jumps rush then settle
       const a = F.fromRel ?? sub3(F.fromPos, F.target), b = F.toRel ?? sub3(F.toPos, F.target), least = F.toRel ? 1e-14 : 1e-13;
@@ -2146,8 +2179,10 @@ async function main() {
       const dir = norm3(add3(mul3(norm3(a), 1 - e), mul3(norm3(b), e)));
       placeCam(F.target, mul3(dir, r));
     }
-    // where to look, from the camera: the look point slides from where it was to the target
-    const L = sub3(mul3(F.lookRel ?? sub3(F.fromLook, F.target), 1 - et), off(F.target));
+    // where to look: the view turns evenly from where it looked to the target. (It slid a look point across the whole
+    // trip, which near a far target looked away until the end of the turn, then snapped round: owner, 2026-12-21)
+    const from = norm3(F.lookRel && F.fromRel ? sub3(F.lookRel, F.fromRel) : sub3(F.fromLook, F.fromPos));
+    const L = slerp3(from, norm3(mul3(off(F.target), -1)), et);
     cam.fov = F.fov0 + (F.fov1 - F.fov0) * e;
     // a lift tips the view down, so the target ends above the centre
     const tip = (k: number) => { if (F.lift) cam.pitch = Math.max(-1.5705, cam.pitch - Math.atan(F.lift * k * Math.tan(cam.fov / 2))); };
@@ -2457,7 +2492,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

@@ -52,6 +52,7 @@ run() {  # run <release>
     -v "$PWD/logs:/logs" \
     -v "$PWD/stats-password:/run/stats-password:ro" \
     -e ATLAS_STATS_PASSWORD_FILE=/run/stats-password \
+    -e ATLAS_DATA_ORIGIN="${ATLAS_DATA_ORIGIN:-}" \
     "$NAME:$id" >/dev/null || { echo "container did not start" >&2; return 1; }
   health
 }

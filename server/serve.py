@@ -91,8 +91,13 @@ CONNECTIONS_MAX = 128    # open connections; more are dropped
 API_CONCURRENT = 6       # DuckDB queries at once
 API_WAIT = 10            # seconds a query waits for a slot before 503
 
+# the CDN the large data files come from (viewer/data.ts, deploy/cdn.py), as an origin: https://data.example; optional
+DATA_ORIGIN = (os.environ.get("ATLAS_DATA_ORIGIN") or "").strip().rstrip("/")
+if DATA_ORIGIN and not re.fullmatch(r"https://[a-z0-9.-]+(:\d+)?", DATA_ORIGIN):
+    raise SystemExit(f"ATLAS_DATA_ORIGIN must be an https origin, got {DATA_ORIGIN!r}")
+CDN = f" {DATA_ORIGIN}" if DATA_ORIGIN else ""
 CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
-       "img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; font-src 'self'; "
+       f"img-src 'self' data: blob:{CDN}; connect-src 'self'{CDN}; media-src 'self'{CDN}; worker-src 'self' blob:; font-src 'self'; "
        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
 
 log = logging.getLogger("milkywayatlas")
