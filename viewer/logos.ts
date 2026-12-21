@@ -137,8 +137,40 @@ const ring = (id: string) => leapBurst(id, { star: true, from: -Math.PI, to: Mat
 const inside = (id: string) => leapBurst(id, { star: true, from: 74 * Math.PI / 180, to: 98 * Math.PI / 180, n: 3, skip: 0.1, long: 14 });
 const leapStar = (id: string) => leapBurst(id, { star: true, from: 0, to: 0, n: 0 });
 
-const TAKES: Take[] = [{ key: "I", name: "A with a star", draw: starA },
-  { key: "L", name: "Leap, all round", draw: ring }, { key: "O", name: "Leap, light inside", draw: inside }, { key: "P", name: "Leap with a star", draw: leapStar }];
+// O1 to O6 (owner: variations on O in black and white, science fiction that fits the atlas): the same marks, drawn as
+// the dock's line icons, an emblem, a scanned display, an orbit, hairlines
+const O = (() => {
+  const cx = 50, cy = 30, gap = 9, deg = Math.PI / 180;
+  const poly = (pts: number[][]) => "M" + pts.map((q) => q.map((v) => +v.toFixed(2)).join(" ")).join(" L") + " Z";
+  const spoke = (ax: number, ay: number, bx: number, by: number, w: number) => {
+    const dx = bx - ax, dy = by - ay, l = Math.hypot(dx, dy), nx = -dy / l * w / 2, ny = dx / l * w / 2;
+    return poly([[ax, ay], [bx + nx, by + ny], [bx - nx, by - ny]]);
+  };
+  const at = (a: number, r: number) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  const legL = Math.atan2(88 - cy, 26 - cx), legR = Math.atan2(100 - cy, 92 - cx);
+  const [lx, ly] = at(legL, gap), [rx, ry] = at(legR, gap);
+  const rays = [74, 86, 98].map((a, i) => { const [x0, y0] = at(a * deg, gap), [x1, y1] = at(a * deg, i % 2 ? 35 : 40); return { d: spoke(x0, y0, x1, y1, i % 2 ? 4 : 5.5), x0, y0, x1, y1 }; });
+  return { cx, cy, rays, left: poly([[lx, ly], [26 - 6.5, 88], [26 + 6.5, 88]]), right: spoke(rx, ry, 100, 108, 17), rightIn: spoke(rx, ry, 84, 88, 14.5) };
+})();
+const solidO = (id: string) => BLACK(id) + `<g fill="#fff"><path d="${O.left}"/><path d="${O.right}"/>${O.rays.map((r) => `<path d="${r.d}"/>`).join("")}<circle cx="${O.cx}" cy="${O.cy}" r="5"/></g>`;
+// the dock's icons: 1.3 px lines at 24 px, about 5.5 here
+const lineO = (id: string) => BLACK(id) + `<g fill="none" stroke="#fff" stroke-width="3.2" stroke-linejoin="round" stroke-linecap="round"><path d="${O.left}"/><path d="${O.rightIn}"/>${O.rays.map((r) => `<line x1="${r.x0}" y1="${r.y0}" x2="${r.x1}" y2="${r.y1}"/>`).join("")}<circle cx="${O.cx}" cy="${O.cy}" r="5"/></g>`;
+// a mission patch: the mark in a ring, the leaping leg through it
+const emblemO = (id: string) => BLACK(id) + `<circle cx="50" cy="54" r="41" fill="none" stroke="#fff" stroke-width="3"/><path d="${O.right}" fill="none" stroke="#000" stroke-width="7"/>` +
+  `<g fill="#fff"><path d="${O.left}"/><path d="${O.right}"/>${O.rays.map((r) => `<path d="${r.d}"/>`).join("")}<circle cx="${O.cx}" cy="${O.cy}" r="5"/></g>`;
+// a scanned display: the mark in lines, like a picture on an old screen
+const scanO = (id: string) => BLACK(id) + `<defs><mask id="${id}scan"><rect width="100" height="100" fill="#000"/>${Array.from({ length: 34 }, (_, i) => `<rect x="0" y="${i * 3}" width="100" height="2" fill="#fff"/>`).join("")}</mask></defs>` +
+  `<g fill="#fff" mask="url(#${id}scan)"><path d="${O.left}"/><path d="${O.right}"/>${O.rays.map((r) => `<path d="${r.d}"/>`).join("")}</g><circle cx="${O.cx}" cy="${O.cy}" r="5" fill="#fff"/>`;
+// an orbit: a dashed ring round the star, like the Neighbourhood icon, and the star as the Sky icon
+const orbitO = (id: string) => BLACK(id) + `<circle cx="${O.cx}" cy="${O.cy}" r="15" fill="none" stroke="#fff" stroke-width="1.6" stroke-dasharray="3 3.4"/>` +
+  `<g fill="#fff"><path d="${O.left}"/><path d="${O.right}"/>${O.rays.map((r) => `<path d="${r.d}"/>`).join("")}<circle cx="${O.cx}" cy="${O.cy}" r="4"/></g>`;
+// hairlines: solid legs, the light as the speedometer's thin streaks, the star a ring with a dot
+const hairO = (id: string) => BLACK(id) + `<g fill="#fff"><path d="${O.left}"/><path d="${O.right}"/><circle cx="${O.cx}" cy="${O.cy}" r="2.6"/></g>` +
+  `<circle cx="${O.cx}" cy="${O.cy}" r="7.5" fill="none" stroke="#fff" stroke-width="1.4"/>` +
+  [72, 79, 86, 93, 100].map((a, i) => { const t = a * Math.PI / 180, r0 = 13, r1 = i % 2 ? 36 : 44; return `<line x1="${O.cx + Math.cos(t) * r0}" y1="${O.cy + Math.sin(t) * r0}" x2="${O.cx + Math.cos(t) * r1}" y2="${O.cy + Math.sin(t) * r1}" stroke="#fff" stroke-width="1.3" stroke-linecap="round"/>`; }).join("");
+
+const TAKES: Take[] = [{ key: "O1", name: "Solid", draw: solidO }, { key: "O2", name: "Line", draw: lineO }, { key: "O3", name: "Emblem", draw: emblemO },
+  { key: "O4", name: "Scan lines", draw: scanO }, { key: "O5", name: "Orbit", draw: orbitO }, { key: "O6", name: "Hairlines", draw: hairO }];
 let n = 0;
 const svg = (t: Take) => `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">${t.draw("lg" + n++)}</svg>`;
 
@@ -158,6 +190,6 @@ if (door && land) {
   door.insertAdjacentHTML("afterbegin", `<div class="logo"></div>`);
   land.insertAdjacentHTML("beforeend", `<div class="logos">${TAKES.map((t) => `<button data-k="${t.key}" title="${t.key}. ${t.name}">${svg(t)}<span>${t.key}. ${t.name}</span></button>`).join("")}</div>`);
   land.querySelectorAll<HTMLButtonElement>(".logos button").forEach((b) => (b.onclick = () => show(b.dataset.k!)));
-  let k = "L"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "L"; } catch { /* private mode */ }
+  let k = "O1"; try { k = localStorage.getItem("milkywayatlas-logo") ?? "O1"; } catch { /* private mode */ }
   show(k);
 }
