@@ -74,7 +74,7 @@ function aFan(id: string) {
     s += ray(id, "f" + i, th, r0, Math.min(r1, 74), 0.7 + 2.6 * L, 0.35 + 0.6 * L, L > 0.5 ? "#ffffff" : tint());
   }
   s += ray(id, "l0", -LEG, 5, 72, 3.8, 1) + ray(id, "l1", LEG, 5, 72, 3.8, 1);
-  return s + `<line x1="38" y1="62" x2="62" y2="62" stroke="#fff" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>` + apexGlow(id);
+  return s + apexGlow(id);
 }
 // F. Jump A: the whole burst of A, round the star, with the A picked out in it
 function aBurst(id: string) {
@@ -84,7 +84,7 @@ function aBurst(id: string) {
     s += ray(id, "b" + i, th, r0, r1, 0.8 + rnd() * 0.8, 0.45, tint());
   }
   s += ray(id, "l0", -LEG, 4, 72, 3.8, 1) + ray(id, "l1", LEG, 4, 72, 3.8, 1);
-  return s + `<line x1="38" y1="62" x2="62" y2="62" stroke="#fff" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>` + apexGlow(id, 10);
+  return s + apexGlow(id, 10);
 }
 // G. Streaked A: each leg a bundle of streaks of different lengths, the way stars stretch in the jump
 function aBundle(id: string) {
@@ -94,7 +94,7 @@ function aBundle(id: string) {
     s += ray(id, `g${side}${j}`, side * LEG, r0, r1, j === 2 ? 2.6 : 1.3, j === 2 ? 1 : 0.7, j === 2 ? "#fff" : tint(), off);
   }
   for (let i = 0; i < 14; i++) { const th = (rnd() * 2 - 1) * 15 * Math.PI / 180, r0 = 10 + rnd() * 20; s += ray(id, "i" + i, th, r0, r0 + 10 + rnd() * 16, 0.7, 0.3, tint()); }
-  return s + `<line x1="38" y1="62" x2="62" y2="62" stroke="#fff" stroke-opacity=".5" stroke-width="1.8" stroke-linecap="round"/>` + apexGlow(id);
+  return s + apexGlow(id);
 }
 
 const TAKES: Take[] = [{ key: "A", name: "Jump", draw: jump }, { key: "B", name: "Streaks", draw: streak },
