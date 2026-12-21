@@ -164,8 +164,10 @@ export function createMaps(h: Host) {
     device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint } });
   const group = (p: GPUPipelineBase, buffers: Record<number, GPUBuffer>) => device.createBindGroup({ layout: p.getBindGroupLayout(0),
     entries: Object.entries(buffers).map(([binding, buffer]) => ({ binding: Number(binding), resource: { buffer } })) });
-  const splatGroup = (p: GPUComputePipeline, to: GPUBuffer) =>
-    group(p, { 0: h.frame, 1: h.stars, 2: to, 3: h.colours, 4: h.hues, 5: h.sprites, 6: ofBuf!, 7: setBuf });
+  const splatGroup = (p: GPUComputePipeline, to: GPUBuffer, frame = h.frame, sprites = h.sprites) =>
+    group(p, { 0: frame, 1: h.stars, 2: to, 3: h.colours, 4: h.hues, 5: sprites, 6: ofBuf!, 7: setBuf });
+  // #76: the pictures of the sky all round that a black hole bends: the same map, drawn for another frame
+  let side: null | { light: GPUBuffer | null; splat: GPUBindGroup; tone: GPUBindGroup | null; by: GPUComputePipeline } = null;
 
   function send() {
     const b = new ArrayBuffer(128), f = new Float32Array(b), u = new Uint32Array(b);
@@ -362,6 +364,24 @@ export function createMaps(h: Host) {
       if (!ofBuf || !on) return false;
       rp.setPipeline(typeTone!); rp.setBindGroup(0, toneBG!); rp.draw(3);
       return true;
+    },
+    /** What the map shows now, as a word that changes when it does. */
+    shows: () => !ofBuf || !(on || box) ? "" : [on, only, box, tune.reach].join(),
+    /** #76: the map for a picture of the sky all round, or null when the atlas's own shaders draw it. */
+    round(enc: GPUCommandEncoder, to: { N: number; frame: GPUBuffer; light: GPUBuffer; sprites: GPUBuffer }) {
+      const by = !ofBuf ? null : on ? typeSplat : box ? boxSplat : null;
+      if (!by) { side?.light?.destroy(); side = null; return null; }
+      if (side?.by !== by) {
+        side?.light?.destroy();
+        const light = on ? device.createBuffer({ size: to.N * to.N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }) : null;
+        side = { light, by, splat: splatGroup(by, light ?? to.light, to.frame, to.sprites), tone: light ? group(typeTone!, { 0: to.frame, 1: light, 2: setBuf }) : null };
+      }
+      const S = side!;
+      if (S.light) enc.clearBuffer(S.light);
+      return {
+        splat(cp: GPUComputePassEncoder) { cp.setPipeline(S.by); cp.setBindGroup(0, S.splat); },
+        tone(rp: GPURenderPassEncoder) { if (!S.tone) return false; rp.setPipeline(typeTone!); rp.setBindGroup(0, S.tone); rp.draw(3); return true; },
+      };
     },
     /** With some stars singled out a click finds only those. */
     pick(cp: GPUComputePassEncoder, gx: number, gy: number) {

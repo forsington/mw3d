@@ -40,6 +40,9 @@ type Ctx = {
   splat: GPUComputePipeline; tone: GPURenderPipeline; sprite: GPURenderPipeline;
   stars: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer;
   timed: boolean;
+  // Star type or some stars singled out: what draws the sky then, and a word for what it shows
+  map: () => null | { shows(): string; round(enc: GPUCommandEncoder, to: { N: number; frame: GPUBuffer; light: GPUBuffer; sprites: GPUBuffer }):
+    null | { splat(cp: GPUComputePassEncoder): void; tone(rp: GPURenderPassEncoder): boolean } };
 };
 
 const FACES: { f: V3; r: V3; u: V3 }[] = [
@@ -534,7 +537,7 @@ export function createBlackHoles(ctx: Ctx) {
   function lookRound(enc: GPUCommandEncoder, frame: ArrayBuffer, gx: number, gy: number) {
     const g = gpu!, f = new Float32Array(frame), i = new Uint32Array(frame);
     // [19] exposure, [24] the slider, [25] what colour means, [48] how many stars
-    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18].join();
+    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows()].join();
     if (key !== faceKey || len3(sub3(rel, faceAt)) > near!.rs * 2000) {
       if (!faceKey.startsWith(near!.name + ",")) have = false;
       faceKey = key; faceAt = [...rel] as V3; face = 0;
@@ -554,9 +557,10 @@ export function createBlackHoles(ctx: Ctx) {
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);
     device.queue.writeBuffer(g.frame, 0, out);
     enc.clearBuffer(g.light); enc.clearBuffer(g.sprites);
-    const cp = enc.beginComputePass(); cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG); cp.dispatchWorkgroups(gx, gy); cp.end();
+    const map = ctx.map()?.round(enc, g) ?? null;
+    const cp = enc.beginComputePass(); if (map) map.splat(cp); else { cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG); } cp.dispatchWorkgroups(gx, gy); cp.end();
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: g.around.createView({ dimension: "2d", baseArrayLayer: face, arrayLayerCount: 1 }), loadOp: "clear", storeOp: "store" }] });
-    rp.setPipeline(ctx.tone); rp.setBindGroup(0, g.toneBG); rp.draw(3);
+    if (!map?.tone(rp)) { rp.setPipeline(ctx.tone); rp.setBindGroup(0, g.toneBG); rp.draw(3); }
     if (i[31]) { rp.setPipeline(ctx.sprite); rp.setBindGroup(0, g.spriteBG); rp.draw(6, 64); }
     rp.end();
     if (++face === 6) have = true;
