@@ -21,6 +21,8 @@
 //   2. strands: the coronal loops, open fans and prominences are ribbons placed by the vertex shader, no vertex buffers.
 //   3. bloom at 1/4 and 1/16 size, then the composite, which adds the glare.
 
+import { initSunToday, sunToday, SUN_GAIN, SUN_GAMMA } from "./sun-today-prototype";   // PROTOTYPE sun-today
+
 const MAX_AR = 14, NEV = 3, FLOATS = 32 + NEV * 8 + MAX_AR * 8 + 16;
 const HDR: GPUTextureFormat = "rgba16float";
 type V3 = [number, number, number];
@@ -188,6 +190,27 @@ fn surface(n: vec3f, mu: f32) -> f32 {
   return I;
 }
 
+// PROTOTYPE sun-today: today's picture of the Sun, wrapped in longitude and latitude (R 304, G 171, A how well seen)
+@group(0) @binding(3) var sunTex: texture_2d<f32>;
+@group(0) @binding(4) var sunSmp: sampler;
+fn sunToday(n: vec3f, mu: f32, made: f32) -> f32 {
+  let mode = u32(S.spare + 0.5) & 3u; let ch = u32(S.spare + 0.5) >> 2u;
+  // the star's frame here: x toward Earth, y north, z east; the map's longitude runs west from Earth
+  let lon = atan2(-n.z, n.x); let lat = asin(clamp(n.y, -1.0, 1.0));
+  let uv = vec2f(lon / 6.2831853 + 0.5, 0.5 - lat / 3.14159265);
+  // no derivatives in a branch: the mip level from how many map texels a screen pixel spans
+  let dims = vec2f(textureDimensions(sunTex));
+  let lod = log2(max(dims.x / 6.2831853 / (S.rpx * max(mu, 0.05)), 1e-3));
+  let t = textureSampleLevel(sunTex, sunSmp, uv, lod);
+  let v = select(t.r, t.g, ch == 1u);
+  let w = smoothstep(0.05, 0.25, t.a);
+  var real = ${SUN_GAIN.toFixed(4)} * pow(v, ${SUN_GAMMA.toFixed(4)});
+  let lb = 1.0 - mu;
+  real = real * (1.0 + 0.5 * lb * lb);
+  if (mode == 2u) { return mix(0.012, real, w); }   // where no spacecraft sees: dark
+  return mix(made, real, w);
+}
+
 @fragment fn fs(inp: VO) -> @location(0) vec4f {
   let q = inp.q; let r = length(q); let T = S.t * S.speed;
   let qn = q / max(r, 1e-5);
@@ -199,7 +222,9 @@ fn surface(n: vec3f, mu: f32) -> f32 {
   if (re < 1.0 + 1.0 / S.rpx) {
     let x = min(re, 0.99999); let mu = sqrt(1.0 - x * x);
     let n = normalize(qn.x * x * S.ar + qn.y * x * S.au + mu * S.az);
-    I = surface(n, mu) * cov;
+    var Is = surface(n, mu);
+    if (S.spare > 0.5) { Is = sunToday(n, mu, Is); }   // PROTOTYPE sun-today
+    I = Is * cov;
   }
   // ---------- above the limb ----------
   let h = max(re - 1.0, 0.0);
@@ -480,6 +505,17 @@ const RSUN_PC = 2.2546e-8, NONE = 0xffffffff, SPRITES = 16 + 64 * 48;
 
 export function createStar(ctx: Ctx) {
   const { device, format } = ctx;
+  initSunToday(device);   // PROTOTYPE sun-today
+  // PROTOTYPE sun-today: the surface's bind group carries today's picture, so it is made again when the picture changes
+  let sunBG: GPUBindGroup | null = null, sunAt = -1;
+  const sunSampler = device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "clamp-to-edge", maxAnisotropy: 1 });
+  function surfBind(g: { surf: GPURenderPipeline }): GPUBindGroup {
+    if (sunBG && sunAt === sunToday.version()) return sunBG;
+    sunAt = sunToday.version();
+    return sunBG = device.createBindGroup({ layout: g.surf.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: buf } }, { binding: 1, resource: nzTex.createView() }, { binding: 2, resource: wrap },
+      { binding: 3, resource: sunToday.texture().createView() }, { binding: 4, resource: sunSampler }] });
+  }
   const phone = matchMedia("(hover: none) and (pointer: coarse)").matches;
   // the same code for both. A desktop draws every pixel of its screen; a phone gets a smaller target, shorter smears
   // and fewer strands. many, segs: strands a region and pieces a strand, on a small disc and on one that fills the view
@@ -526,7 +562,7 @@ export function createStar(ctx: Ctx) {
       pipe(POST, "down", { format: HDR }), pipe(POST, "blur", { format: HDR }), pipe(POST, "final_", { format, blend: over })]);
     const bg = (p: GPURenderPipeline) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: buf } }, { binding: 1, resource: nzTex.createView() }, { binding: 2, resource: wrap }] });
-    gpu = { surf, strand, down, blur, final, surfBG: bg(surf), strandBG: bg(strand) };
+    gpu = { surf, strand, down, blur, final, surfBG: null as unknown as GPUBindGroup, strandBG: bg(strand) };
   })().catch((e) => console.error("The close-up star is off:", e));
 
   const texture = (w: number, h: number) => device.createTexture({ size: [w, h], format: HDR, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING });
@@ -635,13 +671,17 @@ export function createStar(ctx: Ctx) {
     const px = Math.min(scale, Math.sqrt(Q.pixels / (W * H)) * scale), t = makeTarget(gpu, Math.max(16, Math.round(W * px)), Math.max(16, Math.round(H * px)));
     const k = t.w / W, speed = (1 - 0.55 * hot) * (1 - 0.35 * giant);
     const tilt = (seed - 0.5) * 0.9, spin = time * 0.012 / Math.pow(Math.max(0.05, star.R), 0.2) + seed * 2 * Math.PI;
-    const ar = toStar(r, tilt, spin), au = toStar(u, tilt, spin), az = toStar([-fwd[0], -fwd[1], -fwd[2]], tilt, spin);
+    // PROTOTYPE sun-today: the Sun in its real frame (x toward Earth, y its north pole), as today's picture needs
+    const real = star.pos.every((x) => x === 0) ? sunToday.mode() : 0;
+    const ts = (v: V3) => real ? sunToday.toStar(v) : toStar(v, tilt, spin);
+    const ar = ts(r), au = ts(u), az = ts([-fwd[0], -fwd[1], -fwd[2]]);
     // the closer, the more strands, each thinner and in more pieces
     const fine = sstep(220, 900, rpx * k), mix = (p: number[]) => p[0] + (p[1] - p[0]) * fine;
     many = mix(Q.many); segs = Math.round(mix(Q.segs));
-    nAR = Math.round((14 - 1 * cool) * conv * (1 - 0.72 * giant) + 4 * hot);
+    // PROTOTYPE sun-today: B makes nothing up; A and C make up fewer, fainter regions, nearer today's real Sun
+    nAR = real === 2 ? 0 : real ? 8 : Math.round((14 - 1 * cool) * conv * (1 - 0.72 * giant) + 4 * hot);
     f.set([mid[0] * k, mid[1] * k, rpx * k, time, ...ar, giant, ...au, hot, ...az, cool, ...tint, seed, t.w, t.h, nAR,
-      (1 - 0.72 * giant) * (1 + 0.1 * hot) * (1 - 0.15 * cool), fine, Q.taps, many, speed, Math.ceil(many), segs, conv, 0], 0);
+      (1 - 0.72 * giant) * (1 + 0.1 * hot) * (1 - 0.15 * cool), fine, Q.taps, many, speed, Math.ceil(many), segs, conv, real ? real + 4 * sunToday.channel() : 0], 0);
     // eruptions: each starts on the limb as it is seen at that moment, then belongs to the star
     if (lastRow !== row) { sites.forEach((x) => { x.epoch = -1; }); lastRow = row; }
     const EV = [{ P: 26, amp: 0.55, off: 0.12 }, { P: 17, amp: 0.15, off: 0.55 }, { P: 33, amp: 0.24, off: 0.75 }];
@@ -654,7 +694,10 @@ export function createStar(ctx: Ctx) {
         const amp = e.amp * (0.75 + 0.5 * hash(ep, i, 3)) * (1 + 0.3 * giant) * (hot > 0.3 ? (i === 1 ? 0.5 : 0) : 1), hs = amp * (i ? 0.55 : 0.30);
         sites[i] = { epoch: ep, a: norm(mad(c, axis, -hs)), b: norm(mad(c, axis, hs)), amp };
       }
-      const y = sites[i]; f.set([...y.a, x - ep, ...y.b, y.amp], 32 + i * 8);
+      const y = sites[i];
+      // PROTOTYPE sun-today: no made-up eruptions where the picture shows the real Sun
+      const keep = real === 2 ? 0 : real ? 1 - sunToday.weightAt(norm([y.a[0] + y.b[0], y.a[1] + y.b[1], y.a[2] + y.b[2]])) : 1;
+      f.set([...y.a, x - ep, ...y.b, y.amp * keep], 32 + i * 8);
     });
     // active regions: two belts either side of the equator, in clumps; each grows, lives a minute or two and decays
     for (let i = 0; i < MAX_AR; i++) {
@@ -670,7 +713,8 @@ export function createStar(ctx: Ctx) {
       const ax = norm([0, 1, 2].map((j) => east[j] * Math.cos(a) + north[j] * Math.sin(a)) as V3);
       const sep = (0.08 + 0.22 * H(9) * H(9) + 0.04 * H(10)) * (1 + 0.7 * giant) * (1 + 0.15 * cool);
       const str = sstep(0, 0.12, ph) * sstep(1, 0.8, ph) * (0.55 + 0.75 * H(11)) * (1 - 0.6 * giant) * (1 - 0.25 * hot);
-      f.set([...norm(mad(c, ax, -sep / 2)), str, ...norm(mad(c, ax, sep / 2)), sep], o);
+      const keep = real ? 0.7 * (1 - sunToday.weightAt(c)) : 1;   // PROTOTYPE sun-today: made-up regions only off the picture
+      f.set([...norm(mad(c, ax, -sep / 2)), str * keep, ...norm(mad(c, ax, sep / 2)), sep], o);
     }
     for (let i = 0; i < MAX_AR; i++) f[32 + NEV * 8 + MAX_AR * 8 + i] = 0.75 + 0.5 * at(time * speed * 0.6, i * 3.7, 0.5);
     device.queue.writeBuffer(buf, 0, f);
@@ -688,7 +732,7 @@ export function createStar(ctx: Ctx) {
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: t.hdr, loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
       ...(timedNow ? { timestampWrites: { querySet: query!, beginningOfPassWriteIndex: 0 } } : {}) });
     const perAR = Math.ceil(many);
-    rp.setPipeline(g.surf); rp.setBindGroup(0, g.surfBG); rp.draw(6);
+    rp.setPipeline(g.surf); rp.setBindGroup(0, surfBind(g)); rp.draw(6);
     rp.setPipeline(g.strand); rp.setBindGroup(0, g.strandBG); rp.draw(segs * 6, perAR * nAR); rp.draw(segs * 18, perAR * 2 * NEV, 0, perAR * nAR);
     rp.end();
     t.steps.forEach((s, i) => {
