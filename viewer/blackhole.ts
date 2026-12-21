@@ -40,6 +40,9 @@ type Ctx = {
   splat: GPUComputePipeline; tone: GPURenderPipeline; sprite: GPURenderPipeline;
   stars: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer;
   timed: boolean;
+  // Star type or some stars singled out: what draws the sky then, and a word for what it shows
+  map: () => null | { shows(): string; round(enc: GPUCommandEncoder, to: { N: number; frame: GPUBuffer; light: GPUBuffer; sprites: GPUBuffer }):
+    null | { splat(cp: GPUComputePassEncoder): void; tone(rp: GPURenderPassEncoder): boolean } };
 };
 
 const FACES: { f: V3; r: V3; u: V3 }[] = [
@@ -416,7 +419,10 @@ export function createBlackHoles(ctx: Ctx) {
   });
 
   // ---------- the camera, held exactly near a hole ----------
-  let near: Hole | null = null, rel: V3 = [0, 0, 0];
+  // The offset is the truth and the camera's place from the Sun is worked out from it, never the other way round: 770 pc
+  // out, numbers from the Sun come in steps of 3.5 km, more than a frame of flight close to a small hole. Adding the
+  // flight to both let the two drift apart, and every 90 km or so the view jumped by all of it (owner, 2026-12-21)
+  let near: Hole | null = null, rel: V3 = [0, 0, 0], put: V3 = [NaN, 0, 0];
   const same = (a: V3, b: V3) => a === b || (a[0] === b[0] && a[1] === b[1] && a[2] === b[2]);
   const holeAt = (T: V3) => holes.find((h) => same(h.c, T)) ?? null;
   // from a point to the camera
@@ -426,21 +432,24 @@ export function createBlackHoles(ctx: Ctx) {
     const h = holeAt(T);
     if (h && len3(d) < 1) { near = h; rel = [...d] as V3; }
     cam.pos = add3(T, d);
+    if (h && h === near) put = [...cam.pos] as V3;
   }
-  function move(d: V3) { cam.pos = add3(cam.pos, d); if (near) rel = add3(rel, d); }
-  // once a frame, after everything that moves the camera. Anything that wrote cam.pos itself wins
+  function move(d: V3) {
+    adopt();
+    if (near) { rel = add3(rel, d); cam.pos = add3(near.c, rel); put = [...cam.pos] as V3; } else cam.pos = add3(cam.pos, d);
+  }
+  // anything that wrote cam.pos itself (a view, a flight elsewhere) wins over the offset
+  function adopt() { if (near && !same(cam.pos, put)) { rel = sub3(cam.pos, near.c); put = [...cam.pos] as V3; } }
+  // once a frame, after everything that moves the camera
   function sync() {
-    if (near) {
-      const drift = len3(sub3(add3(near.c, rel), cam.pos));
-      if (drift > (len3(near.c) + 1) * 4e-15) rel = sub3(cam.pos, near.c);
-    }
+    adopt();
     let best: Hole | null = null, bd = Infinity;
     for (const h of holes) {
       const d = h === near ? len3(rel) : len3(sub3(cam.pos, h.c));
       if (d < 1 && d / h.rs < NEAR_RS * 10 && d < bd) { best = h; bd = d; }
     }
-    if (best !== near) { near = best; scale = phone ? 0.6 : 1; ms = held = 0; if (near) rel = sub3(cam.pos, near.c); }
-    if (near && len3(rel) < CLOSEST * near.rs) { rel = mul3(len3(rel) > 0 ? norm3(rel) : [-1, 0, 0], CLOSEST * near.rs); cam.pos = add3(near.c, rel); }
+    if (best !== near) { near = best; scale = phone ? 0.6 : 1; ms = held = 0; if (near) { rel = sub3(cam.pos, near.c); put = [...cam.pos] as V3; } }
+    if (near && len3(rel) < CLOSEST * near.rs) { rel = mul3(len3(rel) > 0 ? norm3(rel) : [-1, 0, 0], CLOSEST * near.rs); cam.pos = add3(near.c, rel); put = [...cam.pos] as V3; }
   }
 
   // A hole whose companion is a star of the atlas was placed on that star, where its distance is measured. The two are
@@ -463,6 +472,7 @@ export function createBlackHoles(ctx: Ctx) {
       if (len3(sub3(star, h.c)) > 1) return;
       const at = sub3(star, [Math.cos(a) * h.sep, Math.sin(a) * h.sep, 0]);
       h.c[0] = at[0]; h.c[1] = at[1]; h.c[2] = at[2];
+      if (h === near) put = [NaN, 0, 0];   // it moved, the camera did not: the offset is taken again
     });
     asking = false;
   }
@@ -527,7 +537,7 @@ export function createBlackHoles(ctx: Ctx) {
   function lookRound(enc: GPUCommandEncoder, frame: ArrayBuffer, gx: number, gy: number) {
     const g = gpu!, f = new Float32Array(frame), i = new Uint32Array(frame);
     // [19] exposure, [24] the slider, [25] what colour means, [48] how many stars
-    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18].join();
+    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows()].join();
     if (key !== faceKey || len3(sub3(rel, faceAt)) > near!.rs * 2000) {
       if (!faceKey.startsWith(near!.name + ",")) have = false;
       faceKey = key; faceAt = [...rel] as V3; face = 0;
@@ -547,9 +557,10 @@ export function createBlackHoles(ctx: Ctx) {
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);
     device.queue.writeBuffer(g.frame, 0, out);
     enc.clearBuffer(g.light); enc.clearBuffer(g.sprites);
-    const cp = enc.beginComputePass(); cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG); cp.dispatchWorkgroups(gx, gy); cp.end();
+    const map = ctx.map()?.round(enc, g) ?? null;
+    const cp = enc.beginComputePass(); if (map) map.splat(cp); else { cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG); } cp.dispatchWorkgroups(gx, gy); cp.end();
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: g.around.createView({ dimension: "2d", baseArrayLayer: face, arrayLayerCount: 1 }), loadOp: "clear", storeOp: "store" }] });
-    rp.setPipeline(ctx.tone); rp.setBindGroup(0, g.toneBG); rp.draw(3);
+    if (!map?.tone(rp)) { rp.setPipeline(ctx.tone); rp.setBindGroup(0, g.toneBG); rp.draw(3); }
     if (i[31]) { rp.setPipeline(ctx.sprite); rp.setBindGroup(0, g.spriteBG); rp.draw(6, 64); }
     rp.end();
     if (++face === 6) have = true;
@@ -631,7 +642,9 @@ export function createBlackHoles(ctx: Ctx) {
     const th = Math.tan(30 * Math.PI / 180) * Math.min(1, ctx.width() / Math.max(1, ctx.height()));
     return (h.gas ? 10.5 / th / (phone || th < 0.5 ? 1.0 : 0.82) : 8.6 / th) * h.rs;
   }
+  const width = (h: Hole) => { const km = h.rs / KM_PC * 2; return km < 1e6 ? `${Math.round(km).toLocaleString("en")} km` : `${Math.round(km / 1e6)} million km`; };
   return {
+    width: (name: string) => { const h = holes.find((x) => x.name === name); return h ? width(h) : ""; },
     off, place, move, sync, begin, finish, after, veil,
     // the eye settles to the dark: the stars come up as the hole fills the view, more where no gas outshines them
     lift: () => near ? 1 + (near.gas === 1 ? 0.4 : 1.3) * veil() : 1,
@@ -640,6 +653,13 @@ export function createBlackHoles(ctx: Ctx) {
     mark: (name: string) => near?.name === name ? 1 - smooth(7, 18, ringPx()) : 1,
     // how far it reaches on screen, in CSS pixels: its gas, or with none the ring of bent stars
     reach: (name: string) => near?.name === name ? Math.max(ringPx(), near.gas ? 13 * near.rs / Math.max(len3(rel), 1e-30) * focal() : 0) : 0,
+    // what its small card keeps clear of, from its centre in CSS pixels: the disc or the ring of bent stars to the sides
+    // and above and below
+    shape(name: string) {
+      if (near?.name !== name) return { wide: 13, tall: 13 };
+      const k = near.rs / Math.max(len3(rel), 1e-30) * focal(), ring = ringPx(), least = (v: number) => Math.max(13, v);
+      return near.gas ? { wide: least(near.gas === 2 ? 11 * k : 15 * k), tall: least(6.5 * k) } : { wide: least(ring * 1.08), tall: least(ring * 1.08) };
+    },
     // the hole the view turns round, once it is what fills the screen
     pivot: (): V3 | null => near && veil() > 0.5 ? near.c : null,
     is: (T: V3) => !!holeAt(T),
@@ -665,7 +685,7 @@ export function createBlackHoles(ctx: Ctx) {
     drawn(name: string): string {
       const h = holes.find((x) => x.name === name);
       if (!h) return "Its mass is not measured, so it is marked and not drawn.";
-      const km = h.rs / KM_PC * 2, size = `It is ${km < 1e6 ? `${Math.round(km).toLocaleString("en")} km` : `${Math.round(km / 1e6)} million km`} across, from its mass.`;
+      const size = `It is ${width(h)} across, from its mass.`;
       if (h.gas === 0) return `${size} No gas is seen falling in, so none is drawn.`;
       return `${size} ${h.gas === 1 ? "The hot gas falling in" : "The thin hot gas round it"} is drawn ${TILT_NOTE}, slowed down, in visible colours.`;
     },

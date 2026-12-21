@@ -115,12 +115,17 @@ export type Ctx = {
   canvas: HTMLCanvasElement;
   // #76: how a black hole looks up close, for its card
   holeDrawn(name: string): string;
+  // and how wide it is, from its mass: "49 km"; empty when that is not measured
+  holeWide(name: string): string;
   // and the flight all the way in to one; false when there is nothing to fly to
   flyToHole(at: V3): boolean;
   // how much of its mark to draw, 1 to 0, as it comes into view itself
   holeMark(name: string): number;
   // and how far it reaches on screen, in pixels, so a click on it finds it
   holeReach(name: string): number;
+  // the small card beside a picked star or planet: a black hole gets the same one, and More opens the panel
+  tag: HTMLElement;
+  nudge(at: V3): void;   // turn until this is in view above a phone's low panel
   // a kind was switched on or off here (K, or a search for a hidden kind): the Show list redraws
   onLayers(): void;
   over?(x: number, y: number): boolean;     // a planet or a probe is under this point
@@ -428,15 +433,34 @@ export function createStructures(ctx: Ctx) {
   }
 
   const tipEl = document.getElementById("stip")!, infoEl = document.getElementById("sinfo")!;
+  const FLY = `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg>`;
+  let more = false;   // a black hole's panel instead of its small card
+  function holeTag(it: Item) {
+    const b = it.extra?.bh, line = (t: string, dim = "") => `<div class="t2${dim}">${t}</div>`;
+    const mass = it.extra?.sgr ? "4.1 million" : b?.mass ? sig2(b.mass) : null, wide = ctx.holeWide(it.name);
+    return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:rgb(${KIND_COLOUR.bh})"></span><b>${esc(it.name)}</b></div>` +
+      line("Black hole", " dimmer") + line(`${ly(it.extra?.sgr ? len3(it.c) : b.d)} from the Sun`) + (mass ? line(`${mass} times the Sun's mass`) : "") + (wide ? line(`${wide} across`) : "") +
+      `<div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click it)">${FLY}</button></div>`;
+  }
   function renderInfo() {
+    const small = picked?.kind === "bh" && !more, ours = ctx.tag.querySelector("[data-hole]") !== null;
+    if (small && picked) {
+      infoEl.classList.add("hidden");
+      ctx.tag.className = "ui"; ctx.tag.innerHTML = `<div data-hole>${holeTag(picked)}</div>`;
+      ctx.tag.querySelector<HTMLButtonElement>(".x")!.onclick = unpick;
+      ctx.tag.querySelector<HTMLButtonElement>(".fly")!.onclick = fly;
+      ctx.tag.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderInfo(); if (picked) ctx.nudge(picked.c); };
+      return;
+    }
+    if (ours) { ctx.tag.className = "ui hidden"; ctx.tag.innerHTML = ""; }
     if (!picked) { infoEl.classList.add("hidden"); return; }
     infoEl.classList.remove("hidden");
     const canFly = picked.kind !== "const" && picked.kind !== "bubble";
-    infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly" title="Fly to it (or double-click it)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg><span>Fly there</span></button></div>` : "");
+    infoEl.innerHTML = `<button class="x" title="Close (Esc)">×</button>${infoHtml(picked)}` + (canFly ? `<div class="btns"><button class="fly" title="Fly to it (or double-click it)">${FLY}<span>Fly there</span></button></div>` : "");
     infoEl.querySelector<HTMLButtonElement>(".x")!.onclick = unpick;
     infoEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", fly);
   }
-  function unpick() { picked = null; renderInfo(); }
+  function unpick() { picked = null; more = false; renderInfo(); }
   function fly() {
     if (!picked) return;
     const it = picked;
@@ -924,6 +948,7 @@ export function createStructures(ctx: Ctx) {
     // a click on the canvas: true when it picked a structure (then the star pick is skipped)
     click(): boolean {
       if (!hovered) return false;
+      if (picked !== hovered) more = false;
       picked = hovered; renderInfo(); return true;
     },
     dblclick(): boolean {
@@ -933,6 +958,8 @@ export function createStructures(ctx: Ctx) {
     // nothing is under the pointer any more: the markers are hidden
     letGo() { hovered = null; ctx.canvas.style.cursor = ""; tipEl.classList.add("hidden"); },
     escape(): boolean { if (!picked) return false; unpick(); return true; },
+    // the black hole whose small card is up
+    held: (): { name: string; c: V3 } | null => picked?.kind === "bh" && !more ? { name: picked.name, c: picked.c } : null,
     refreshInfo() { if (picked) renderInfo(); },
     // the picked structure's centre: dragging orbits round it, like a picked star
     // how close the wheel may bring the camera to the picked structure: its core, never through its centre
@@ -975,9 +1002,10 @@ export function createStructures(ctx: Ctx) {
     },
     choose(id: number | string) {
       // #76: a black hole by name, picked where the camera already is
-      if (typeof id === "string") { const h = items.find((x) => x.kind === "bh" && x.name === id); if (h && picked !== h) { picked = h; renderInfo(); } return; }
+      if (typeof id === "string") { const h = items.find((x) => x.kind === "bh" && x.name === id); if (h && picked !== h) { picked = h; more = false; renderInfo(); } return; }
       const it = items.find((x) => x.id === id); if (!it) return;
       if (!on[it.kind]) { on[it.kind] = true; buildPanel(); }
+      if (picked !== it) more = false;
       picked = it; renderInfo(); fly();
     },
   };
