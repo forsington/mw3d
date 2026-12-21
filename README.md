@@ -4,7 +4,7 @@
 
 <p align="center">A 3D map of the Milky Way built from 16.7 million measured stars, in the browser.<br><a href="https://milkywayatlas.space"><b>milkywayatlas.space</b></a></p>
 
-The atlas holds every star brighter than Gaia magnitude 14 with a positive parallax, each placed by its own parallax. Hipparcos fills in the brightest stars, which Gaia cannot measure well. Nothing is modelled or painted in, except the Sun, drawn so it can be found. It runs on WebGPU: Chrome, Edge, Safari 26, Firefox on Windows and Apple Silicon Macs, and phones with WebGPU.
+The atlas holds every star brighter than Gaia magnitude 14 with a positive parallax, each placed by its own parallax. Hipparcos fills in the brightest stars, which Gaia cannot measure well. No star is made up. Up close, a star's size and colour come from its data, and its surface is drawn as a star of that kind looks. It runs on WebGPU: Chrome, Edge, Safari 26, Firefox on Windows and Apple Silicon Macs, and phones with WebGPU.
 
 ### Run it locally
 

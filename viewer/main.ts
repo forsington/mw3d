@@ -2407,10 +2407,15 @@ async function main() {
       { name: "Betelgeuse", kind: "star", line: "A red supergiant at Orion's shoulder, one of the largest stars known" },
       { name: "Orion", kind: "cloud", line: "The nearest big star-forming region, home of the Orion Nebula" },
       { name: "Helix Nebula", kind: "pn", line: "The shell a dying Sun-like star threw off, one of the nearest planetary nebulae" },
-      { name: "Gaia BH3", kind: "bh", line: "The heaviest black hole known to have formed from a star in the Milky Way, about 31 times the Sun's mass" },
       { name: "Radcliffe Wave", kind: "wave", line: "A wave of gas and young stars about 9,000 light-years long" },
     ]],
-    ["Toward the centre", [
+    ["Black holes", [
+      { name: "Gaia BH21", kind: "bh", line: "The nearest one in the atlas, 650 light-years away, found in Gaia's 2026 data" },
+      { name: "Gaia BH1", kind: "bh", line: "The first quiet black hole Gaia found, with a star like the Sun circling it every 185 days" },
+      { name: "Gaia BH3", kind: "bh", line: "About 31 times the Sun's mass, one of the heaviest known to have formed from a star in the Milky Way" },
+      { name: "Cygnus X-1", kind: "bh", line: "The first black hole astronomers agreed on, about 21 times the Sun's mass, pulling gas off a blue supergiant" },
+      { name: "V404 Cygni", kind: "bh", line: "Quiet for 26 years, then in 2015 one of the brightest things in the X-ray sky" },
+      { name: "GRS 1915+105", kind: "bh", line: "Throws out jets so fast they seem to outrun light" },
       { name: "Galactic centre", kind: "bh", line: "Sagittarius A*, the black hole at the heart of the galaxy" },
     ]],
     ["The halo", [
