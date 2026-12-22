@@ -338,6 +338,13 @@
   #lsel-dock .lstep.on::before, #lsel-sky .lstep.on::before { height: 2px; top: -1px; background: #fff; box-shadow: 0 0 8px rgba(255,255,255,0.6); }
   #lsel-dock .lstep.later::before, #lsel-sky .lstep.later::before { background: rgba(255,255,255,0.07); }
   #lsel-sky .lstep::before { top: auto; bottom: 0; } #lsel-sky .lstep.on::before { top: auto; bottom: -1px; }
+  /* the + between two steps, midway between their names: it carries the line on, and lights with the step on its right */
+  .lplus { position: relative; align-self: stretch; display: flex; align-items: center; font-size: 13px; color: var(--dim); cursor: pointer; user-select: none; }
+  .lplus.on { color: #fff; } .lplus.later { color: #5a5a5a; cursor: default; }
+  #lsel-dock .lplus::before, #lsel-sky .lplus::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px; background: rgba(255,255,255,0.14); }
+  #lsel-dock .lplus.on::before, #lsel-sky .lplus.on::before { left: -1px; right: -1px; height: 2px; top: -1px; background: #fff; box-shadow: 0 0 8px rgba(255,255,255,0.6); }   /* a pixel over its neighbours: no seam in the lit line */
+  #lsel-dock .lplus.later::before, #lsel-sky .lplus.later::before { background: rgba(255,255,255,0.07); }
+  #lsel-sky .lplus::before { top: auto; bottom: 0; } #lsel-sky .lplus.on::before { top: auto; bottom: -1px; }
   body:not([data-lsel="dock"]) .lsep { display: none; }
   #lsel-sky { left: 50%; top: max(14px, env(safe-area-inset-top)); transform: translateX(-50%); background: rgba(0,0,0,0.82); border-radius: 9px; padding: 0 6px; }
   #lsel-menu .lsel.steps { flex-direction: column; align-items: stretch; margin-bottom: 4px; }

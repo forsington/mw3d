@@ -205,15 +205,22 @@ export function createLayersUI(host: Host) {
   const setStep = (s: 0 | 1) => { L.step = s; L.fold = s ? 100 : 50; };
 
   function steps(): HTMLElement {
-    const box = el("div", "lsel steps"), words = WORDS[L.words];
+    const box = el("div", "lsel steps"), words = WORDS[L.words], inMenu = L.place === "menu";
     words.forEach((w, i) => {
       if (i === 2 && !L.third) return;
-      const b = el("button", "lstep" + (i <= L.step ? " on" : "") + (i === 2 ? " later" : ""));
-      if (L.place === "menu") b.append(el("span", "ldot"));
-      b.append(el("span", "", w));
-      if (L.place === "menu" && i < 2) b.append(el("span", "mn", starsText(host.stars(i as 0 | 1))));
+      const state = (i <= L.step ? " on" : "") + (i === 2 ? " later" : "");
+      const pick = i === 2 ? null : set(() => setStep(i as 0 | 1));
+      // On one line the + stands by itself, midway between the two names (owner, 2026-12-23), and belongs to the step
+      // on its right. In the menu's column it stays with its name.
+      const apart = i > 0 && !inMenu;
+      if (apart) { const plus = el("span", "lplus" + state, "+"); plus.setAttribute("aria-hidden", "true"); if (pick) plus.onclick = pick; box.append(plus); }
+      const b = el("button", "lstep" + state);
+      if (inMenu) b.append(el("span", "ldot"));
+      b.append(el("span", "", apart ? w.replace(/^\+\s*/, "") : w));
+      if (apart) b.setAttribute("aria-label", w);
+      if (inMenu && i < 2) b.append(el("span", "mn", starsText(host.stars(i as 0 | 1))));
       if (i === 2) { b.disabled = true; b.setAttribute("aria-disabled", "true"); }
-      else b.onclick = set(() => setStep(i as 0 | 1));
+      else b.onclick = pick;
       box.append(b);
     });
     return box;
