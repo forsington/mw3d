@@ -225,16 +225,17 @@ fn glareOf(b: f32) -> f32 {
   let g = GLARE * pow(b / 380.0, 0.6) * b / (b + 10.0);
   return g / sqrt(1.0 + g * g / (90.0 * 90.0));
 }
-// how far out the glow can be seen, in pixels (to where it adds less than a display step)
-fn glareReach(b: f32) -> f32 {
-  return pow(glareOf(b) * GLARE_CORE / (6.2831853 * 0.0004), 0.3333333) * frame.cssPx;
+// how far out a glow of this light can be seen, in pixels (to where it adds less than a display step)
+fn glareReach(glare: f32) -> f32 {
+  return pow(glare * GLARE_CORE / (6.2831853 * 0.0004), 0.3333333) * frame.cssPx;
 }
-// a star's light at r pixels from its centre; b its brightness. The glow falls off with the cube of the distance
-fn starLight(b: f32, r: f32) -> f32 {
+// a star's light at r pixels from its centre, from its pointPeak and glareOf (worked out once a star, not once a pixel).
+// The glow falls off with the cube of the distance
+fn starLight(peak: f32, glare: f32, r: f32) -> f32 {
   let q = clamp(r / frame.pointR, 0.0, 1.0);
   let rho = r / frame.cssPx;
-  return pointPeak(b) * pow(1.0 - q * q, POINT_POW)
-       + glareOf(b) * GLARE_CORE / (6.2831853 * pow(rho * rho + GLARE_CORE * GLARE_CORE, 1.5));
+  return peak * pow(1.0 - q * q, POINT_POW)
+       + glare * GLARE_CORE / (6.2831853 * pow(rho * rho + GLARE_CORE * GLARE_CORE, 1.5));
 }
 `;
 
@@ -300,14 +301,15 @@ fn splat(p: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
   }
   if (point <= 0.0) { return; }
   // the glow is drawn out to where it can no longer be seen, and fades to nothing there, so its edge never shows
-  let glare = min(glareReach(b) * pow(keep, 0.3333333), 64.0);
+  let peak = pointPeak(b); let light = glareOf(b);
+  let glare = min(glareReach(light) * pow(keep, 0.3333333), 64.0);
   let reach = max(frame.pointR, glare);
   let lo = vec2i(ceil(s.xy - reach)); let hi = vec2i(floor(s.xy + reach));
   for (var y = lo.y; y <= hi.y; y++) {
     for (var x = lo.x; x <= hi.x; x++) {
       let r = length(vec2f(f32(x), f32(y)) - s.xy);
       if (r >= reach) { continue; }
-      var L = starLight(b, r) * keep * point;
+      var L = starLight(peak, light, r) * keep * point;
       if (r > frame.pointR) { L *= 1.0 - smoothstep(0.6, 1.0, r / glare); }
       addPx(x, y, rgb * L, salt + u32((y - lo.y) * 131 + (x - lo.x)) * 3u);
     }
@@ -454,7 +456,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(1)
 // room for the point and its glow (STAR_LOOK), and for the disc
 fn halfSize(sp: Sprite) -> f32 {
   let b = sp.flux * frame.exposure;
-  return max(max(frame.pointR, glareReach(b)) * 1.9, 6.0 * frame.cssPx) + sp.rpx * 2.5;
+  return max(max(frame.pointR, glareReach(glareOf(b))) * 1.9, 6.0 * frame.cssPx) + sp.rpx * 2.5;
 }
 // what the tone pass (the atlas's curve) makes of this light by itself, as it goes to the screen
 fn shown(c: vec3f) -> vec3f {
@@ -520,7 +522,8 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   if (give >= 1.0) { return vec4f(0.0); }
   // the star is the same shape here as in the splat pass, which still draws its share (1 - w) of the star's light;
   // this pass adds what is missing from the whole, so the two always make one star
-  let L = starLight(sp.flux * frame.exposure, r);
+  let b = sp.flux * frame.exposure;
+  let L = starLight(pointPeak(b), glareOf(b), r);
   let base = (shown(sp.rgb * L) - shown(sp.rgb * (L * (1.0 - sp.w)))) * fade * (1.0 - resolved);
   var out = vec4f(base, 0.0);
   if (resolved > 0.0) {
