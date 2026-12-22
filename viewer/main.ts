@@ -1756,15 +1756,16 @@ async function main() {
     const iau = names.find((n) => n.source.startsWith("IAU"));
     const bayer = names.filter((n) => n.source.includes("Table 4"));
     const informal = names.filter((n) => n.source.includes("Table 6") && n.label !== iau?.label);
+    const variable = names.filter((n) => n.source.includes("Table 5")); // R Dor: its name as a variable star
     const gaia = r.catalogue === "Gaia DR4";
     const id = gaia ? `Gaia DR4 ${r.source_id}` : `HIP ${r.hip}`;
-    const title = iau?.label ?? bayer[0]?.label ?? informal[0]?.label ?? id;
+    const title = iau?.label ?? bayer[0]?.label ?? informal[0]?.label ?? variable[0]?.label ?? id;
     const plx = r.parallax_used as number;
     const allowed = (r.parallax_allowed_error ?? (r.allowed_relative_error * plx)) as number;
     const rel = allowed / plx;
     const d = r.distance_pc as number;
     const near = 1000 / (plx + allowed), far = allowed < plx ? 1000 / (plx - allowed) : Infinity;
-    const others = [...(iau ? bayer : bayer.slice(1)), ...informal].map((n) => n.label);
+    const others = [...(iau ? bayer : bayer.slice(1)), ...informal, ...variable.filter((n) => n.label !== title)].map((n) => n.label);
     if (gaia && r.hip) others.push(`HIP ${r.hip}`);
     if (!gaia && r.source_id) others.push(`Gaia DR4 ${r.source_id}`);
     if (r.hip_hd) others.push(`HD ${r.hip_hd}`);
@@ -1991,6 +1992,7 @@ async function main() {
     if (r.sun || cardLook.key === "D") {
       if (more) {
         cardEl.className = "ui sheet"; cardEl.innerHTML = r.sun ? starSheet.sunHtml(ZSUN) : starSheet.html(r);
+        starSheet.wire(cardEl);
         if (sheetRow !== selected.row) { cardEl.scrollTop = 0; sheetRow = selected.row; }   // a new star opens at its top
       }
       else { tagEl.className = "ui"; tagEl.innerHTML = r.sun ? sunTag() : tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
