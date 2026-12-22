@@ -860,7 +860,7 @@ async function main() {
   // is near enough for them to be drawn (the owner, 2026-12-22: buttons, not keys); the address follows, and a line
   // over the buttons says which take is on for a few seconds
   const JET_TAKES: [string, string, string][] = [["off", "Off", "Jets off"], ["A", "A", "Jets A: the steady beam"],
-    ["B", "B", "Jets B: the steady beam and the bursts that are measured"], ["C", "C", "Jets C: bursts of every size, no steady beam"]];
+    ["B", "B", "Jets B: the steady beam and bursts"], ["C", "C", "Jets C: bursts only"]];
   const jetsEl = document.createElement("div");
   jetsEl.id = "jets"; jetsEl.className = "ui"; jetsEl.hidden = true;
   jetsEl.innerHTML = `<div class="says"></div><div class="row"><span>Jets</span>${JET_TAKES.map(([t, label]) => `<button data-take="${t}">${label}</button>`).join("")}</div>`;
