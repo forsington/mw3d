@@ -1355,7 +1355,9 @@ async function main() {
     onLayers: () => buildMarkers(),
     over: (x, y) => solar?.over(x, y) ?? false, blocks: (b) => solar?.blocks(b) ?? false,
   });
-  bh = createBlackHoles({
+  // 1.3 (#87): `?bh=old` draws the black holes the way 1.2 did, to set the two side by side. To go before the release
+  const holes = params.get("bh") === "old" ? (await import("./blackhole-1.2")).createBlackHoles as unknown as typeof createBlackHoles : createBlackHoles;
+  bh = holes({
     device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight, loaded: () => loaded,
     splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs, map: () => maps ?? null,
   });
