@@ -24,6 +24,14 @@ uv run build_stars.py clean                   # optional: delete data/build, 9 G
 
 Every fetch can be stopped and run again; it skips the files it already has. The sizes and times are from the runs of 2026-12-18 and, for the uncertain stars, 2026-12-19. After them, `data/` holds 6.3 GB: 3.1 GB of fetched rows and 3.2 GB of stars.
 
+For 1.4 ([#95](https://github.com/forsington/milkywayatlas/issues/95)) there is one more table. Nothing is built from it yet, and it writes only to `data/gaia_source_all/`:
+
+```sh
+uv run fetch_bulk.py gaia_source_all --max-output-gb 250 --min-free-gb 150
+```
+
+It reads the same 2,813 files and keeps every star with a parallax or a distance estimate, at every brightness, with DR4's distance estimate and metallicity added to the columns. Projected from the first 96 files on 2026-12-22: 202 GB read, 1.54 billion of 2.01 billion rows kept, 163 GB on disk at 106 bytes a row, about an hour. The estimate's lower and upper bounds and an age are not in `GaiaSource`; they are in `Astrophysical_parameters/ApXp`, which nothing here fetches yet.
+
 `data/all_source_astrometry` was fetched on 2026-12-18, before `gaia_source_uncertain` existed. To top it up instead of fetching it again, run `uv run fetch_bulk.py all_source_astrometry_uncertain` after `prepare`: it reads the same files for the stars `prepare` lists as still missing (42 GB read, 4 min). A fresh run needs only `all_source_astrometry`.
 
 ## What comes out
@@ -59,9 +67,10 @@ Columns of `stars.parquet`:
 | Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. A measured record wins over an uncertain one; then the smaller allowed error wins. | [#5](https://github.com/forsington/milkywayatlas/issues/5), [#15](https://github.com/forsington/milkywayatlas/issues/15) |
 | Recipe | `recipe.py`: distance, placement, colour, brightness. | [#4](https://github.com/forsington/milkywayatlas/issues/4) |
 
-## Two things to know before changing the fetch
+## Three things to know before changing the fetch
 
 - DuckDB keeps every byte it reads from a remote file in memory unless told not to. `fetch_bulk.py` switches that off, limits DuckDB to 4 GB and stops itself if the process holds more than 8 GB. The first run without this held 41 GB and pushed the Mac out of memory.
+- A fetch can be given two limits, and a large one should be: `--max-output-gb` stops the run before the table's folder takes more than that on disk, `--min-free-gb` before the disk has less than that free. The run finishes the files it is reading, ends its log with a line that starts `STOPPED:` and resumes when run again. `kill` stops it the same way. A file just written takes up to a tenth more disk than its length for a while, and the limit counts that.
 - The ESA archive's query service can return part of a result with status OK. `fetch_hipparcos.py` counts first and refuses a fetch that does not match.
 
 ## Disk

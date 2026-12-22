@@ -31,6 +31,9 @@ jobs:
       - name: Recipe tests
         run: uv run test_recipe.py
         working-directory: pipeline
+      - name: Fetch tests
+        run: uv run test_fetch_bulk.py
+        working-directory: pipeline
       - name: Server tests
         run: uv run test_serve.py
         working-directory: server
