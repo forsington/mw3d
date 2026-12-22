@@ -7,7 +7,7 @@
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
 import { createSheet, drawnSize, pubReady, starSize, SIZE_T } from "./sheet";
-import { loadStars, starsThatFit } from "./loading";
+import { FIRST_VIEW_STARS, loadStars, starsThatFit, tilesBar } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
@@ -18,6 +18,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
+import { TILES, ROWS, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
 
 type Meta = {
   count: number;
@@ -687,13 +688,19 @@ async function main() {
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   meta = await (await fetch("/meta.json")).json();
-  // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones)
-  const IN_FILE = meta.count, N = starsThatFit(device.limits, IN_FILE);
+  // #100: ?stars=tiles reads the tiles of the current build, every one of them for now (tiles.ts)
+  const tileBuild = TILES ? await openBuild().catch((e) => { console.error(e); return null; }) : null;
+  if (TILES && tileBuild?.index.stars !== meta.count) { loading.textContent = "The tiles could not be read, or are for other stars."; return; }
+  // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones). The tiles'
+  // slabs are 128 MiB at most, so every device binds them
+  const IN_FILE = meta.count, N = tileBuild ? IN_FILE : starsThatFit(device.limits, IN_FILE);
   const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
-  const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const starBuf = device.createBuffer({ size: tileBuild ? 16 : (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
-  { const b = new ArrayBuffer(16); new Float32Array(b, 0, 3).set([0, 0, 0]); new Uint32Array(b, 12, 1)[0] = 19830 | (65 << 16); device.queue.writeBuffer(starBuf, N * 16, b); }
+  const sunRec = new ArrayBuffer(16); new Float32Array(sunRec, 0, 3).set([0, 0, 0]); new Uint32Array(sunRec, 12, 1)[0] = 19830 | (65 << 16);
+  if (!tileBuild) device.queue.writeBuffer(starBuf, N * 16, sunRec);
+  const pool = tileBuild ? createPool(device, tileBuild, sunRec, SUN_ROW) : null;
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -708,6 +715,10 @@ async function main() {
   }
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
+  // the same pass through the tiles' page lists
+  const SPLAT_T = pool ? pagedSplat(SPLAT) : "", PICK_T = pool ? pagedPick(PICK) : "";
+  const splatPipeT = pool ? device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT_T }), entryPoint: "main" } }) : null;
+  let splatGroupT: (s: Slab) => GPUBindGroup = () => { throw new Error("no tiles"); };
   const meterPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: METER }), entryPoint: "main" } });
   const toneMod = device.createShaderModule({ code: TONE });
   const tonePipe = device.createRenderPipeline({
@@ -738,7 +749,7 @@ async function main() {
     if (w === W && h === H && lightBuf) return;
     W = w; H = h; canvas.width = w; canvas.height = h;
     lightBuf?.destroy();
-    lightBuf = device.createBuffer({ size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    lightBuf = device.createBuffer({ size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
@@ -748,6 +759,10 @@ async function main() {
       { binding: 2, resource: { buffer: histBuf } }] });
     toneBG = device.createBindGroup({ layout: tonePipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } }] });
+    if (splatPipeT) splatGroupT = perSlab((s) => device.createBindGroup({ layout: splatPipeT.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: s.stars } },
+      { binding: 2, resource: { buffer: lightBuf! } }, { binding: 3, resource: { buffer: colourBuf } },
+      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }, { binding: 8, resource: { buffer: s.list } }] }));
   }
 
   function uploadColours() {
@@ -785,9 +800,8 @@ async function main() {
   const MAP_N = 384, MAP_R = 4000, DIST_LO = 0, DIST_STEP = 0.1, DIST_N = 47;
   const mapBins = new Uint32Array(MAP_N * MAP_N), distBins = new Uint32Array(DIST_N);
   // #32: the loading bar streams the file, shows progress and retries; records arrive whole and in order
-  loadStars("stars.bin", dataUrl("stars.bin"), N * 16, (rec, off) => {
-    device.queue.writeBuffer(starBuf, off, rec);
-    const base = off / 16;
+  // the stars of one stretch of rows, for the counts and charts
+  function took(rec: Uint8Array, base: number) {
     const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
     for (let i = 0; i < rec.length / 16; i++) {
       const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++;
@@ -797,6 +811,20 @@ async function main() {
       const db = Math.floor((Math.log10(Math.hypot(x, y, z) * PC_IN_LY) - DIST_LO) / DIST_STEP);
       if (db >= 0 && db < DIST_N) distBins[db]++;
     }
+  }
+  if (pool) {
+    // #100: every tile, parents first; the atlas opens once the first view's count is in, as it does from the file
+    const bar = tilesBar(N);
+    void pool.loadAll((i, rec) => {
+      took(rec, pool.index.tiles[i].row);
+      loaded += rec.length / 16;
+      bar.progress(loaded);
+      if (loaded >= Math.min(N, FIRST_VIEW_STARS)) bar.open();
+      updateCertaintyCount();
+    }, bar.ask);
+  } else loadStars("stars.bin", dataUrl("stars.bin"), N * 16, (rec, off) => {
+    device.queue.writeBuffer(starBuf, off, rec);
+    took(rec, off / 16);
     loaded = (off + rec.length) / 16;
     updateCertaintyCount();
   }, IN_FILE * 16);
@@ -1356,14 +1384,15 @@ async function main() {
     over: (x, y) => solar?.over(x, y) ?? false, blocks: (b) => solar?.blocks(b) ?? false,
   });
   bh = createBlackHoles({
-    device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight, loaded: () => loaded,
-    splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs, map: () => maps ?? null,
+    device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
+    starAt: (row) => pool ? pool.locate(row) : row < loaded ? [starBuf, row * 16] : null, pool,
+    splat: splatPipeT ?? splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs, map: () => maps ?? null,
   });
   star = createStar({
     device, format, timed: hasTs, sprites: spriteBuf, camPos: () => cam.pos, basis, fov: () => cam.fov, selected: () => selected?.row ?? -1,
     look: async (row) => {
       await pubReady;
-      const r: Rec = row === SUN_ROW ? SUN_REC : selected?.row === row && selected.rec ? selected.rec : await (await fetch(`/api/card?row=${row}`)).json();
+      const r: Rec = row === SUN_ROW ? SUN_REC : selected?.row === row && selected.rec ? selected.rec : await (await fetch(`/api/card?row=${row}${ROWS}`)).json();
       if (r.error) throw new Error(r.error);
       const s = drawnSize(r, T_of, r.sun ? 0 : facts(r).rel);
       // what the splat pass makes of its brightness and colour. A known size keeps the hand-over it was tuned with
@@ -1533,6 +1562,22 @@ async function main() {
   const fdata = new ArrayBuffer(208);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
+  // for headless checks (#100): the GPU time of recent frames, and the light the star pass added up in one frame
+  const gpuTimes: number[] = [];
+  let sumAsked: ((s: { light: number[]; lit: number; drawn: number }) => void) | null = null;
+  function sumLight(enc: GPUCommandEncoder) {
+    const done = sumAsked!, size = lightBuf!.size, read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const drawn = pool ? pool.drawn : Math.min(loaded, budget.limit);
+    sumAsked = null;
+    enc.copyBufferToBuffer(lightBuf!, 0, read, 0, size);
+    return () => read.mapAsync(GPUMapMode.READ).then(() => {
+      const v = new Uint32Array(read.getMappedRange()), light = [0, 0, 0];
+      let lit = 0;
+      for (let k = 0; k < v.length; k += 3) { light[0] += v[k]; light[1] += v[k + 1]; light[2] += v[k + 2]; if (v[k] || v[k + 1] || v[k + 2]) lit++; }
+      read.unmap(); read.destroy();
+      done({ light: light.map((x) => x / SCALE), lit, drawn });
+    });
+  }
   const t0 = performance.now();
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
@@ -1583,9 +1628,11 @@ async function main() {
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
     // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun
-    const shown = Math.min(loaded, budget.limit);
+    // #100: with the tiles, what is drawn is what is in the page lists: every tile that is in, for now (the cut and
+    // the budget's say in it come with step 4)
+    const shown = pool ? pool.drawn : Math.min(loaded, budget.limit);
     const extra = selected && selected.row >= shown && selected.row < loaded ? selected.row : 0xffffffff;
-    if (budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
+    if (!pool && budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
     const drawN = shown + 2;
     fu[22] = drawN; fu[48] = shown; fu[49] = extra; fu[50] = SUN_ROW;
     const groups = Math.ceil(drawN / 256);
@@ -1601,6 +1648,7 @@ async function main() {
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
     device.queue.writeBuffer(frameBuf, 0, fdata);
+    pool?.flush();
 
     star!.update(ff[28]); solar!.update();
     const enc = device.createCommandEncoder();
@@ -1611,8 +1659,11 @@ async function main() {
     // #76: near a black hole the frame's stars are the sky its light bends round, drawn aside first
     const aside = bh!.begin(enc, fdata, gx, gy, W, H);
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
-    if (!maps!.splat(cp)) { cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); }
-    cp.dispatchWorkgroups(gx, gy);
+    if (pool) { if (!maps!.splat(cp)) pool.dispatch(cp, splatPipeT!, splatGroupT); }   // a map's pass dispatches itself over the slabs
+    else {
+      if (!maps!.splat(cp)) { cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); }
+      cp.dispatchWorkgroups(gx, gy);
+    }
     cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
     cp.end();
     star!.encode(enc);
@@ -1625,6 +1676,7 @@ async function main() {
     solar!.draw(rp, "far"); star!.draw(rp); solar!.draw(rp, "near");   // a planet behind the star, the star, one in front of it
     rp.end();
     if (aside) bh!.finish(enc, ctx.getCurrentTexture().createView());
+    const summing = sumAsked ? sumLight(enc) : null;
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
@@ -1632,6 +1684,7 @@ async function main() {
     if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 16); }
     device.queue.submit([enc.finish()]);
     if (picked) readPick();
+    if (summing) summing();
     if (aside) bh!.after();
     star!.after(dt);
 
@@ -1649,7 +1702,7 @@ async function main() {
         const t = new BigUint64Array(tsRead!.getMappedRange().slice(0));
         tsRead!.unmap(); tsBusy = false;
         const ms = Number(t[1] - t[0]) / 1e6;
-        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); }
+        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); gpuTimes.push(ms); if (gpuTimes.length > 1000) gpuTimes.shift(); }
       });
     }
 
@@ -2056,7 +2109,7 @@ async function main() {
     selected = { row, pos: [NaN, NaN, NaN], rec: null }; more = false;
     renderCard();
     let res: Response, rec: Rec;
-    try { res = await fetch(`/api/card?row=${row}`); rec = await res.json(); }
+    try { res = await fetch(`/api/card?row=${row}${ROWS}`); rec = await res.json(); }
     catch (e) {
       // a record that cannot be read must say so, not hang on "Reading the record"
       if (selected?.row !== row) return;
@@ -2206,8 +2259,26 @@ async function main() {
   const pickBG = device.createBindGroup({ layout: pickBGL, entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
     { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
+  // #100: the same two passes through the tiles' page lists, a bind group a slab
+  let pickT: null | { best: GPUComputePipeline; which: GPUComputePipeline; group: (s: Slab) => GPUBindGroup } = null;
+  if (pool) {
+    const bgl = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+      { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }] });
+    const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl] }), module = device.createShaderModule({ code: PICK_T });
+    pickT = {
+      best: device.createComputePipeline({ layout, compute: { module, entryPoint: "best" } }),
+      which: device.createComputePipeline({ layout, compute: { module, entryPoint: "which" } }),
+      group: perSlab((s) => device.createBindGroup({ layout: bgl, entries: [
+        { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: s.stars } },
+        { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }, { binding: 8, resource: { buffer: s.list } }] })),
+    };
+  }
   // 1.2 (#67): Star type and the colour-brightness chart
-  maps = createMaps({ device, format, common: COMMON, splat: SPLAT, pick: PICK, frame: frameBuf, stars: starBuf, sprites: spriteBuf,
+  maps = createMaps({ device, format, common: COMMON, splat: pool ? SPLAT_T : SPLAT, pick: pool ? PICK_T : PICK, pool, frame: frameBuf, stars: starBuf, sprites: spriteBuf,
     colours: colourBuf, hues: hueBuf, pickAt: pickUni, pickOut: pickRes, held: N, inFile: IN_FILE, temperature: meta.colours, toast,
     starsColoured: () => { if (certaintyColour) setErrorColours(false); }, errorColours: () => certaintyColour });
   type Figure = ReturnType<NonNullable<typeof structs>["onLine"]>;
@@ -2225,7 +2296,8 @@ async function main() {
     device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, (pendingPick.r ?? 12) * dpr, 0]));
     device.queue.writeBuffer(pickRes, 0, new Uint32Array([0, 0xffffffff]));
     const cp = enc.beginComputePass();
-    if (!maps!.pick(cp, gx, gy)) {
+    if (pickT && pool) { if (!maps!.pick(cp, gx, gy)) { pool.dispatch(cp, pickT.best, pickT.group); pool.dispatch(cp, pickT.which, pickT.group); } }
+    else if (!maps!.pick(cp, gx, gy)) {
       cp.setBindGroup(0, pickBG);
       cp.setPipeline(pickBest); cp.dispatchWorkgroups(gx, gy);
       cp.setPipeline(pickWhich); cp.dispatchWorkgroups(gx, gy);
@@ -2313,7 +2385,7 @@ async function main() {
     const q = sInput.value, seq = ++sSeq;
     sTimer = window.setTimeout(async () => {
       if (!q.trim()) { hits = []; renderHits(); return; }
-      const r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}`)).json();
+      const r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}${ROWS}`)).json();
       if (seq !== sSeq) return;
       // structures are searchable too, listed first
       // structures whose name starts with the query come first, then stars, then looser structure matches
@@ -2466,7 +2538,7 @@ async function main() {
       return id === null || id === undefined ? null : { structure: id, label: p.name };
     }
     try {
-      const r = await (await fetch(`/api/search?q=${encodeURIComponent(p.name)}`)).json();
+      const r = await (await fetch(`/api/search?q=${encodeURIComponent(p.name)}${ROWS}`)).json();
       if (!Array.isArray(r)) return null;
       const ok = (h: Rec) => h.row !== null && h.row !== undefined;
       return r.find((h: Rec) => ok(h) && h.label.toLowerCase() === p.name.toLowerCase()) ?? r.find(ok) ?? null;
@@ -2492,7 +2564,8 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get pool() { return pool; }, device, get loaded() { return loaded; },
+    lightSum: () => new Promise((r) => { sumAsked = r; }), off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

@@ -13,6 +13,7 @@
 // byte per star, 16.7 MB), read when Star type or the chart is first used.
 
 import { dataUrl, local } from "./data";
+import { perSlab, slotted, type Pool, type Slab } from "./tiles";
 type Chart = { nx: number; ny: number; c0: number; c1: number; m0: number; m1: number; d: Uint8Array; t: Uint8Array };
 type Box = [number, number, number, number];   // colour from, to; absolute V from, to
 type Info = { count: number; types: Record<string, number>; reddest: number; dimPerRed: number; chart: Chart };
@@ -140,6 +141,7 @@ type Host = {
   device: GPUDevice; format: GPUTextureFormat;
   common: string; splat: string; pick: string;          // main.ts's shaders, with their marks
   frame: GPUBuffer; stars: GPUBuffer; sprites: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer; pickAt: GPUBuffer; pickOut: GPUBuffer;
+  pool: Pool | null;                                   // #100: the tiles; splat and pick then read through its page lists
   held: number; inFile: number;                        // how many stars this device holds, and the file has
   temperature: number[][];                             // meta.json's colours over BP-RP -0.6 to 5
   starsColoured(): void;                               // Temperature or Star type was picked: the distance error's colours give way
@@ -158,17 +160,27 @@ export function createMaps(h: Host) {
   const setBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   let ofBuf: GPUBuffer | null = null, light: GPUBuffer | null = null, atlasLight: GPUBuffer | null = null;
   let typeSplat: GPUComputePipeline | null = null, typeTone: GPURenderPipeline | null = null, boxSplat: GPUComputePipeline | null = null;
-  let typeBG: GPUBindGroup | null = null, toneBG: GPUBindGroup | null = null, boxBG: GPUBindGroup | null = null;
-  let picks: { pipe: GPUComputePipeline; bg: GPUBindGroup }[] | null = null;
+  // a pass's bind group, or with the tiles one a slab (#100)
+  type Groups = GPUBindGroup | ((s: Slab) => GPUBindGroup);
+  let typeBG: Groups | null = null, toneBG: GPUBindGroup | null = null, boxBG: Groups | null = null;
+  let picks: { pipe: GPUComputePipeline; bg: Groups }[] | null = null;
   const singled = () => box !== null || only !== null;
   const compute = (code: string, entryPoint = "main") =>
     device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint } });
   const group = (p: GPUPipelineBase, buffers: Record<number, GPUBuffer>) => device.createBindGroup({ layout: p.getBindGroupLayout(0),
     entries: Object.entries(buffers).map(([binding, buffer]) => ({ binding: Number(binding), resource: { buffer } })) });
-  const splatGroup = (p: GPUComputePipeline, to: GPUBuffer, frame = h.frame, sprites = h.sprites) =>
-    group(p, { 0: frame, 1: h.stars, 2: to, 3: h.colours, 4: h.hues, 5: sprites, 6: ofBuf!, 7: setBuf });
+  const splatGroup = (p: GPUComputePipeline, to: GPUBuffer, frame = h.frame, sprites = h.sprites): Groups => h.pool
+    ? perSlab((s) => group(p, { 0: frame, 1: s.stars, 2: to, 3: h.colours, 4: h.hues, 5: sprites, 6: s.types!, 7: setBuf, 8: s.list }))
+    : group(p, { 0: frame, 1: h.stars, 2: to, 3: h.colours, 4: h.hues, 5: sprites, 6: ofBuf!, 7: setBuf });
+  // set a pass up; with the tiles, also dispatch it over the slabs
+  const run = (cp: GPUComputePassEncoder, p: GPUComputePipeline, g: Groups) => {
+    if (typeof g === "function") h.pool!.dispatch(cp, p, g);
+    else { cp.setPipeline(p); cp.setBindGroup(0, g); }
+  };
+  const hooked = (code: string, parts: Record<string, string>) =>
+    hook(code, h.pool ? Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, slotted(v)])) : parts);
   // #76: the pictures of the sky all round that a black hole bends: the same map, drawn for another frame
-  let side: null | { light: GPUBuffer | null; splat: GPUBindGroup; tone: GPUBindGroup | null; by: GPUComputePipeline } = null;
+  let side: null | { light: GPUBuffer | null; splat: Groups; tone: GPUBindGroup | null; by: GPUComputePipeline } = null;
 
   function send() {
     const b = new ArrayBuffer(128), f = new Float32Array(b), u = new Uint32Array(b);
@@ -187,6 +199,12 @@ export function createMaps(h: Host) {
   const need = () => getting ??= download().then((ok) => { if (!ok) getting = null; return ok; });
   async function download() {
     loading = 0; progress();
+    if (h.pool) {
+      // #100: a file of types a tile, at the same places as the stars in the slabs
+      try { await h.pool.loadTypes((share) => { loading = share; progress(); }); ofBuf = h.pool.slabs[0].types; return true; }
+      catch (e) { console.error(e); h.toast("The map did not download. Try again."); return false; }
+      finally { loading = null; progress(); }
+    }
     try {
       const part = h.held < h.inFile;
       const range = part ? { headers: { Range: `bytes=0-${h.held - 1}` } } : undefined;
@@ -336,7 +354,7 @@ export function createMaps(h: Host) {
     begin(enc: GPUCommandEncoder, w: number, hh: number, atlas: GPUBuffer) {
       if (!ofBuf) return;
       if (on) {
-        typeSplat ??= compute(hook(h.splat, TYPE_HOOKS));
+        typeSplat ??= compute(hooked(h.splat, TYPE_HOOKS));
         if (!typeTone) {
           const module = device.createShaderModule({ code: h.common + TONE_TYPES });
           typeTone = device.createRenderPipeline({ layout: "auto", vertex: { module, entryPoint: "vs" },
@@ -351,7 +369,7 @@ export function createMaps(h: Host) {
       } else {
         light?.destroy(); light = null;
         if (box) {
-          boxSplat ??= compute(hook(h.splat, BOX_HOOKS));
+          boxSplat ??= compute(hooked(h.splat, BOX_HOOKS));
           if (atlasLight !== atlas) { atlasLight = atlas; boxBG = splatGroup(boxSplat, atlas); }
         }
       }
@@ -359,7 +377,7 @@ export function createMaps(h: Host) {
     /** Set up the pass that adds up the stars' light. False: the atlas uses its own. */
     splat(cp: GPUComputePassEncoder) {
       if (!ofBuf || !(on || box)) return false;
-      cp.setPipeline(on ? typeSplat! : boxSplat!); cp.setBindGroup(0, on ? typeBG! : boxBG!);
+      run(cp, on ? typeSplat! : boxSplat!, on ? typeBG! : boxBG!);
       return true;
     },
     tone(rp: GPURenderPassEncoder) {
@@ -381,7 +399,7 @@ export function createMaps(h: Host) {
       const S = side!;
       if (S.light) enc.clearBuffer(S.light);
       return {
-        splat(cp: GPUComputePassEncoder) { cp.setPipeline(S.by); cp.setBindGroup(0, S.splat); },
+        splat(cp: GPUComputePassEncoder) { run(cp, S.by, S.splat); },
         tone(rp: GPURenderPassEncoder) { if (!S.tone) return false; rp.setPipeline(typeTone!); rp.setBindGroup(0, S.tone); rp.draw(3); return true; },
       };
     },
@@ -389,11 +407,12 @@ export function createMaps(h: Host) {
     pick(cp: GPUComputePassEncoder, gx: number, gy: number) {
       if (!ofBuf || !singled()) return false;
       if (!picks) {
-        const code = hook(h.pick, PICK_HOOKS);
+        const code = hooked(h.pick, PICK_HOOKS);
         picks = ["best", "which"].map((e) => { const pipe = compute(code, e);
-          return { pipe, bg: group(pipe, { 0: h.frame, 1: h.stars, 2: h.pickAt, 3: h.pickOut, 6: ofBuf!, 7: setBuf }) }; });
+          return { pipe, bg: h.pool ? perSlab((s) => group(pipe, { 0: h.frame, 1: s.stars, 2: h.pickAt, 3: h.pickOut, 6: s.types!, 7: setBuf, 8: s.list }))
+            : group(pipe, { 0: h.frame, 1: h.stars, 2: h.pickAt, 3: h.pickOut, 6: ofBuf!, 7: setBuf }) }; });
       }
-      for (const p of picks) { cp.setPipeline(p.pipe); cp.setBindGroup(0, p.bg); cp.dispatchWorkgroups(gx, gy); }
+      for (const p of picks) { run(cp, p.pipe, p.bg); if (!h.pool) cp.dispatchWorkgroups(gx, gy); }
       return true;
     },
     // for headless checks

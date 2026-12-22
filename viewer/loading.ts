@@ -141,3 +141,24 @@ export async function loadStars(name: string, url: string, total: number, onData
   }
   open();
 }
+
+/** #100: the same bar for the tiles (?stars=tiles), counted in stars. open() once the first view's stars are in;
+ *  ask() shows the retry button and waits for it. */
+export function tilesBar(total: number) {
+  const first = Math.min(total, FIRST_VIEW_STARS) * 16;
+  let opened = false;
+  beginLoading();
+  requestAnimationFrame(() => requestAnimationFrame(beacon));
+  bar!.progress(0, first);
+  return {
+    progress(stars: number) { if (!opened) bar!.progress(Math.min(stars * 16, first), first); },
+    open() {
+      if (opened) return;
+      opened = true;
+      bar!.progress(first, first);
+      document.getElementById("loading")?.classList.add("hidden");
+      requestAnimationFrame(() => requestAnimationFrame(() => bar!.done()));
+    },
+    ask: failed,
+  };
+}

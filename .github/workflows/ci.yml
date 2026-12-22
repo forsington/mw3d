@@ -37,6 +37,9 @@ jobs:
       - name: Sample tests
         run: uv run test_sample.py
         working-directory: pipeline
+      - name: Tile tests
+        run: uv run test_tiles.py
+        working-directory: pipeline
       - name: Server tests
         run: uv run test_serve.py
         working-directory: server

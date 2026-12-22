@@ -5,6 +5,7 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 
   ATLAS_DATA     data folder: look/{stars.bin,meta.json,names.json,cards/,sources/},
                 structures/look_structures.json, stars/{summary.json,naked_eye_unmeasured.parquet}
+  ATLAS_TILES    #100: the tiles (pipeline/build_tiles.py), by default <data>/tiles; optional
   ATLAS_STRUCTURES   the structures file, where the data folder has none: a depth of the thinned sample (#99)
                 draws today's, ATLAS_STRUCTURES=../data/structures/look_structures.json
   ATLAS_WWW      the built viewer (vite build output)
@@ -13,10 +14,11 @@ In the image the paths come from the environment, see deploy/Dockerfile.
   ATLAS_STATS_PASSWORD_FILE      password for /stats (user "atlas"); unset or missing: /stats is off
   ATLAS_DUCKDB_MEMORY, ATLAS_DUCKDB_THREADS   DuckDB limits (default 1GB, 4)
 
-Routes: /healthz, /api/card?row=N, /api/search?q=..., /api/summary, POST /api/enter (the visit beacon,
+Routes: /healthz, /api/card?row=N, /api/search?q=... (both with &rows=tiles: rows in tile order), /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
 /atlas.mp4 /atlas.webm /atlas-poster.jpg /star-types.json /star-types.bin /placement.bin /bounds.bin /sample.json),
-everything else from the built viewer (/credits serves credits.html).
+/tiles.json and /tiles/<build>/{v/index.bin,v/<tile>.bin,v/<tile>.t,rows.json} from the tiles, everything else from
+the built viewer (/credits serves credits.html).
 """
 import base64
 import email.utils
@@ -57,6 +59,12 @@ PORT = int(os.environ.get("ATLAS_PORT") or 5185)
 PASSWORD_FILE = os.environ.get("ATLAS_STATS_PASSWORD_FILE")
 DUCK_MEMORY = os.environ.get("ATLAS_DUCKDB_MEMORY") or "1GB"
 DUCK_THREADS = int(os.environ.get("ATLAS_DUCKDB_THREADS") or 4)
+
+TILES = pathlib.Path(os.environ.get("ATLAS_TILES") or DATA / "tiles").resolve()
+os.environ.setdefault("ATLAS_TILES", str(TILES))  # before cards reads it
+# a build's files are named by their content (its folder is a hash of them): cached for good. tiles.json, which names the
+# current build, is revalidated. The row maps beside them are the server's own and are not served
+TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:v/(?:index\.bin|r[0-7]*\.(?:bin|t))|rows\.json))")
 
 DATA_FILES = {
     "/stars.bin": DATA / "look" / "stars.bin",
@@ -481,6 +489,13 @@ def make_handler(atlas, password, access, visitors, api_slots):
             if path in DATA_FILES or path in OPTIONAL_FILES:
                 r = rep_for(DATA_FILES.get(path) or OPTIONAL_FILES[path], "no-cache")  # revalidated each visit: a 304 when unchanged
                 return self.send_file(r) if r else self.error(404, "not found")
+            if path == "/tiles.json":
+                r = rep_for(TILES / "tiles.json", "no-cache")
+                return self.send_file(r) if r else self.error(404, "not found")
+            m = TILE_FILE.fullmatch(path)
+            if m:
+                r = rep_for(TILES / m.group(1), "public, max-age=31536000, immutable")
+                return self.send_file(r) if r else self.error(404, "not found")
             try:
                 f = resolve_static(path)
             except UnicodeDecodeError:
@@ -500,23 +515,27 @@ def make_handler(atlas, password, access, visitors, api_slots):
                 return self.send_json({"error": "not found"}, 404)
             if not api_slots.acquire(timeout=API_WAIT):
                 return self.send_bytes(503, b'{"error":"busy"}', "application/json", headers=[("Retry-After", "5")])
+            import cards
+            tiles = (p.get("rows") or [""])[0] == "tiles"  # #100: rows in tile order
             try:
                 if path == "/api/card":
                     row = (p.get("row") or [""])[0]
                     if not re.fullmatch(r"\d{1,9}", row):
                         return self.send_json({"error": "row must be a whole number"}, 400)
                     try:
-                        c = atlas.card(int(row))
+                        c = atlas.card(int(row), tiles)
                     except ValueError:
                         return self.send_json({"error": "no such row"}, 404)
                     return self.send_json(c, 200, "public, max-age=3600") if c else self.send_json({"error": "no such row"}, 404)
                 if path == "/api/search":
                     q = (p.get("q") or [""])[0]
                     try:
-                        return self.send_json(atlas.search(q), 200, "public, max-age=300")
+                        return self.send_json(atlas.search(q, tiles), 200, "public, max-age=300")
                     except ValueError:
                         return self.send_json({"error": "search too long"}, 400)
                 return self.send_json(atlas.summary(), 200, "public, max-age=3600")
+            except cards.NoTiles:
+                return self.send_json({"error": "no tiles here"}, 404)
             finally:
                 api_slots.release()
 
