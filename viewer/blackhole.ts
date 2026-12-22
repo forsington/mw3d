@@ -67,17 +67,20 @@ struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 }
 `;
 
-// how much later the drawn gas's clock runs than light does: its inner edge goes round in about eight seconds, the
-// real one in 46 Rs / c (a 21-solar-mass hole: 10 milliseconds), so one Rs / c of light's travel is this many seconds of
-// the picture. The thick flow is slowed a little less
+// The gas is drawn slowed down: its inner edge goes round in about eight seconds, the real one in 46 Rs / c (10
+// milliseconds round a 21-solar-mass hole). Light is slowed with it, so that beside the gas it is as fast as it really
+// is: one Rs / c of its travel is this many seconds of the picture. The thick flow is slowed a little less
 const ORBIT = Math.sqrt(0.5 / 27);   // how fast gas at 3 Rs really goes round, in radians per Rs / c
 const SLOW = { thin: ORBIT / 0.78, thick: ORBIT / 0.6 };
 const wf = (x: number) => Number.isInteger(x) ? x.toFixed(1) : String(x);
 
-const TRACE = FULL + /* wgsl */`
+// One program for each kind of gas, 0 none, 1 a thin disc, 2 a thick flow: with the kind written into it, each is left
+// with its own work only. Measured, the thin disc's is up to a third faster than one program that asks every pixel
+const trace = (kind: Gas) => FULL + /* wgsl */`
+const KIND = ${kind}.0;
 struct View {
   cam: vec4f,      // from the hole to the camera, in Rs; w: how far
-  r: vec4f, u: vec4f, f: vec4f,   // the camera's axes; r.w, u.w: tan of half the view across and up; f.w: 0 no gas, 1 a thin disc, 2 a thick flow
+  r: vec4f, u: vec4f, f: vec4f,   // the camera's axes; r.w, u.w: tan of half the view across and up
   screen: vec4f,   // width and height traced; seconds; the angle of one pixel
   region: vec4f,   // where the hole is on screen and how far its bending reaches, in half-heights; w: aspect
   gas: vec4f,      // brightness, hottest temperature, inner and outer edge in Rs
@@ -250,9 +253,11 @@ struct Lane {
   inward: f32,     // 1 if it leaves the camera toward the hole
   zone: vec2f,     // the angles from the camera between which it is within reach of the gas
 };
+// a row's line: z is the angle its path is within reach of the gas, whichever kind this hole has
 fn line(kind: i32, t: f32, last: f32) -> vec3f {
   let i = i32(min(t, last - 1.0)); let f = t - f32(i);
-  return mix(textureLoad(rows, vec2i(i, kind), 0).xyz, textureLoad(rows, vec2i(i + 1, kind), 0).xyz, f);
+  let m = mix(textureLoad(rows, vec2i(i, kind), 0), textureLoad(rows, vec2i(i + 1, kind), 0), f);
+  return vec3f(m.xy, select(m.z, m.w, KIND > 1.5));
 }
 // alpha: the angle between the ray and the way straight out from the hole, at the camera; ca: its cosine
 fn laneAt(alpha: f32, ca: f32, b: f32, e: f32) -> Lane {
@@ -340,8 +345,8 @@ fn reach(L: Lane, phi: f32, tc: f32) -> vec3f {
 // angle from the camera, that much further back along it: so across a pixel this runs evenly where 1 / r does not
 fn ahead(u: f32) -> f32 { return 2.0 * (atanh(min(sqrt(max(u, 0.0) + 1.0 / 3.0), 0.9999)) - 0.6584789); }
 
-// a pixel's ray, and the two half a pixel to either side of it in its own plane: between them they span the pixel
-struct Aim { d: vec3f, ca: f32, sa: f32, e2: vec3f, A: Lane, B: Lane };
+// a pixel's ray
+struct Aim { d: vec3f, ca: f32, sa: f32, e2: vec3f };
 fn aim(px: vec2f) -> Aim {
   var o: Aim;
   let ndc = vec2f(px.x / v.screen.x * 2.0 - 1.0, 1.0 - px.y / v.screen.y * 2.0);
@@ -352,16 +357,19 @@ fn aim(px: vec2f) -> Aim {
   let side = o.d - o.ca * e1;
   o.sa = max(length(side), 1e-7);
   o.e2 = side / o.sa;
-  let hp = 0.5 * v.screen.w;
-  o.A = lane(abs(o.sa - o.ca * hp), o.ca + o.sa * hp);
-  o.B = lane(abs(o.sa + o.ca * hp), o.ca - o.sa * hp);
   return o;
+}
+// the two rays half a pixel to either side of it in its own plane: between them they span the pixel
+struct Pair { A: Lane, B: Lane };
+fn pair(R: Aim) -> Pair {
+  let hp = 0.5 * v.screen.w;
+  return Pair(lane(abs(R.sa - R.ca * hp), R.ca + R.sa * hp), lane(abs(R.sa + R.ca * hp), R.ca - R.sa * hp));
 }
 
 // ---------- the stars a pixel's light comes from ----------
 // q: how far out the pixel is in the region the bending reaches
-fn starlight(R: Aim, q: f32) -> vec3f {
-  let A = R.A; let B = R.B;
+fn starlight(R: Aim, P: Pair, q: f32) -> vec3f {
+  let A = P.A; let B = P.B;
   if (A.gone + B.gone < 0.5) { return vec3f(0.0); }
   let e1 = v.cam.xyz / v.cam.w;
   let e3 = cross(e1, R.e2);
@@ -432,7 +440,7 @@ fn bank(m: ptr<function, March>, L: Lane, tc: f32, start: f32, stop: f32, e1: ve
     phi += h; u = un; w = wn; (*m).left -= 1;
   }
 }
-// the thick flow. first: the first step a different length for each pixel, so no rings show
+// the thick flow. first: how much of its usual length the first step is
 fn flow(m: ptr<function, March>, L: Lane, tc: f32, start: f32, stop: f32, e1: vec3f, e2: vec3f, lam: f32, first: f32) {
   var phi = start;
   var u = spot(L, phi).u; var w = slope(L, u);
@@ -454,7 +462,8 @@ fn flow(m: ptr<function, March>, L: Lane, tc: f32, start: f32, stop: f32, e1: ve
         (*m).glow += (*m).through * j * v.gas.x; (*m).through *= exp(-0.10 * ds * min(1.0, dot(j, vec3f(0.3)) * 1.2));
         // how many pixels a frame the flow moves there: soft as it is, a few frames may be laid over each other
         let l = dot(j, vec3f(0.33));
-        let drift = 0.6 * pow(3.0 / max(r, 1.3), 1.5) * r * v.still.z / (v.screen.w * length(p - v.cam.xyz));
+        let x = 3.0 / max(r, 1.3);
+        let drift = 0.6 * x * sqrt(x) * r * v.still.z / (v.screen.w * length(p - v.cam.xyz));
         (*m).calm += l * clamp(1.0 - drift / 6.0, 0.0, 1.0); (*m).lum += l;
       }
     }
@@ -507,17 +516,19 @@ fn rings(O: Lane, I: Lane, o: vec3f, i: vec3f, phi: f32, p: vec3f, lam: f32, uOu
   let at = vec2f(in.pos.x / v.screen.x * 2.0 - 1.0, 1.0 - in.pos.y / v.screen.y * 2.0);
   let q = length((at - v.region.xy) * vec2f(v.region.w, 1.0)) / v.region.z;
   if (q >= 1.0) { discard; }
-  let gas = v.f.w;
+  let gas = KIND;
   // While the camera holds still each frame looks through a different part of the pixel, as far from its middle as the
   // gas there held still the frame before. The stars are always looked at through the middle: they are sharp as drawn
   let held = textureLoad(before, vec2i(in.pos.xy), 0).a;
   let off = v.still.xy * held;
   let S = aim(in.pos.xy);
   var R = S;
-  if (gas > 0.5 && (off.x != 0.0 || off.y != 0.0)) { R = aim(in.pos.xy + off); }
+  let moved = gas > 0.5 && (off.x != 0.0 || off.y != 0.0);
+  if (moved) { R = aim(in.pos.xy + off); }
+  var sides: Pair; var sided = false;   // the two rays that span the pixel, through its middle: for the stars
   var m = March(vec3f(0.0), 1.0, i32(v.tune.x), 0.0, 0.0);
   var calm = 0.0;
-  if (gas > 0.5 && max(R.A.zone.y - R.A.zone.x, R.B.zone.y - R.B.zone.x) > 0.0) {
+  if (gas > 0.5) {
     let e1 = v.cam.xyz / v.cam.w; let e2 = R.e2; let r0 = v.cam.w;
     let lam = -(r0 * R.sa / sqrt(1.0 - 1.0 / r0)) * (e1.x * e2.y - e1.y * e2.x);   // gas goes round with +z; the light travels against the traced ray
     // the gas lies about z = 0: the ray's plane cuts that at these angles, half a turn apart
@@ -526,30 +537,34 @@ fn rings(O: Lane, I: Lane, o: vec3f, i: vec3f, phi: f32, p: vec3f, lam: f32, uOu
     let tilt = sqrt(e1.z * e1.z + e2.z * e2.z);                  // the sine of the angle between the two planes
     let skim = select(0.0, 1.0 - smoothstep(0.03, 0.14, abs(R.d.z)), gas < 1.5);
     let deep = gas > 1.5 || skim > 0.0;
-    // gas with depth lies within this angle of each cut: the bank's 0.036 or the flow's 0.42 either side of the plane
+    // gas with depth lies within this angle of each cut: the bank's 0.036 or the flow's 0.42 either side of the plane.
+    // It is followed along the pixel's middle ray; the thin disc is met by the two rays that span the pixel
     var C: Lane; var tC = 0.0; var hw = 0.0;
     if (deep) { C = lane(R.sa, R.ca); tC = clock(C); hw = asin(min(select(0.036, 0.42, gas > 1.5) / max(tilt, 1e-6), 1.0)); }
-    var tA = 0.0; var tB = 0.0;
-    if (gas < 1.5) { tA = clock(R.A); tB = clock(R.B); }
+    var A: Lane; var B: Lane; var tA = 0.0; var tB = 0.0;
+    if (gas < 1.5) { let P = pair(R); A = P.A; B = P.B; tA = clock(A); tB = clock(B); if (!moved) { sides = P; sided = true; } }
     let uOut = 1.0 / v.gas.w; let uIn = 1.0 / max(v.gas.z - 1.0, 1.1);
     let dice = vec2f(12.9898, 78.233);
+    // the first step into the thick flow is a different length for each pixel so no rings show; and, where the flow
+    // holds still enough for frames to be laid over each other, a different length each frame, which evens it out
     let roll = mix(fract(sin(dot(in.pos.xy, dice)) * 43758.5453), fract(sin(dot(in.pos.xy + vec2f(v.still.w), dice)) * 43758.5453), held);
     for (var k = -1; k < 6; k++) {
       let phi = cut + f32(k) * PI;
       if (m.through < 0.01) { break; }
       if (gas > 1.5) {
-        if (phi > C.zone.y) { break; }
-        var p0 = max(phi, C.zone.x); var p1 = min(phi + hw, C.zone.y);
+        // a ray whose plane lies within the flow is among the gas all the way: one stretch
+        if (hw > 0.5 * PI - 1e-4) { flow(&m, C, tC, C.zone.x, C.zone.y, e1, e2, lam, 0.2 + 0.8 * roll); break; }
+        // any other is among it to either side of each crossing of the flow's plane
+        if (phi - hw > C.zone.y) { break; }
+        let p0 = max(phi - hw, C.zone.x); let p1 = min(phi + hw, C.zone.y);
         if (p1 > p0) { flow(&m, C, tC, p0, p1, e1, e2, lam, 0.2 + 0.8 * fract(roll + f32(k) * 0.618)); }
-        p0 = max(phi + PI - hw, C.zone.x); p1 = min(phi + PI, C.zone.y);
-        if (p1 > p0) { flow(&m, C, tC, p0, p1, e1, e2, lam, 0.2 + 0.8 * fract(roll + f32(k) * 0.618 + 0.31)); }
         continue;
       }
       // on while either ray is among the gas; and, if the critical ray is inside the pixel, through the rings inside it
-      if (phi > select(max(R.A.zone.y, R.B.zone.y), 1e9, R.A.kind != R.B.kind) && (skim <= 0.0 || phi > C.zone.y)) { break; }
+      if (phi > select(max(A.zone.y, B.zone.y), 1e9, A.kind != B.kind) && (skim <= 0.0 || phi > C.zone.y)) { break; }
       if (k >= 0) {
         // the thin disc where the pixel's two rays cross its plane
-        let a = reach(R.A, phi, tA); let c = reach(R.B, phi, tB);
+        let a = reach(A, phi, tA); let c = reach(B, phi, tB);
         let p = cos(phi) * e1 + sin(phi) * e2;
         var s = vec4f(0.0);
         // how much of the disc, in and out, the pixel covers. In the first image that is a sliver; where the bending
@@ -557,7 +572,7 @@ fn rings(O: Lane, I: Lane, o: vec3f, i: vec3f, phi: f32, p: vec3f, lam: f32, uOu
         // or fallen in
         var wide = 0.0; var fine = 0.0;
         if (a.z * c.z > 0.5) { wide = abs(1.0 / max(a.x, 1e-6) - 1.0 / max(c.x, 1e-6)); fine = smoothstep(1.0, 3.0, wide); }
-        else if (a.z + c.z > 0.5 || R.A.kind != R.B.kind) { fine = 1.0; }
+        else if (a.z + c.z > 0.5 || A.kind != B.kind) { fine = 1.0; }
         if (k == 0) { fine = 0.0; }
         if (fine < 1.0 && a.z + c.z > 0.5) {
           // a pixel that sees a small part of the disc: one look at its middle
@@ -572,8 +587,8 @@ fn rings(O: Lane, I: Lane, o: vec3f, i: vec3f, phi: f32, p: vec3f, lam: f32, uOu
           }
         }
         if (fine > 0.0) {
-          if (R.A.b > R.B.b) { s += rings(R.A, R.B, a, c, phi, p, lam, uOut, uIn, ${wf(SLOW.thin)}) * fine; }
-          else { s += rings(R.B, R.A, c, a, phi, p, lam, uOut, uIn, ${wf(SLOW.thin)}) * fine; }
+          if (A.b > B.b) { s += rings(A, B, a, c, phi, p, lam, uOut, uIn, ${wf(SLOW.thin)}) * fine; }
+          else { s += rings(B, A, c, a, phi, p, lam, uOut, uIn, ${wf(SLOW.thin)}) * fine; }
         }
         m.glow += m.through * s.rgb; m.through *= 1.0 - s.a;
       }
@@ -587,7 +602,10 @@ fn rings(O: Lane, I: Lane, o: vec3f, i: vec3f, phi: f32, p: vec3f, lam: f32, uOu
     if (gas > 1.5) { calm = m.calm / max(m.lum, 1e-9) * smoothstep(0.0, 0.02, m.lum * v.gas.x); }
   }
   var back = vec3f(0.0);
-  if (m.through > 0.01) { back = starlight(S, q) * m.through; }
+  if (m.through > 0.01) {
+    if (!sided) { sides = pair(S); }
+    back = starlight(S, sides, q) * m.through;
+  }
   return Out(vec4f(min(m.glow, vec3f(12.0)), clamp(calm, 0.0, 1.0)), vec4f(back, 1.0));
 }
 `;
@@ -705,10 +723,12 @@ async function grainTile(device: GPUDevice, rest: () => Promise<void>) {
 export function createBlackHoles(ctx: Ctx) {
   const { device, cam } = ctx;
   const phone = matchMedia("(pointer: coarse)").matches;
-  // How sharply it is traced, as a share of the screen's pixels: all of them on a desktop, fewer on a phone. The thick
-  // flow is soft and costs the most, so it is never traced finer than SOFT. STILL: how many still frames are laid over
-  // each other where the gas holds still
-  const SHARP = phone ? 0.6 : 1, SOFT = 0.6, STILL = 32;
+  // How sharply it is traced at most, as a share of the screen's pixels, for a hole with no gas, a thin disc and a
+  // thick flow. The thick flow is soft and costs the most, so it is traced coarser everywhere. A phone traced 0.6 of
+  // its pixels in 1.2 whatever the hole; reading the paths from the table costs less, and that is spent on sharpness
+  // up to where a frame costs what it did (#87 has the measurements)
+  const SHARP = phone ? [1, 0.75, 0.6] : [1, 1, 0.6];
+  const STILL = 32;   // how many still frames are laid over each other where the gas holds still
   const holes: Hole[] = [];
   objectsReady.then((o) => {
     holes.push({ name: "Sagittarius A*", c: SGR_AT, mass: SGR_MASS, rs: SGR_MASS * RS_KM * KM_PC, gas: 2, row: null, sep: 0, refined: true });
@@ -751,7 +771,7 @@ export function createBlackHoles(ctx: Ctx) {
       const d = h === near ? len3(rel) : len3(sub3(cam.pos, h.c));
       if (d < 1 && d / h.rs < NEAR_RS * 10 && d < bd) { best = h; bd = d; }
     }
-    if (best !== near) { near = best; scale = SHARP; ms = held = 0; if (near) { rel = sub3(cam.pos, near.c); put = [...cam.pos] as V3; } }
+    if (best !== near) { near = best; scale = 1; ms = held = 0; if (near) { rel = sub3(cam.pos, near.c); put = [...cam.pos] as V3; } }
     if (near && len3(rel) < CLOSEST * near.rs) { rel = mul3(len3(rel) > 0 ? norm3(rel) : [-1, 0, 0], CLOSEST * near.rs); cam.pos = add3(near.c, rel); put = [...cam.pos] as V3; }
   }
 
@@ -789,14 +809,21 @@ export function createBlackHoles(ctx: Ctx) {
   // milliseconds at a time. Made the first time a hole came near, they stopped the page for up to a second in the
   // middle of the flight there
   const HDR: GPUTextureFormat = "rgba16float", LIT = (ctx.format + "-srgb") as GPUTextureFormat;
-  const pipe = (code: string, formats: GPUTextureFormat[], add = false) => {
+  const pipe = (code: string, formats: GPUTextureFormat[], add = false, layout: GPUPipelineLayout | "auto" = "auto") => {
     const m = device.createShaderModule({ code });
-    return device.createRenderPipelineAsync({ layout: "auto", vertex: { module: m, entryPoint: "vs" }, fragment: { module: m, entryPoint: "fs",
+    return device.createRenderPipelineAsync({ layout, vertex: { module: m, entryPoint: "vs" }, fragment: { module: m, entryPoint: "fs",
         targets: formats.map((format) => ({ format, ...(add ? { blend: { color: { srcFactor: "one", dstFactor: "one" }, alpha: { srcFactor: "one", dstFactor: "one" } } as GPUBlendState } : {}) })) },
         primitive: { topology: "triangle-list" } });
   };
   const rest = () => new Promise<void>((go) => setTimeout(go));
-  let made: { trace: GPURenderPipeline; down: GPURenderPipeline; up: GPURenderPipeline; finish: GPURenderPipeline; smaller: GPURenderPipeline; blend: GPURenderPipeline;
+  // what the trace programs read: the same for all three, so one set of bind groups serves whichever hole is near
+  const float = (binding: number, viewDimension: GPUTextureViewDimension = "2d", sampleType: GPUTextureSampleType = "float"): GPUBindGroupLayoutEntry =>
+    ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType, viewDimension } });
+  const sampler = (binding: number): GPUBindGroupLayoutEntry => ({ binding, visibility: GPUShaderStage.FRAGMENT, sampler: {} });
+  const traceGroup = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} }, float(1), float(2, "2d-array"), sampler(3), float(4), sampler(5),
+    float(6, "2d-array"), float(7, "2d", "unfilterable-float"), sampler(8), float(9, "2d", "unfilterable-float"), float(10, "2d-array")] });
+  const traceLayout = device.createPipelineLayout({ bindGroupLayouts: [traceGroup] });
+  let made: { trace: GPURenderPipeline[]; down: GPURenderPipeline; up: GPURenderPipeline; finish: GPURenderPipeline; smaller: GPURenderPipeline; blend: GPURenderPipeline;
     grain: GPUTexture; table: Paths; paths: GPUTexture } | null = null;
   // the table of light paths as a texture, sent a slice at a time: all 5 MB at once held the page up for a frame
   async function sendPaths(table: Paths) {
@@ -809,7 +836,7 @@ export function createBlackHoles(ctx: Ctx) {
     }
     return paths;
   }
-  Promise.all([pipe(TRACE, [HDR, "rgba8unorm"]), pipe(DOWN, [HDR]), pipe(UP, [HDR], true), pipe(FINISH, [ctx.format]), pipe(SMALLER, [LIT]), pipe(BLEND, [HDR]),
+  Promise.all([Promise.all(([0, 1, 2] as Gas[]).map((kind) => pipe(trace(kind), [HDR, "rgba8unorm"], false, traceLayout))), pipe(DOWN, [HDR]), pipe(UP, [HDR], true), pipe(FINISH, [ctx.format]), pipe(SMALLER, [LIT]), pipe(BLEND, [HDR]),
     grainTile(device, rest), bakePaths(rest).then(async (table) => ({ table, paths: await sendPaths(table) }))])
     .then(([trace, down, up, finish, smaller, blend, grain, lit]) => { made = { trace, down, up, finish, smaller, blend, grain, ...lit }; })
     .catch((e) => console.error("black holes:", e));
@@ -842,11 +869,11 @@ export function createBlackHoles(ctx: Ctx) {
     };
   }
   function dropSize() { if (size) { for (const t of [size.sky, size.now, ...size.kept, size.back, ...size.bloom]) t.destroy(); size = null; } }
-  // how sharply it is traced: whole pixels on a desktop, fewer on a phone, fewer again when a frame takes too long
-  let scale = SHARP, ms = 0, reading = false, held = 0;
+  // how sharply it is traced: as sharply as its kind allows, and less when a frame takes too long
+  let scale = 1, ms = 0, reading = false, held = 0;
+  const sharp = () => Math.min(scale, SHARP[near?.gas ?? 0]);
   function makeSize(W: number, H: number) {
-    // the thick flow is soft and costs the most, so it is traced coarser
-    const sharp = near!.gas === 2 ? Math.min(scale, SOFT) : scale, w = Math.max(2, Math.round(W * sharp)), h = Math.max(2, Math.round(H * sharp));
+    const w = Math.max(2, Math.round(W * sharp())), h = Math.max(2, Math.round(H * sharp()));
     if (size && size.W === W && size.H === H && size.w === w && size.h === h) return size;
     dropSize();
     const g = gpu!;
@@ -858,9 +885,10 @@ export function createBlackHoles(ctx: Ctx) {
     // from half a fixed height down, so the glow is as wide on every screen
     for (let k = 0, bh = Math.min(h, 1024) >> 1; k < 7 && bh >= 6; k++, bh >>= 1) bloom.push(tex(Math.max(2, Math.round(bh * W / H)), bh, HDR));
     const pair = (p: GPURenderPipeline, t: GPUTexture) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: t.createView() }, { binding: 1, resource: g.clamp }] });
-    const group = (p: GPURenderPipeline, entries: GPUBindingResource[]) => device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: entries.map((resource, binding) => ({ binding, resource })) });
+    const bind = (layout: GPUBindGroupLayout, entries: GPUBindingResource[]) => device.createBindGroup({ layout, entries: entries.map((resource, binding) => ({ binding, resource })) });
+    const group = (p: GPURenderPipeline, entries: GPUBindingResource[]) => bind(p.getBindGroupLayout(0), entries);
     size = { w, h, W, H, sky, now, kept, back, bloom, at: 0,
-      traceBG: kept.map((last) => group(g.trace, [{ buffer: g.view }, sky.createView(), g.around.createView({ dimension: "2d-array" }), g.clamp, g.grain.createView(), g.wrap,
+      traceBG: kept.map((last) => bind(traceGroup, [{ buffer: g.view }, sky.createView(), g.around.createView({ dimension: "2d-array" }), g.clamp, g.grain.createView(), g.wrap,
         g.paths.createView({ dimension: "2d-array" }), g.rows.createView(), g.fine, last.createView(), g.around.createView({ format: LIT, dimension: "2d-array" })])),
       blendBG: kept.map((last) => group(g.blend, [now.createView(), last.createView(), { buffer: g.keep }])),
       firstBG: kept.map((t) => pair(g.down, t)), downBG: bloom.slice(0, -1).map((t) => pair(g.down, t)), upBG: bloom.slice(1).map((t) => pair(g.up, t)),
@@ -944,7 +972,7 @@ export function createBlackHoles(ctx: Ctx) {
     drew = true; posed = s;
     const data = new Float32Array(36);
     const gas = near.gas;
-    data.set([...mul3(rel, 1 / near.rs), d, ...r, th * aspect, ...u, th, ...f, gas], 0);
+    data.set([...mul3(rel, 1 / near.rs), d, ...r, th * aspect, ...u, th, ...f, 0], 0);
     // the clock starts again after a whole number of the swirl's lives (26 s) and of the flow's (30 s), which does not show
     data.set([s.w, s.h, ((t - T0) / 1000) % 780, 2 * th / s.h], 16);
     data.set(region, 20);
@@ -969,9 +997,9 @@ export function createBlackHoles(ctx: Ctx) {
     };
     const glows = near!.gas > 0, to = 1 - s.at;
     if (quiet && glows) {
-      pass([s.now.createView(), s.back.createView()], g.trace, s.traceBG[s.at], { cut: scissor, first: true });
+      pass([s.now.createView(), s.back.createView()], g.trace[near!.gas], s.traceBG[s.at], { cut: scissor, first: true });
       pass([s.kept[to].createView()], g.blend, s.blendBG[s.at], { cut: scissor });
-    } else pass([s.kept[to].createView(), s.back.createView()], g.trace, s.traceBG[s.at], { cut: scissor, first: true });
+    } else pass([s.kept[to].createView(), s.back.createView()], g.trace[near!.gas], s.traceBG[s.at], { cut: scissor, first: true });
     s.at = to;
     if (glows) {
       pass([s.bloom[0].createView()], g.down, s.firstBG[to]);
@@ -990,8 +1018,9 @@ export function createBlackHoles(ctx: Ctx) {
       const x = Number(t[1] - t[0]) / 1e6; if (!(x > 0 && x < 1000)) return;
       ms = ms ? ms * 0.9 + x * 0.1 : x;
       // and finer again once there is time to spare (another program had the GPU, or the view got easier)
-      if (ms > 9 && scale > 0.45) { if (++held > 40) { scale = Math.max(0.45, scale * 0.8); held = 0; ms = 0; } }
-      else if (ms < 5.5 && scale < SHARP) { if (--held < -150) { scale = Math.min(SHARP, scale * 1.25); held = 0; ms = 0; } }
+      const most = SHARP[near?.gas ?? 0];
+      if (ms > 9 && sharp() > 0.45) { if (++held > 40) { scale = Math.max(0.45, sharp() * 0.8); held = 0; ms = 0; } }
+      else if (ms < 5.5 && scale < most) { if (--held < -150) { scale = Math.min(most, scale * 1.25); held = 0; ms = 0; } }
       else held = 0;
     });
   }
@@ -1048,7 +1077,7 @@ export function createBlackHoles(ctx: Ctx) {
       if (h.gas === 0) return `${size} No gas is seen falling in, so none is drawn.`;
       return `${size} ${h.gas === 1 ? "The hot gas falling in" : "The thin hot gas round it"} is drawn ${TILT_NOTE}, slowed down, in visible colours.`;
     },
-    stats: () => ({ ms: +ms.toFixed(2), scale, size: size ? [size.w, size.h] : null, have, still: quiet }),
+    stats: () => ({ ms: +ms.toFixed(2), scale: sharp(), size: size ? [size.w, size.h] : null, have, still: quiet }),
     holes: () => holes,
   };
 }

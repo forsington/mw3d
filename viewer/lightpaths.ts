@@ -29,6 +29,7 @@ const DL = 0.02;                            // rows are this far apart in ln|b -
 const B_FAR = 2e5;                          // past this a ray bends by a hundredth of a pixel on any screen
 const B_LEAST = 0.002;                      // the row aimed nearest the hole's middle
 const REACH = 16;                           // no gas is drawn farther out than this, in Rs
+const REACH_THICK = 13;                     // and the thick flow no farther out than this
 const ACROSS = 256;                         // samples along a path
 const LO = 2048;                            // what the coarse 16-bit number left out is stored times this
 
@@ -173,16 +174,17 @@ export type Paths = {
 // between rows and resolves when the work may go on.
 export async function bakePaths(rest: () => Promise<void>): Promise<Paths> {
   const paths = new Uint16Array(ACROSS * DOWN * 2 * 4);
-  // per row, whatever the camera: [the whole angle, the angle within reach of the gas]
-  const passing = new Float64Array(PASS * 2), falling = new Float64Array(FALL * 2), rooted: Roots[] = [];
+  // per row, whatever the camera: [the whole angle, the angle within reach of the gas, and of the thick flow]
+  const passing = new Float64Array(PASS * 3), falling = new Float64Array(FALL * 3), rooted: Roots[] = [];
   let since = performance.now();
   const pause = async () => { if (performance.now() - since > 4) { await rest(); since = performance.now(); } };
   for (let i = 0; i < PASS; i++) {
     const b = passB(i), R = roots(b), whole = toTurn(b, R, 0);
     rooted.push(R);
-    passing[i * 2] = whole;
+    passing[i * 3] = whole;
     // from the closest approach out to REACH, on either side
-    passing[i * 2 + 1] = R.turn > 1 / REACH ? toTurn(b, R, 1 / REACH) : 0;
+    passing[i * 3 + 1] = R.turn > 1 / REACH ? toTurn(b, R, 1 / REACH) : 0;
+    passing[i * 3 + 2] = R.turn > 1 / REACH_THICK ? toTurn(b, R, 1 / REACH_THICK) : 0;
     if (i >= PASS_NEAR) continue;
     // the path from far away in to its closest approach: the way out again is its mirror image
     const us = new Float64Array(ACROSS), ss = new Float64Array(ACROSS), row = i * ACROSS * 4;
@@ -194,8 +196,9 @@ export async function bakePaths(rest: () => Promise<void>): Promise<Paths> {
   }
   for (let j = 0; j < FALL; j++) {
     const b = fallB(j), whole = toHorizon(b), row = (DOWN + j) * ACROSS * 4;
-    falling[j * 2] = whole;
-    falling[j * 2 + 1] = fallen(b, 1 / REACH);
+    falling[j * 3] = whole;
+    falling[j * 3 + 1] = fallen(b, 1 / REACH);
+    falling[j * 3 + 2] = fallen(b, 1 / REACH_THICK);
     // the time, counted from far away, less r*
     sampled(b, whole, (k, u, s) => { split(paths, row + k * 4, Math.min(u, 1)); split(paths, row + k * 4 + 2, -s); });
     await pause();
@@ -218,13 +221,13 @@ export async function bakePaths(rest: () => Promise<void>): Promise<Paths> {
       const z = 1 - (b / most) ** 2, c = Math.sqrt(Math.abs(z));
       const flat = c < 1e-3 ? 1 + z / 6 : (z > 0 ? Math.asin(c) : Math.asinh(c)) / c;
       // both fall off as 1 / b far out, so they are kept times b: rows there are far apart, and this is nearly level
-      line.set([(passing[i * 2] - Math.PI / 2) * b, (toTurn(b, R, u0, true) - flat) * b, passing[i * 2 + 1], 0], i * 4);
+      line.set([(passing[i * 3] - Math.PI / 2) * b, (toTurn(b, R, u0, true) - flat) * b, passing[i * 3 + 1], passing[i * 3 + 2]], i * 4);
       if (b > most) break;   // no ray from here reads a row past this one
     }
     for (let j = 0; j < FALL; j++) {
       const b = fallB(j);
       // the angle from far away in to the camera, less what it is with no hole
-      line.set([falling[j * 2], fallen(b, u0) - Math.asin(b / most), falling[j * 2 + 1], 0], (LINE + j) * 4);
+      line.set([falling[j * 3], fallen(b, u0) - Math.asin(b / most), falling[j * 3 + 1], falling[j * 3 + 2]], (LINE + j) * 4);
     }
     return line;
   }
