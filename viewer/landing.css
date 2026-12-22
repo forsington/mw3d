@@ -11,7 +11,9 @@
   background: linear-gradient(180deg, rgba(0,0,0,0) 45%, rgba(0,0,0,0.6) 100%); }
 #landing .door { position: absolute; z-index: 1; left: max(28px, 7vw); right: 28px; bottom: max(40px, 12vh); max-width: 520px;
 }
-#landing h1 { margin: 0; font-size: 48px; line-height: 1.1; font-weight: 400; color: #eef0f4; }
+#landing h1 { display: flex; align-items: center; gap: 0.2em; margin: 0;
+  font-size: clamp(24px, 9vw, 48px); line-height: 1.1; font-weight: 400; color: #eef0f4; }
+#landing h1 img { width: 1.28em; height: 1.28em; flex: none; filter: drop-shadow(0 0 1px #000); }
 #landing .what { margin: 10px 0 0; font-size: 16px; line-height: 1.45; color: #b4bbc7; }
 #landing .act { margin-top: 28px; min-height: 64px; }
 #landing .enter { font-size: 15px; padding: 9px 18px; border-radius: 10px; background: rgba(0,0,0,0.6);
