@@ -269,27 +269,32 @@ fn splatLook(s: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
 }
 
 // #80 prototype, the star-field mode: one star as a long-exposure photograph shows it. Its size carries its
-// brightness; its middle is white and its colour sits in the rim; the brightest have a halo and four spikes.
+// brightness; its middle is white and its colour sits in the rim; the brightest have a halo.
 // b: display units; keep: the share of the star drawn here
 fn splatPhoto(s: vec3f, b: f32, keep: f32, rgb0: vec3f, salt: u32) {
-  let d = 1.0857362 * log(b / frame.eyeCut);   // magnitudes above the cut-off
+  let d = 1.0857362 * log(b / frame.eyeCut);   // magnitudes above the cut-off: how lit the star is
   if (d <= 0.0) { return; }
+  // magnitudes above the mark: how large it is. Not counted from the cut-off, so moving that leaves the sizes alone
+  let ds = max(1.0857362 * log(b / frame.eyeMark), 0.0);
   let dpr = frame.eyePx;   // the screen's pixels to one of the picture's
   let lum = dot(rgb0, vec3f(0.2126, 0.7152, 0.0722));
   var rgb = max(vec3f(lum) + (rgb0 - vec3f(lum)) * frame.eyeSat, vec3f(0.0));
   rgb = rgb / max(dot(rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-6);
   let peak = eyePeak(d);
-  let R = eyeRadius(d);
-  // the edge is never so narrow in the screen's own pixels that the star flickers as it moves across them
-  let edge = max((frame.eyeEdge + frame.eyeSoft * R) * dpr, 0.9);
-  let flat = max(R * dpr - edge, 0.0);                                   // the flat middle
+  let R = eyeRadius(ds);
+  // the edge is never so narrow in the screen's own pixels that the star flickers as it moves across them. A disc
+  // too small for that edge is as much wider as the blur of it makes a disc, not all one size: the faint stars still
+  // differ in width, by a little, on a screen that cannot show how small they are
+  let want = (frame.eyeEdge + frame.eyeSoft * R) * dpr;
+  let edge = max(want, 0.9);
+  let flat = max(sqrt(R * R * dpr * dpr + max(0.81 - want * want, 0.0)) - edge, 0.0);   // the flat middle: the radius at half height, less the edge
   // the halo: a soft disc of the star's colour round the white middle. It is as wide as the disc at first,
   // (1 + eyeHaloR) times as wide two magnitudes on, and wider still for the very brightest, which keeps the order of
   // brightness readable at the top. One star's loop over many pixels holds the whole pass up, so the halo is never
   // wider than 44 of the screen's pixels (which only the very brightest reach, on a large screen with a high pixel
   // ratio), and a faint glow several times wider, as the brightest star in a photograph has, was tried and left
   // out: it cost 20 ms a frame.
-  let hd = d - frame.eyeHalo0;
+  let hd = ds - frame.eyeHalo0;
   let h = smoothstep(0.0, 2.5, hd);   // faint at first: only the top handful have it in full
   let haloR = min(min(R * (1.0 + frame.eyeHaloR * smoothstep(0.0, 2.0, hd) + frame.eyeHaloMore * max(hd - 2.0, 0.0)), frame.eyeHaloMax) * dpr, 44.0);
   let disc = flat + 2.5 * edge;
@@ -311,27 +316,6 @@ fn splatPhoto(s: vec3f, b: f32, keep: f32, rgb0: vec3f, salt: u32) {
         c += rgb * eyeLight(frame.eyeHaloV * h * dome * sqrt(dome));
       }
       addPx(x, y, c * keep, salt + u32((y - lo.y) * 131 + (x - lo.x)) * 3u);
-    }
-  }
-  // four spikes along the screen's axes, as the vanes in a telescope give
-  let sd = d - frame.eyeSpike0;
-  if (sd <= 0.0) { return; }
-  let len = min(R + frame.eyeSpikeL * pow(sd, 1.3), frame.eyeSpikeMax) * dpr;
-  let hw = max(frame.eyeSpikeW * dpr, 0.75);
-  let sv = frame.eyeSpikeV * smoothstep(0.0, 1.0, sd);
-  let n = i32(ceil(len)); let m = i32(ceil(hw * 2.5));
-  let cx = i32(round(s.x)); let cy = i32(round(s.y));
-  for (var a = -n; a <= n; a++) {
-    for (var t = -m; t <= m; t++) {
-      // along x, then along y
-      let px = vec2f(f32(cx + a), f32(cy + t)) - s.xy;
-      let fx = max(1.0 - abs(px.x) / len, 0.0); let wx = px.y / hw;
-      let ax = fx * sqrt(fx) * exp2(-wx * wx);
-      if (sv * ax > 0.004) { addPx(cx + a, cy + t, eyeTint(rgb, ax, 1.0) * (eyeLight(sv * ax) * keep), salt + u32((a + 512) * 67 + t + 9) * 5u); }
-      let py = vec2f(f32(cx + t), f32(cy + a)) - s.xy;
-      let fy = max(1.0 - abs(py.y) / len, 0.0); let wy = py.x / hw;
-      let ay = fy * sqrt(fy) * exp2(-wy * wy);
-      if (sv * ay > 0.004) { addPx(cx + t, cy + a, eyeTint(rgb, ay, 1.0) * (eyeLight(sv * ay) * keep), salt + u32((a + 512) * 71 + t + 29) * 7u); }
     }
   }
 }
@@ -444,7 +428,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (eye) {
     if (photo > 0.0) {
       let sE = project(st.pos);
-      let far = (frame.eyeSpikeMax + 8.0) * frame.eyePx;
+      let far = frame.eyeHaloMax * frame.eyePx + 4.0;   // the widest a star is drawn: its halo
       // in full however near the star is: the sprite pass adds take B's share only (see its base)
       if (seenE > 0.0 && sE.z > 0.0 && sE.x > -far && sE.y > -far && sE.x < frame.screen.x + far && sE.y < frame.screen.y + far) { splatPhoto(sE, bE, photo * seenE, rgb, salt); }
     }

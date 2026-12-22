@@ -498,7 +498,7 @@ export function createBlackHoles(ctx: Ctx) {
     const N = phone ? 1536 : 2048;
     const around = device.createTexture({ size: [N, N, 6], format: ctx.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     const light = device.createBuffer({ size: N * N * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const frame = device.createBuffer({ size: 368, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 160
+    const frame = device.createBuffer({ size: 352, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 144
     const sprites = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     const b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     return {
@@ -542,7 +542,8 @@ export function createBlackHoles(ctx: Ctx) {
   function lookRound(enc: GPUCommandEncoder, frame: ArrayBuffer, gx: number, gy: number) {
     const g = gpu!, f = new Float32Array(frame), i = new Uint32Array(frame);
     // [19] exposure, [24] the slider, [25] what colour means, [48] how many stars
-    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows(), i[64]].join();   // [64]: #80's naked-eye mode
+    // [64], [66], [84]: #80's star-field mode, its cut-off and its size
+    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows(), i[64], i[64] ? Math.round(Math.log2(f[66]) * 16) : 0, i[64] ? Math.round(f[84] * 50) : 0].join();
     if (key !== faceKey || len3(sub3(rel, faceAt)) > near!.rs * 2000) {
       if (!faceKey.startsWith(near!.name + ",")) have = false;
       faceKey = key; faceAt = [...rel] as V3; face = 0;
@@ -559,7 +560,8 @@ export function createBlackHoles(ctx: Ctx) {
     o[20] = o[21] = g.N; o[35] = 1; new Uint32Array(out)[51] = 0xffffffff;   // [51]: the star star.ts draws, in the frame itself only
     // these pictures are coarser than the screen, so each of their pixels gathers more sky: evened out, or a seam shows
     o[19] = f[19] * (g.N / (2 * f[21] / 2 * f[35])) ** 2;
-    o[66] = f[66] * o[19] / f[19];   // #80 prototype: the star-field mode's cut-off is a brightness at this exposure, so the same stars pass
+    // #80 prototype: the star-field mode's cut-off and mark are brightnesses at this exposure, so the same stars pass at the same sizes
+    o[66] = f[66] * o[19] / f[19]; o[85] = f[85] * o[19] / f[19];
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);
     device.queue.writeBuffer(g.frame, 0, out);
     enc.clearBuffer(g.light); enc.clearBuffer(g.sprites);

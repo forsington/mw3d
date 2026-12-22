@@ -30,15 +30,17 @@
 // "Star field" in the pill): the sky as a long-exposure photograph of a star field shows it. Two earlier tries at a
 // naked-eye sky were rejected (a glow of summed faint starlight read as mist; a bare cut-off at magnitude 6.5 as too
 // few, too even dots), and the owner's reference pictures are telescope photographs: more stars than the eye sees,
-// each one clearly lit, on black. In the mode:
+// each one clearly lit, on black. The third try was the right kind of picture with stars much too big and with
+// spikes the owner did not want; this is that picture at half the size, without the spikes. In the mode:
 //
 //   - the view is drawn as a photograph 1,200 pixels tall, fitted to it, so a window of any size holds the same
 //     picture. The sizes below are that picture's pixels; one of them is never smaller than one of the screen's own
 //     or than half a CSS pixel, nor larger than a CSS pixel, and where those limits bite the cut-off moves instead;
-//   - size carries brightness: a star is a disc 38 % wider for every magnitude, from a dim pinpoint at the cut-off
-//     through a small white disc to a fat one. Its middle is white and its own colour, pushed, sits in the rim;
-//   - the brightest few dozen in view have a halo of their colour round the white middle and four fine spikes, as a
-//     telescope gives, both growing with brightness;
+//   - size carries brightness: a star is a disc 38 % wider for every magnitude over the first four above magnitude
+//     9, and wider by a fixed step a magnitude from there. The faintest are smaller than a screen shows steadily:
+//     they are drawn as small as it does, and lit by how far above the cut-off they are. A star's middle is white
+//     and its own colour, pushed, sits in the rim;
+//   - the brightest few dozen in view have a halo of their colour round the white middle, growing with brightness;
 //   - only stars above a cut-off are drawn, and the sky between them is black. The cut-off is a brightness on screen
 //     (flux times the atlas's exposure): magnitude 9 from the Sun at the default field of view, deeper when zoomed
 //     in, so that a frame holds about as many stars at every field of view;
@@ -48,8 +50,14 @@
 //     view and the star drawn up close takes over;
 //   - far from the Sun, where few stars reach the cut-off, the mode gives way to take B (EYE.far).
 //
-// Only the halo and the spikes are invented, and they are how a star is drawn, not data: the stars, their places,
-// their colours and the order of their brightness are the atlas's own.
+// Two controls sit under the pill while the mode is on, for the owner to pick the numbers with: the stars' size
+// (times the default, in tenths; 2.0 is the third try's size) and the faintest star drawn (the cut-off's magnitude,
+// in quarters). The address carries both (&size=, &faint=). The two are independent: a star's size is counted from
+// magnitude 9 wherever the cut-off is, so moving the cut-off adds or drops faint stars and leaves the rest as they
+// are. The controls are for picking and come out once the numbers are picked.
+//
+// Only the halo is invented, and it is how a star is drawn, not data: the stars, their places, their colours and
+// the order of their brightness are the atlas's own.
 //
 // How it is built: main.ts's shaders read the take from the frame's uniforms (LOOK_FRAME) and call lookAt() (LOOK_WGSL)
 // for a star's light at a distance from its centre. The splat pass adds that to the picture; the sprite pass, which
@@ -83,7 +91,9 @@ const TAKES: Take[] = [
 
 // the star-field mode's numbers (see the top of the file). Sizes are the picture's own pixels (see `tall`), V is a display value (0 black, 1 white)
 const EYE = {
-  limit: 9.0,      // the cut-off, as a magnitude from the Sun, at the default field of view
+  limit: 9.0,      // the cut-off, as a magnitude from the Sun, at the default field of view. The owner's to set: FAINT
+  size: 1.0,       // every size below, times this. The owner's to set: SIZE
+  mark: 9.0,       // the magnitude sizes are counted from, wherever the cut-off is
   scale: 4.44,     // magnitudes deeper for a picture ten times as large in pixels a radian: star counts rise by 10^0.45 a magnitude, so the count in a frame holds
   focal: 1039,     // the picture's scale at the default field of view: 1,200 pixels tall, 60 degrees, in pixels a radian
   tall: 1200,      // the picture's height in its own pixels: the view is drawn as a photograph this tall, fitted to it ...
@@ -91,28 +101,25 @@ const EYE = {
   sure: 0.002,     // radians: an unsure star is drawn while its place on the sky is right to this
   far: [1200, 4000] as [number, number],   // parsecs from the Sun: the mode gives way to take B between these
   rise: 0.9,       // how fast a star lights up above the cut-off: its middle is V = 1 - exp(-magnitudes / rise)
-  r0: 0.57,        // the disc's radius at half height at the cut-off ...
+  r0: 0.285,       // the disc's radius at half height at the mark ...
   grow: 1.38,      // ... times this for every magnitude above it ...
   knee: 4,         // ... up to this many magnitudes; from there on it grows by `more` a magnitude
-  more: 0.8,
-  edge: 0.2,       // the disc's edge: the width it falls to half in is this plus `soft` of its radius (the rest is a flat middle)
+  more: 0.4,
+  edge: 0.1,       // the disc's edge: the width it falls to half in is this plus `soft` of its radius (the rest is a flat middle)
   soft: 0.25,
-  rMax: 9,         // the widest disc
+  rMax: 4.5,       // the widest disc
   sat: 2.3,        // the colour's saturation, times
   white: [0.2, 0.7] as [number, number],   // a star's light turns from its colour to white between these shares of its middle's value
-  halo0: 4.5,      // magnitudes above the cut-off from which a star has a halo (in full 2.5 magnitudes on) ...
+  halo0: 4.5,      // magnitudes above the mark from which a star has a halo (in full 2.5 magnitudes on) ...
   haloV: 0.7,      // ... its display value at the star ...
   haloR: 1.7,      // ... and its radius: the disc's at first, this much more of it two magnitudes on ...
   haloMore: 0.4,   // ... and this much more of it for every magnitude after those two
-  haloMax: 30,
-  spike0: 4.5,     // magnitudes above the cut-off from which a star has spikes ...
-  spikeL: 9,       // ... their length beyond the disc: this times (magnitudes past spike0) to the power 1.3
-  spikeV: 1.0,     // ... their display value at the disc
-  spikeW: 0.5,     // ... and half their width
-  spikeMax: 90,
+  haloMax: 15,
 };
+// the owner's two controls: where they start, their steps and how far they go
+const SIZE = { step: 0.1, min: 0.2, max: 3 }, FAINT = { step: 0.25, min: 4, max: 12 };
 
-// the frame's uniforms for the take: 12 words after main.ts's own, then 28 for the star-field mode
+// the frame's uniforms for the take: 12 words after main.ts's own, then 24 for the star-field mode
 export const LOOK_FRAME = /* wgsl */`
   lookId: u32, lookR: f32, lookKnee: f32, lookGamma: f32,           // the take (0: today), the point's radius in pixels, the scale's knee and slope
   lookCap: f32, lookDpr: f32, lookGlare: f32, lookGlareR: f32,
@@ -121,12 +128,12 @@ export const LOOK_FRAME = /* wgsl */`
   eyeRise: f32, eyeR0: f32, eyeGrow: f32, eyeKnee: f32,
   eyeMore: f32, eyeEdge: f32, eyeSoft: f32, eyeRMax: f32,
   eyeSat: f32, eyeWhite0: f32, eyeWhite1: f32, eyeHalo0: f32,
-  eyeHaloV: f32, eyeHaloR: f32, eyeHaloMax: f32, eyeSpike0: f32,
-  eyeSpikeL: f32, eyeSpikeV: f32, eyeSpikeW: f32, eyeSpikeMax: f32,
-  eyePx: f32, eyeHaloMore: f32, eyePad2: f32, eyePad3: f32,
+  eyeHaloV: f32, eyeHaloR: f32, eyeHaloMax: f32, eyeHaloMore: f32,
+  eyePx: f32, eyeMark: f32, eyePad0: f32, eyePad1: f32,             // the screen's pixels to one of the picture's (times the size control), the brightness sizes are counted from
 `;
-export const LOOK_WORDS = 40;
-export const EYE_CUT_WORD = 14;   // eyeCut's place among them
+// eyeCut and eyeMark (words 14 and 33 of these) are brightnesses on screen at the frame's exposure: blackhole.ts,
+// which draws the sky round a black hole at an exposure of its own, moves both with it
+export const LOOK_WORDS = 36;
 
 // what a star looks like in a take. b: the star's brightness in display units (flux times exposure); r: pixels from its centre
 export const LOOK_WGSL = /* wgsl */`
@@ -184,36 +191,74 @@ export function createLook() {
   let take = TAKES.find((t) => t.key.toLowerCase() === asked) ?? TAKES[1];
   let eye = params.has("eye");   // the naked-eye mode: on top of take B only
   if (eye) take = TAKES.find((t) => t.key === "B")!;
+  // the mode's two controls, from the address if it has them
+  const within = (v: number, k: { step: number; min: number; max: number }) => Math.min(k.max, Math.max(k.min, Math.round(v / k.step) * k.step));
+  const given = (name: string) => { const v = parseFloat(params.get(name) ?? ""); return Number.isFinite(v) ? v : null; };
+  EYE.size = within(given("size") ?? EYE.size, SIZE);
+  EYE.limit = within(given("faint") ?? EYE.limit, FAINT);
 
   const style = document.createElement("style");
   style.textContent = `
-    #look-pill { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 30; display: flex; gap: 4px;
-      background: rgba(6,6,6,0.92); border: 1px solid rgba(255,255,255,0.2); border-radius: 999px; padding: 4px; font-size: 12px; }
-    #look-pill button { white-space: nowrap; border: none; background: none; border-radius: 999px; padding: 3px 10px; color: #aaa; cursor: pointer; }
+    #look-pill { position: fixed; top: max(14px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 30; display: flex;
+      flex-direction: column; align-items: center; gap: 6px; font-size: 12px; }
+    #look-pill > div { display: flex; align-items: center; gap: 4px; background: rgba(6,6,6,0.92); border: 1px solid rgba(255,255,255,0.2); border-radius: 999px; padding: 4px; }
+    #look-pill button { white-space: nowrap; border: none; background: none; border-radius: 999px; padding: 3px 10px; color: #aaa; cursor: pointer; touch-action: manipulation; }
     #look-pill button.on { background: #fff; color: #000; }
     #look-pill button.eye { margin-left: 6px; }
-    @media (max-width: 700px) { #look-pill { top: auto; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 104px); } }
+    #look-pill > div.knobs { gap: 6px; padding: 4px 6px 4px 14px; color: #aaa; }
+    #look-pill > div.knobs[hidden] { display: none; }
+    #look-pill .knobs span + button { margin-left: 2px; }
+    #look-pill .knobs output + button + span { margin-left: 14px; }
+    #look-pill .knobs output { min-width: 2.6em; text-align: center; color: #fff; font-size: 13px; font-variant-numeric: tabular-nums; }
+    #look-pill .knobs button { width: 26px; height: 26px; padding: 0; border: 1px solid rgba(255,255,255,0.25); color: #fff; font-size: 15px; line-height: 1;
+      -webkit-tap-highlight-color: transparent; }
+    #look-pill .knobs button:active { background: rgba(255,255,255,0.25); }
+    @media (hover: hover) { #look-pill .knobs button:hover { background: rgba(255,255,255,0.14); } }
+    #look-pill .knobs button:disabled { opacity: 0.3; cursor: default; }
+    @media (pointer: coarse) { #look-pill .knobs button { width: 38px; height: 38px; font-size: 18px; } }
+    @media (max-width: 700px) { #look-pill { top: auto; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 104px); flex-direction: column-reverse; } }
   `;
   document.head.append(style);
   const pill = document.createElement("div"); pill.id = "look-pill";
+  const row = document.createElement("div");
   const btns = TAKES.map((t) => {
     const b = document.createElement("button");
     b.textContent = t.key === "off" ? "Off: today" : `${t.key} ${t.name}`;
     b.title = "Switch with [ and ]";
     b.onclick = () => set(t);
-    pill.append(b);
+    row.append(b);
     return b;
   });
   const eyeBtn = document.createElement("button");
   eyeBtn.className = "eye"; eyeBtn.textContent = "Star field"; eyeBtn.title = "Switch with N";
   eyeBtn.onclick = () => setEye(!eye);
-  pill.append(eyeBtn);
+  row.append(eyeBtn);
+  // the mode's controls: a name, less, the number, more
+  const knobs = document.createElement("div"); knobs.className = "knobs";
+  function knob(name: string, k: { step: number; min: number; max: number }, digits: number, get: () => number, put: (v: number) => void) {
+    const label = document.createElement("span"); label.textContent = name;
+    const less = document.createElement("button"), value = document.createElement("output"), more = document.createElement("button");
+    less.textContent = "\u2212"; more.textContent = "+"; less.ariaLabel = `${name}: less`; more.ariaLabel = `${name}: more`;
+    less.onclick = () => { put(within(get() - k.step, k)); show(); };
+    more.onclick = () => { put(within(get() + k.step, k)); show(); };
+    knobs.append(label, less, value, more);
+    return () => { value.textContent = get().toFixed(digits); less.disabled = get() <= k.min; more.disabled = get() >= k.max; };
+  }
+  const shown = [
+    knob("Size", SIZE, 1, () => EYE.size, (v) => { EYE.size = v; }),
+    knob("Faintest", FAINT, 2, () => EYE.limit, (v) => { EYE.limit = v; }),
+  ];
+  pill.append(row, knobs);
   document.body.append(pill);
   function show() {
     btns.forEach((b, i) => b.classList.toggle("on", TAKES[i] === take));
     eyeBtn.classList.toggle("on", eye);
+    knobs.hidden = !eye;
+    shown.forEach((f) => f());
+    // the address says what is on screen, so a pair of numbers the owner likes can be copied from it
     const p = new URLSearchParams(location.search); p.set("look", take.key);
-    if (eye) p.set("eye", ""); else p.delete("eye");
+    if (eye) { p.set("eye", ""); p.set("size", EYE.size.toFixed(1)); p.set("faint", EYE.limit.toFixed(2)); }
+    else { p.delete("eye"); p.delete("size"); p.delete("faint"); }
     history.replaceState(null, "", `${location.pathname}?${p.toString().replace(/=(&|$)/g, "$1")}`);
   }
   function set(t: Take) {
@@ -249,7 +294,7 @@ export function createLook() {
     // the star-field mode
     get eye() { return eye; },
     setEye,
-    tuneEye(v: Partial<typeof EYE>) { Object.assign(EYE, v); return { ...EYE }; },
+    tuneEye(v: Partial<typeof EYE>) { Object.assign(EYE, v); show(); return { ...EYE }; },
     // the words of the frame's uniforms, from word `at` on: the take's, then the mode's. H: the view's height in the
     // screen's own pixels; tanHalf: of half its angle; camDist: parsecs from the Sun
     write(f: Float32Array, u: Uint32Array, at: number, dpr: number, H: number, tanHalf: number, camDist: number) {
@@ -266,12 +311,13 @@ export function createLook() {
       // the picture's own pixel, in CSS pixels: the view is drawn as a photograph EYE.tall pixels tall, fitted to
       // it, though never finer than the screen can show nor coarser than a CSS pixel
       const px = Math.min(1, Math.max(H / dpr / EYE.tall, EYE.fine, 1 / dpr));
-      // the cut-off follows the picture's scale: more of its pixels a degree, fainter stars
-      const limit = EYE.limit + EYE.scale * Math.log10(H / dpr / 2 / tanHalf / px / EYE.focal);
+      // the cut-off follows the picture's scale: more of its pixels a degree, fainter stars. So does the mark
+      const deeper = EYE.scale * Math.log10(H / dpr / 2 / tanHalf / px / EYE.focal);
+      const bright = (mag: number) => 100 * 10 ** (-0.4 * (mag + deeper));   // a magnitude from the Sun as a brightness on screen
       const o = at + 12;
-      u[o] = eye && take.key === "B" ? 1 : 0; f[o + 1] = 1 - t * t * (3 - 2 * t); f[o + 2] = 100 * 10 ** (-0.4 * limit); f[o + 3] = EYE.sure;
+      u[o] = eye && take.key === "B" ? 1 : 0; f[o + 1] = 1 - t * t * (3 - 2 * t); f[o + 2] = bright(EYE.limit); f[o + 3] = EYE.sure;
       f.set([EYE.rise, EYE.r0, EYE.grow, EYE.knee, EYE.more, EYE.edge, EYE.soft, EYE.rMax, EYE.sat, EYE.white[0], EYE.white[1], EYE.halo0,
-        EYE.haloV, EYE.haloR, EYE.haloMax, EYE.spike0, EYE.spikeL, EYE.spikeV, EYE.spikeW, EYE.spikeMax, px * dpr, EYE.haloMore, 0, 0], o + 4);
+        EYE.haloV, EYE.haloR, EYE.haloMax, EYE.haloMore, px * dpr * EYE.size, bright(EYE.mark), 0, 0], o + 4);
     },
   };
 }
