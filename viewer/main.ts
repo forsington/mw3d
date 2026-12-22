@@ -856,6 +856,35 @@ async function main() {
     if (t >= 1) { cam.pos = [...anim.to] as V3; lookAt(anim.lookTo); anim = null; }
   }
 
+  // #101, a prototype: the takes of GRS 1915+105's jets (off, A, B, C). Buttons above the dock while a hole with jets
+  // is near enough for them to be drawn (the owner, 2026-12-22: buttons, not keys); the address follows, and a line
+  // over the buttons says which take is on for a few seconds
+  const JET_TAKES: [string, string, string][] = [["off", "Off", "Jets off"], ["A", "A", "Jets A: the steady beam"],
+    ["B", "B", "Jets B: the steady beam and the bursts that are measured"], ["C", "C", "Jets C: bursts of every size, no steady beam"]];
+  const jetsEl = document.createElement("div");
+  jetsEl.id = "jets"; jetsEl.className = "ui"; jetsEl.hidden = true;
+  jetsEl.innerHTML = `<div class="says"></div><div class="row"><span>Jets</span>${JET_TAKES.map(([t, label]) => `<button data-take="${t}">${label}</button>`).join("")}</div>`;
+  document.getElementById("where")!.after(jetsEl);
+  let jetsSaid = 0;
+  function jetButtons() {
+    const on = bh?.jets?.take();
+    for (const b of jetsEl.querySelectorAll("button")) b.classList.toggle("on", b.dataset.take === on);
+  }
+  function jetTake(t: string | undefined) {
+    if (!t) return;
+    const u = new URL(location.href); u.searchParams.set("jets", t); history.replaceState(null, "", u);
+    jetButtons();
+    const says = jetsEl.querySelector(".says") as HTMLElement;
+    says.textContent = JET_TAKES.find((k) => k[0] === t)?.[2] ?? ""; says.classList.add("on");
+    clearTimeout(jetsSaid); jetsSaid = window.setTimeout(() => says.classList.remove("on"), 3500);
+  }
+  jetsEl.addEventListener("click", (e) => {
+    const t = ((e.target as Element).closest("button") as HTMLElement | null)?.dataset.take;
+    if (t) jetTake(bh?.jets?.set(t));
+  });
+  // once in a while: shown only where the jets are
+  setInterval(() => { const show = !!bh?.jets?.shown(); if (show && jetsEl.hidden) jetButtons(); jetsEl.hidden = !show; }, 250);
+
   // ---------- input ----------
   const keys = new Set<string>();
   addEventListener("keydown", (e) => {
@@ -863,17 +892,8 @@ async function main() {
     if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
     // ticket #11: the variants are chosen, so the arrow keys and L no longer switch them
     if (e.key === "i") { toggleInfo(); return; }
-    // #101, a prototype: J steps through the takes of GRS 1915+105's jets (off, A, B, C); the address follows, and a line
-    // at the foot of the screen says which one is on for a few seconds
-    if (e.key === "j") {
-      const t = bh?.jets?.next(); if (!t) return;
-      const u = new URL(location.href); u.searchParams.set("jets", t); history.replaceState(null, "", u);
-      let el = document.getElementById("jets-take");
-      if (!el) { el = document.createElement("div"); el.id = "jets-take"; el.style.cssText = "position:fixed;left:50%;bottom:112px;transform:translateX(-50%);font-size:13px;line-height:1.4;white-space:nowrap;color:#cfd3da;pointer-events:none;transition:opacity .6s;z-index:5"; document.body.append(el); }
-      el.textContent = { off: "Jets off", A: "Jets A: the steady beam", B: "Jets B: the steady beam and the bursts that are measured", C: "Jets C: bursts of every size, no steady beam" }[t];
-      el.style.opacity = "1"; clearTimeout((el as any).t); (el as any).t = setTimeout(() => { el!.style.opacity = "0"; }, 3500);
-      return;
-    }
+    // #101, a prototype: J steps through the takes of GRS 1915+105's jets (off, A, B, C), as the buttons do
+    if (e.key === "j") { jetTake(bh?.jets?.next()); return; }
     if (e.key === "k") { structs!.toggleAll(); return; }
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }

@@ -132,6 +132,14 @@
   #legend { margin-top: 8px; color: var(--dim); font-size: 12px; }
   #legend .bar { height: 4px; border-radius: 2px; margin: 4px 0 2px; background: linear-gradient(90deg,#3fcf6f,#e3d94a 57%,#ff4a3a); }
   #legend .ends { display: flex; justify-content: space-between; }
+  /* #101, a prototype: the takes of a hole's jets, over the dock */
+  #jets { left: 50%; bottom: 104px; transform: translateX(-50%); display: grid; justify-items: center; gap: 6px; white-space: nowrap; }
+  #jets[hidden] { display: none; }
+  #jets .row { display: flex; align-items: center; gap: 4px; }
+  #jets .row span { color: var(--dim); font-size: 12px; margin-right: 4px; }
+  #jets button { font-size: 12px; padding: 2px 8px; min-width: 30px; }
+  #jets .says { font-size: 13px; color: #cfd3da; opacity: 0; transition: opacity 0.4s; pointer-events: none; }
+  #jets .says.on { opacity: 1; }
   #speed, #exposure { display: grid; grid-template-columns: 64px 1fr auto; gap: 8px; align-items: center; margin-top: 8px; }
   #speed > span:first-child, #exposure > span:first-child { color: var(--dim); }
   #speed .val { min-width: 54px; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -361,6 +369,9 @@
     /* #41: the tab bar sits on the bottom edge, above the home indicator (viewport-fit=cover) */
     #dock { left: 0; right: 0; bottom: max(8px, env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
     #dock .sep { display: none; }
+    #jets { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 104px); }
+    #jets .says { white-space: normal; text-align: center; max-width: 92vw; }
+    #jets button { padding: 7px 14px; }   /* a finger's width */
     #search { order: 1; width: 100%; margin-bottom: 4px; }
     #search .list { width: 100%; box-sizing: border-box; }
     #views { order: 2; flex: 1 1 0; min-width: 0; justify-content: space-around; }

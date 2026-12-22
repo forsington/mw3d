@@ -1389,7 +1389,8 @@ export function createBlackHoles(ctx: Ctx) {
       // and, where bursts are drawn, how fast those in the jet on the camera's side seem to cross the sky from here.
       // Light from a burst coming nearer has less far to go each moment, so its picture runs ahead of it: past 1 it
       // seems to outrun light (Rees 1966, Nature 211, 468)
-      const seems = jet && take !== "A" ? this.jets.seems() : null;
+      // (a phone's line has no room for it)
+      const seems = jet && take !== "A" && !phone ? this.jets.seems() : null;
       const from = `from ${near.name}` + (seems ? `. From here the bursts in its nearer jet seem to move at ${seems[0].toFixed(2)} times light's speed` : "");
       return km < 1e6 ? [Number(km.toPrecision(4)).toLocaleString("en"), `km ${from}`] : au < 0.1 ? [(km / 1e6).toPrecision(3), `million km ${from}`]
         : [au < 1000 ? au.toPrecision(3) : Number(au.toPrecision(3)).toLocaleString("en"), `AU ${from}`];
@@ -1412,6 +1413,8 @@ export function createBlackHoles(ctx: Ctx) {
       set(t: string) { const k = TAKES.find((x) => x.toUpperCase() === t.toUpperCase()); if (k) take = k; return take; },
       next() { take = TAKES[(TAKES.indexOf(take) + 1) % TAKES.length]; return take; },
       clock: (at?: number, hold?: boolean) => { if (at !== undefined) jetClock = at; if (hold !== undefined) jetHeld = hold; return jetClock; },
+      // whether a hole with jets is near enough for them to be drawn, whichever take is on: the takes' buttons show then
+      shown: () => holes.some((h) => !!h.jet && (h === near ? len3(rel) : len3(sub3(cam.pos, h.c))) < FAR_PC),
       // how fast a burst seems to cross the sky from where the camera is, over light's speed: the one coming and the one going
       seems(): [number, number] | null {
         const j = jetOf(near); if (!j || !near) return null;
