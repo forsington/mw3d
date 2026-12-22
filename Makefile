@@ -20,6 +20,7 @@ files:
 check:
 	cd viewer && pnpm install && pnpm check
 	cd pipeline && uv run test_recipe.py
+	cd pipeline && uv run test_fetch_bulk.py
 	cd server && uv run test_serve.py
 
 .PHONY: serve

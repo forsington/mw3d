@@ -11,15 +11,18 @@ A file that is already on disk is skipped, so a stopped run resumes where it lef
     uv run fetch_bulk.py all_source_astrometry       # after `build_stars.py prepare`
     uv run fetch_bulk.py all_source_astrometry_uncertain   # only to top up an earlier fetch
     uv run fetch_bulk.py gaia_source --limit 24      # time the first files
+    uv run fetch_bulk.py gaia_source_all --max-output-gb 250 --min-free-gb 150   # 1.4: every brightness
 
 The filters fetch more than the atlas draws (see WHERE below); build_stars.py applies
-the final cut. Decisions and their reasons: tickets #2, #3, #8 and #15.
+the final cut. Decisions and their reasons: tickets #2, #3, #8, #15 and #95.
 """
 import argparse
 import ctypes
 import json
 import os
 import random
+import shutil
+import signal
 import sys
 import threading
 import time
@@ -49,19 +52,44 @@ GAIA_SOURCE_COLUMNS = """
 #   - binaries that DR4's known bug left without a parallax; their parallax is in the binary tables
 #   - every star brighter than G = 8.5 whatever its parallax, so the Hipparcos merge sees every
 #     naked-eye star's Gaia record and ticket #13 can be answered either way
-GAIA_SOURCE_WHERE = """
-    phot_g_mean_mag < 14.5 AND (
+GAIA_SOURCE_ANY_BRIGHTNESS = """
            (tentative_parallax_bias IS NOT NULL AND parallax - tentative_parallax_bias >= 10 * parallax_error)
         OR (tentative_parallax_bias IS NULL AND parallax >= 10 * parallax_error)
         OR (parallax IS NULL AND astrometry_origin LIKE 'nss%')
         OR phot_g_mean_mag < 8.5
-    )
+"""
+GAIA_SOURCE_WHERE = f"""
+    phot_g_mean_mag < 14.5 AND ({GAIA_SOURCE_ANY_BRIGHTNESS})
 """
 
 # Every other row brighter than G = 14: the uncertain placements the certainty slider reaches
 # (ticket #15), and the rows with no positive parallax, so the build can count what it leaves
 # out. A second pass over the same files, so the first fetch stays as it was; no row is in both.
 GAIA_SOURCE_UNCERTAIN_WHERE = f"phot_g_mean_mag < 14 AND NOT COALESCE(({GAIA_SOURCE_WHERE}), false)"
+
+# Every brightness, for 1.4 (ticket #95): the stars with a measured placement and the stars a
+# distance estimate can place. One pass, in a folder of its own, so the tables above stay as
+# they are. A superset again. A row is kept if any of these holds:
+#   - it passes the first cut above with the brightness limit taken off
+#   - its parallax is positive, before or after the bias is removed
+#   - it has a parallax and its bias is in another table (see NEEDS_BIAS below), so the sign of
+#     its corrected parallax is not known here
+#   - it has DR4's distance estimate, whatever its parallax
+# Left out: rows with no parallax and no estimate, and rows whose parallax is not positive and
+# that have no estimate. The atlas draws neither.
+GAIA_SOURCE_ALL_WHERE = f"""
+           ({GAIA_SOURCE_ANY_BRIGHTNESS})
+        OR parallax > 0
+        OR parallax - tentative_parallax_bias > 0
+        OR (tentative_parallax_bias IS NULL AND parallax IS NOT NULL)
+        OR distance_gspphot IS NOT NULL
+"""
+
+# What 1.4 adds to the columns: DR4's distance estimate, and metallicity with the name of the
+# table it was taken from (teff comes from the same one). GaiaSource has neither the
+# estimate's lower and upper bounds nor an age: those are in Astrophysical_parameters/ApXp, as
+# distance_gspphot_lower, distance_gspphot_upper and age_gspphot, which this table does not read.
+GAIA_SOURCE_ALL_COLUMNS = GAIA_SOURCE_COLUMNS + ", distance_gspphot, mh, ap_origin"
 
 NSS_COLUMNS = """
     source_id, solution_type, ra, dec, ra_error, dec_error,
@@ -83,6 +111,7 @@ ALL_SOURCE_COLUMNS = "source_id, tentative_parallax_bias, parallax, parallax_err
 TABLES = {
     "gaia_source": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_WHERE),
     "gaia_source_uncertain": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_UNCERTAIN_WHERE),
+    "gaia_source_all": dict(path="GaiaSource", columns=GAIA_SOURCE_ALL_COLUMNS, where=GAIA_SOURCE_ALL_WHERE),
     "all_source_astrometry": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
                                   where=ALL_SOURCE_WHERE),
     "all_source_astrometry_uncertain": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
@@ -143,6 +172,65 @@ def footprint_bytes():
         return 0
 
 
+class DiskGuard:
+    """Stops the run before the table's folder passes a size or the disk runs low.
+
+    Asked each time a reader is about to start a file. What a file adds is some of its columns
+    and rows, so never more than the file's own size: a file being read counts at its full size
+    until it is done. That makes the stop a few GB early at most, and never late.
+    """
+
+    def __init__(self, out_dir, max_output=None, min_free=None):
+        self.out_dir, self.max_output, self.min_free = out_dir, max_output, min_free
+        self.lock = threading.Lock()
+        self.being_read = 0     # bytes: the bulk files the readers are on now
+        self.reason = None      # why the run is stopping; once set, no file starts
+
+    def on_disk(self):
+        """Bytes the table's folder takes on disk now, half-written files included.
+
+        Counted in allocated blocks, not file lengths: on APFS a file DuckDB has just written
+        takes up to a tenth more than its length for a while.
+        """
+        total = 0
+        for entry in os.scandir(self.out_dir):
+            try:
+                found = entry.stat()
+            except FileNotFoundError:   # a reader renamed it meanwhile; it still counts in being_read
+                continue
+            total += max(found.st_size, found.st_blocks * 512)
+        return total
+
+    def free(self):
+        return shutil.disk_usage(self.out_dir).free
+
+    def stop(self, reason):
+        if self.reason is None:
+            self.reason = reason
+
+    def start(self, size):
+        """True if a reader may start a bulk file of this size."""
+        with self.lock:
+            if self.reason is None:
+                could_add = self.being_read + size
+                on_disk, free = self.on_disk(), self.free()
+                if self.max_output is not None and on_disk + could_add > self.max_output:
+                    self.stop(f"{self.out_dir.name} holds {on_disk / 1e9:.2f} GB, and the files being read with the "
+                              f"next one could add {could_add / 1e9:.2f} GB: past the limit of "
+                              f"{self.max_output / 1e9:.2f} GB")
+                elif self.min_free is not None and free - could_add < self.min_free:
+                    self.stop(f"the disk has {free / 1e9:.2f} GB free, and the files being read with the next one "
+                              f"could take {could_add / 1e9:.2f} GB: under the floor of {self.min_free / 1e9:.2f} GB")
+            if self.reason is not None:
+                return False
+            self.being_read += size
+            return True
+
+    def done(self, size):
+        with self.lock:
+            self.being_read -= size
+
+
 def file_list(table):
     """ESA's own list of the table's files: (relative path, size in bytes)."""
     text = urlopen(f"{CDN}/{TABLES[table]['path']}/_data_file_sizes.txt", timeout=120).read().decode()
@@ -175,12 +263,24 @@ def fetch_one(table, rel_path, out_dir):
             rows_kept = con.execute(f"SELECT COUNT(*) FROM read_parquet('{tmp}')").fetchone()[0]
             tmp.rename(final)
             return dict(file=rel_path, rows_in=rows_in, rows_kept=rows_kept, bytes_read=int(bytes_read or 0),
+                        bytes_kept=final.stat().st_size,
                         seconds=round(time.time() - started, 2), attempts=attempt + 1,
                         fetched=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
         except Exception as error:  # network trouble: wait and try again
             last = error
             time.sleep(5 * (attempt + 1))
+    tmp.unlink(missing_ok=True)
     raise RuntimeError(f"{rel_path}: {last}")
+
+
+def fetch_if_room(guard, table, rel_path, size, out_dir):
+    """fetch_one, unless the run is stopping: then the file is not started and this returns None."""
+    if not guard.start(size):
+        return None
+    try:
+        return fetch_one(table, rel_path, out_dir)
+    finally:
+        guard.done(size)
 
 
 def main():
@@ -188,6 +288,8 @@ def main():
     parser.add_argument("table", choices=TABLES)
     parser.add_argument("--workers", type=int, default=12, help="files read at once")
     parser.add_argument("--limit", type=int, help="stop after this many files (for timing)")
+    parser.add_argument("--max-output-gb", type=float, help="stop before the table's folder holds more than this")
+    parser.add_argument("--min-free-gb", type=float, help="stop before the disk has less than this free")
     args = parser.parse_args()
 
     out_dir = DATA / args.table
@@ -213,18 +315,31 @@ def main():
 
     for leftover in out_dir.glob("*.parquet.tmp"):     # half-written files from a stopped run
         leftover.unlink()
+    guard = DiskGuard(out_dir, None if args.max_output_gb is None else args.max_output_gb * 1e9,
+                      None if args.min_free_gb is None else args.min_free_gb * 1e9)
+    limit = "no limit" if args.max_output_gb is None else f"limit {args.max_output_gb:g} GB"
+    floor = "no floor" if args.min_free_gb is None else f"floor {args.min_free_gb:g} GB"
+    print(f"{out_dir.name} holds {guard.on_disk() / 1e9:.2f} GB ({limit}); "
+          f"the disk has {guard.free() / 1e9:.2f} GB free ({floor})", flush=True)
+    for asked in (signal.SIGTERM, signal.SIGINT):       # `kill`, or Ctrl-C: the files being read are finished first
+        signal.signal(asked, lambda *_: guard.stop("it was asked to stop"))
     open_database(args.workers)
     started = time.time()
-    seen_bytes = read_bytes = rows_in = rows_kept = failures = 0
+    seen_bytes = read_bytes = rows_in = rows_kept = failures = count = 0
     with ThreadPoolExecutor(args.workers) as pool, manifest_path.open("a") as manifest:
-        futures = {pool.submit(fetch_one, args.table, path, out_dir): size for path, size in todo}
-        for count, future in enumerate(as_completed(futures), 1):
-            seen_bytes += futures[future]
+        futures = {pool.submit(fetch_if_room, guard, args.table, path, size, out_dir): size for path, size in todo}
+        for future in as_completed(futures):
             try:
                 record = future.result()
             except Exception as error:
+                record = error
+            if record is None:      # not started: the run is stopping
+                continue
+            count += 1
+            seen_bytes += futures[future]
+            if isinstance(record, Exception):
                 failures += 1
-                print(f"FAILED {error}", flush=True)
+                print(f"FAILED {record}", flush=True)
                 continue
             manifest.write(json.dumps(record) + "\n")
             manifest.flush()
@@ -241,9 +356,15 @@ def main():
                 left = (todo_bytes - seen_bytes) / (seen_bytes / elapsed) if seen_bytes else 0
                 print(f"{count}/{len(todo)} files  {elapsed / 60:6.1f} min  read {read_bytes / 1e9:7.2f} GB "
                       f"at {read_bytes / 1e6 / elapsed:5.1f} MB/s  holding {held / 1e9:4.1f} GB  "
-                      f"rows {rows_in:,} -> {rows_kept:,}  about {left / 60:.0f} min left", flush=True)
-    print(f"finished: {len(todo) - failures} files, {failures} failed, {(time.time() - started) / 60:.1f} min",
-          flush=True)
+                      f"rows {rows_in:,} -> {rows_kept:,}  on disk {guard.on_disk() / 1e9:.2f} GB, "
+                      f"{guard.free() / 1e9:.1f} GB free  about {left / 60:.0f} min left", flush=True)
+    minutes = (time.time() - started) / 60
+    if guard.reason:
+        print(f"STOPPED: {guard.reason}. {count - failures} files done in {minutes:.1f} min, {failures} failed, "
+              f"{len(todo) - count} not started. Finished files are kept; run it again to resume.", flush=True)
+        sys.exit(3)
+    print(f"finished: {len(todo) - failures} files, {failures} failed, {minutes:.1f} min; "
+          f"{out_dir.name} holds {guard.on_disk() / 1e9:.2f} GB", flush=True)
     sys.exit(1 if failures else 0)
 
 
