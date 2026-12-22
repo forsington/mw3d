@@ -3,12 +3,17 @@
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
-import { readFileSync, readdirSync } from "node:fs";
+import { createReadStream, readFileSync, readdirSync, statSync } from "node:fs";
 // ticket #19: structures.json is built by structures.py into data/structures/, outside data/look so a re-export keeps it
 // ATLAS_DATA names another data folder, as it does for cards.py and server/serve.py: a depth of data/sample-1.4 (ticket #99)
 const data = process.env.ATLAS_DATA ? resolve(process.env.ATLAS_DATA) : fileURLToPath(new URL("../data", import.meta.url));
 // a depth of the sample has no structures of its own: ATLAS_STRUCTURES names the file to draw, today's
 const structures = resolve(process.env.ATLAS_STRUCTURES ?? resolve(data, "structures/look_structures.json"));
+// #100: the tiles (?stars=tiles) from ATLAS_TILES, by default <data>/tiles: tiles.json and the build it names
+const tiles = resolve(process.env.ATLAS_TILES ?? resolve(data, "tiles"));
+const TILE_FILE = /^\/(tiles\.json|stars-[0-9a-f]{16}\/(v\/(index\.bin|r[0-7]*\.(bin|t))|rows\.json))$/;
+// the card and search server /api goes to: ATLAS_API, by default cards.py on its port
+const api = process.env.ATLAS_API ?? "http://127.0.0.1:5178";
 const here = fileURLToPath(new URL(".", import.meta.url));
 // every page in viewer/ is built: index.html (the landing page and the atlas), credits.html and any added later
 const pages = Object.fromEntries(readdirSync(here).filter((f) => f.endsWith(".html")).map((f) => [f.slice(0, -5), here + f]));
@@ -19,7 +24,17 @@ export default defineConfig(({ command }) => ({
   build: { rolldownOptions: { input: pages } },
   plugins: [{ name: "structures", configureServer(s) {
     s.middlewares.use("/structures.json", (_req, res) => { res.setHeader("content-type", "application/json"); res.end(readFileSync(structures)); });
+    s.middlewares.use((req, res, next) => {
+      const path = (req.url ?? "").split("?")[0], m = path === "/tiles.json" ? ["", "tiles.json"] : path.startsWith("/tiles/") ? TILE_FILE.exec(path.slice(6)) : null;
+      if (!m) return next();
+      const file = resolve(tiles, m[1]);
+      let size: number;
+      try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
+      res.setHeader("content-type", file.endsWith(".json") ? "application/json" : "application/octet-stream");
+      res.setHeader("content-length", String(size));
+      createReadStream(file).pipe(res);
+    });
   } }],
   // polling: file events were being missed with several dev servers running, so stale code was served
-  server: { proxy: { "/api": "http://127.0.0.1:5178" }, watch: { usePolling: true, interval: 300 } },
+  server: { proxy: { "/api": api }, watch: { usePolling: true, interval: 300 } },
 }));

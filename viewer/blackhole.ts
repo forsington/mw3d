@@ -8,6 +8,7 @@
 // a float64 position at 2,200 pc steps by 14 km, so near a hole the camera is held as an offset from it (off, place, move).
 import { objectsReady } from "./objects";
 import { KM_PC, AU_PC } from "./ephem";
+import { perSlab, type Pool, type Slab } from "./tiles";
 
 type V3 = [number, number, number];
 const add3 = (a: V3, b: V3): V3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -35,10 +36,11 @@ type Ctx = {
   device: GPUDevice; format: GPUTextureFormat;
   cam: { pos: V3; fov: number }; basis: () => { f: V3; r: V3; u: V3 };
   width: () => number; height: () => number;   // CSS pixels
-  loaded: () => number;                         // rows of stars.bin on the GPU
-  // what draws the sky: the same passes that draw the frame, run again for each of the six faces
+  starAt: (row: number) => [GPUBuffer, number] | null;   // where a star's record is on the GPU, if it is there
+  // what draws the sky: the same passes that draw the frame, run again for each of the six faces. With the tiles (#100)
+  // the splat reads through the pool's page lists, one dispatch a slab
   splat: GPUComputePipeline; tone: GPURenderPipeline; sprite: GPURenderPipeline;
-  stars: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer;
+  stars: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer; pool: Pool | null;
   timed: boolean;
   // Star type or some stars singled out: what draws the sky then, and a word for what it shows
   map: () => null | { shows(): string; round(enc: GPUCommandEncoder, to: { N: number; frame: GPUBuffer; light: GPUBuffer; sprites: GPUBuffer }):
@@ -457,12 +459,12 @@ export function createBlackHoles(ctx: Ctx) {
   // its radio parallax puts it: Gaia puts its star some 200 pc nearer, so the atlas does not draw the two together.
   let asking = false;
   async function refine() {
-    const todo = holes.filter((h) => !h.refined && h.row !== null && h.row < ctx.loaded());
+    const todo = holes.filter((h) => !h.refined && h.row !== null && ctx.starAt(h.row));
     if (!todo.length || asking) return;
     asking = true;
     const buf = device.createBuffer({ size: todo.length * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const enc = device.createCommandEncoder();
-    todo.forEach((h, i) => enc.copyBufferToBuffer(ctx.stars, h.row! * 16, buf, i * 16, 16));
+    todo.forEach((h, i) => { const [from, at] = ctx.starAt(h.row!)!; enc.copyBufferToBuffer(from, at, buf, i * 16, 16); });
     device.queue.submit([enc.finish()]);
     await buf.mapAsync(GPUMapMode.READ);
     const p = new Float32Array(buf.getMappedRange().slice(0)); buf.destroy();
@@ -506,7 +508,9 @@ export function createBlackHoles(ctx: Ctx) {
       view: device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       clamp: device.createSampler({ magFilter: "linear", minFilter: "linear" }),
       wrap: device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" }),
-      splatBG: device.createBindGroup({ layout: ctx.splat.getBindGroupLayout(0), entries: [b(0, frame), b(1, ctx.stars), b(2, light), b(3, ctx.colours), b(4, ctx.hues), b(5, sprites)] }),
+      splatBG: ctx.pool ? null : device.createBindGroup({ layout: ctx.splat.getBindGroupLayout(0), entries: [b(0, frame), b(1, ctx.stars), b(2, light), b(3, ctx.colours), b(4, ctx.hues), b(5, sprites)] }),
+      splatGroups: perSlab((s: Slab) => device.createBindGroup({ layout: ctx.splat.getBindGroupLayout(0),
+        entries: [b(0, frame), b(1, s.stars), b(2, light), b(3, ctx.colours), b(4, ctx.hues), b(5, sprites), b(8, s.list)] })),
       toneBG: device.createBindGroup({ layout: ctx.tone.getBindGroupLayout(0), entries: [b(0, frame), b(1, light)] }),
       spriteBG: device.createBindGroup({ layout: ctx.sprite.getBindGroupLayout(0), entries: [b(0, frame), b(1, sprites)] }),
       query: ctx.timed ? device.createQuerySet({ type: "timestamp", count: 2 }) : null,
@@ -563,7 +567,10 @@ export function createBlackHoles(ctx: Ctx) {
     device.queue.writeBuffer(g.frame, 0, out);
     enc.clearBuffer(g.light); enc.clearBuffer(g.sprites);
     const map = ctx.map()?.round(enc, g) ?? null;
-    const cp = enc.beginComputePass(); if (map) map.splat(cp); else { cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG); } cp.dispatchWorkgroups(gx, gy); cp.end();
+    const cp = enc.beginComputePass();
+    if (ctx.pool) { if (map) map.splat(cp); else ctx.pool.dispatch(cp, ctx.splat, g.splatGroups); }   // a map dispatches itself over the slabs
+    else { if (map) map.splat(cp); else { cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG!); } cp.dispatchWorkgroups(gx, gy); }
+    cp.end();
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: g.around.createView({ dimension: "2d", baseArrayLayer: face, arrayLayerCount: 1 }), loadOp: "clear", storeOp: "store" }] });
     if (!map?.tone(rp)) { rp.setPipeline(ctx.tone); rp.setBindGroup(0, g.toneBG); rp.draw(3); }
     if (i[31]) { rp.setPipeline(ctx.sprite); rp.setBindGroup(0, g.spriteBG); rp.draw(6, 64); }

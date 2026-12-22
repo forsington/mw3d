@@ -1,6 +1,8 @@
 // 1.2 (#61 to #64): stars with planets, white dwarfs, black holes and planetary nebulae, from viewer/objects.py.
 // Bundled with the viewer (its own chunk), so a deploy without new data still carries it. Hosts and white dwarfs are
 // stars of the atlas, by row of stars.bin; black holes and nebulae are placed by their own measured distances.
+// #100: with the tiles (?stars=tiles) those rows are taken to tile order, through the build's rows.json.
+import { TILES, tileRows } from "./tiles";
 
 // a planet: name, orbital period (days), radius (Earth radii, measured only), mass (Earth masses, measured only),
 // "min" when the mass is a minimum (M sin i), discovery year, method
@@ -21,10 +23,27 @@ export type Objects = {
 
 let OBJ: Objects | null = null;
 let wdRows: Set<number> | null = null;
-export const objectsReady: Promise<Objects> = import("./objects.json").then((m) => {
+export const objectsReady: Promise<Objects> = import("./objects.json").then(async (m) => {
   OBJ = m.default as unknown as Objects;
+  if (TILES) OBJ = inTileOrder(OBJ, await tileRows().catch((e) => { console.error(e); return new Map<number, number>(); }));
   wdRows = new Set(OBJ.white_dwarfs.map((w) => w[0]));
   return OBJ;
 });
 export const planetsOf = (row: number): Planet[] | null => OBJ?.planets[String(row)] ?? null;
 export const isWhiteDwarf = (row: number) => !!wdRows?.has(row);
+
+/** The same objects, their rows in tile order. A row the build does not know (objects.json newer than the tiles) is
+ *  dropped: a host or white dwarf then matches no star, a black hole keeps its own place. */
+function inTileOrder(o: Objects, rows: Map<number, number>): Objects {
+  const missing = new Set<number>();
+  const to = (r: number) => { const t = rows.get(r); if (t === undefined) missing.add(r); return t ?? -1; };
+  const out: Objects = {
+    ...o,
+    hosts: o.hosts.map(([r, ...rest]) => [to(r), ...rest]),
+    planets: Object.fromEntries(Object.entries(o.planets).map(([r, p]) => [String(to(Number(r))), p])),
+    white_dwarfs: o.white_dwarfs.map(([r, ...rest]) => [to(r), ...rest]),
+    black_holes: o.black_holes.map((b) => b.row === null ? b : { ...b, row: rows.get(b.row) ?? (missing.add(b.row), null) }),
+  };
+  if (missing.size) console.warn(`${missing.size} rows of objects.json are not in the tiles' rows.json: rebuild the tiles`);
+  return out;
+}

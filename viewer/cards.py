@@ -3,10 +3,13 @@
 Run from pipeline/:  uv run ../viewer/cards.py      (port 5178; Vite proxies /api to it)
                      uv run ../viewer/cards.py --build   (build the files, then exit)
 ATLAS_DATA sets the data folder (default data/), ATLAS_LOOK the look folder (default <data>/look),
-ATLAS_CARDS_PORT the port. server/serve.py, the production server, imports open_atlas() from here.
+ATLAS_CARDS_PORT the port, ATLAS_TILES the tiles (default <data>/tiles). server/serve.py, the production server,
+imports open_atlas() from here.
 
   /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
   /api/search?q=...   up to 10 suggestions: names, Bayer and Flamsteed, HIP, HD, Gaia DR4 ids
+  &rows=tiles         #100: the rows are in tile order, as the viewer knows them with ?stars=tiles: the cards are still
+                      kept by row of stars.bin, and the row maps of the tiles' current build translate both ways
 
 First run builds data/look/cards/ (the stars with a row column, small row groups, so one row
 reads fast) and data/look/names.json from the lists in data/look/sources (fetched if missing):
@@ -18,6 +21,7 @@ import gzip
 import html.parser
 import json
 import math
+import mmap
 import os
 import pathlib
 import re
@@ -42,6 +46,7 @@ QUERY_MAX = 100  # characters of a search; longer is refused
 CARDS = LOOK / "cards"  # a folder of parquet files
 NAMES = LOOK / "names.json"
 PORT = int(os.environ.get("ATLAS_CARDS_PORT") or 5178)
+TILES = pathlib.Path(os.environ.get("ATLAS_TILES") or DATA / "tiles").resolve()
 
 URLS = {
     "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
@@ -203,6 +208,37 @@ def build_names():
     print(f"{len(entries):,} names, {bad} designations not read")
 
 
+# ---------- #100: rows in tile order ----------
+class RowMap:
+    """The row maps of the tiles' current build (pipeline/build_tiles.py): uint32 a star, read from the files as
+    they are, not into memory."""
+
+    def __init__(self, folder: pathlib.Path, count: int):
+        self.build = json.loads((folder / "tiles.json").read_text())["build"]
+        if not re.fullmatch(r"stars-[0-9a-f]{16}", self.build):
+            raise ValueError("tiles.json names no build")
+        self._files, maps = [], []
+        for name in ("to-tile.bin", "to-file.bin"):
+            f = open(folder / self.build / "rows" / name, "rb")
+            self._files.append(f)
+            m = memoryview(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)).cast("I")
+            if len(m) != count:
+                raise ValueError(f"{name} of {self.build} is for {len(m):,} stars, the cards for {count:,}")
+            maps.append(m)
+        self.to_tile, self.to_file = maps
+
+
+class NoTiles(Exception):
+    """Rows in tile order were asked for, and there are no tiles."""
+
+
+def open_rows(folder: pathlib.Path, count: int):
+    """The row maps, or None when there are no tiles."""
+    if not (folder / "tiles.json").exists():
+        return None
+    return RowMap(folder, count)
+
+
 # ---------- the stars, one row fast ----------
 CARD_PART = 4_000_000  # rows a file: written in parts, no global sort
 
@@ -266,6 +302,11 @@ def open_atlas(memory_limit="6GB", threads=None):
     key_index.sort(key=lambda t: t[0])
     summary = json.loads(SUMMARY.read_text())
     count = json.loads((LOOK / "meta.json").read_text())["count"]
+    try:
+        rowmap = open_rows(TILES, count)
+    except (OSError, ValueError) as e:  # tiles of other stars, or half there: the atlas runs without them
+        print(f"tiles in {TILES} not used: {e}", file=sys.stderr)
+        rowmap = None
     lock = threading.Lock()
 
     def q(sql, *args):
@@ -273,10 +314,21 @@ def open_atlas(memory_limit="6GB", threads=None):
             cur = con.cursor()
         return cur.execute(sql, list(args)).fetchall(), [d[0] for d in cur.description]
 
-    def card(row):
+    def tiled():
+        if rowmap is None:
+            raise NoTiles("no tiles here")
+        return rowmap
+
+    def card(row, tiles=False):
+        """The card of a row of stars.bin, or with tiles of a row in tile order (it says so in its row)."""
         row = int(row)
         if not 0 <= row < count:
             raise ValueError("row outside the atlas")
+        if tiles:
+            rec = card(tiled().to_file[row])
+            if rec:
+                rec["row"] = row
+            return rec
         rows, cols = q("select * from cards where row = ?", row)
         if not rows:
             return None
@@ -306,7 +358,14 @@ def open_atlas(memory_limit="6GB", threads=None):
         out["mag"] = vmag.get(row) if row is not None else None
         return out
 
-    def search(text):
+    def search(text, tiles=False):
+        """Up to 10 suggestions; with tiles their rows are in tile order."""
+        if not tiles:
+            return find(text)
+        m = tiled()
+        return [{**h, "row": m.to_tile[h["row"]]} if h.get("row") is not None else h for h in find(text)]
+
+    def find(text):
         if len(text) > QUERY_MAX:
             raise ValueError("search too long")
         t = text.strip()
@@ -387,7 +446,7 @@ def open_atlas(memory_limit="6GB", threads=None):
         "naked_eye_neither": summary.get("naked_eye_neither"),
     }
 
-    return types.SimpleNamespace(card=card, search=search, count=count, names=len(names), hips=len(hip_row),
+    return types.SimpleNamespace(card=card, search=search, count=count, names=len(names), hips=len(hip_row), rowmap=rowmap,
                                  summary=lambda: {"left_out": left_out, "stars": summary.get("stars")})
 
 
@@ -421,21 +480,25 @@ def main():
         def do_GET(self):
             u = urllib.parse.urlparse(self.path)
             p = urllib.parse.parse_qs(u.query)
+            tiles = p.get("rows", [""])[0] == "tiles"
             try:
                 if u.path == "/api/card":
-                    c = atlas.card(int(p["row"][0]))
+                    c = atlas.card(int(p["row"][0]), tiles)
                     return self.send(c if c else {"error": "no such row"}, 200 if c else 404)
                 if u.path == "/api/search":
-                    return self.send(atlas.search(p.get("q", [""])[0]))
+                    return self.send(atlas.search(p.get("q", [""])[0], tiles))
                 if u.path == "/api/summary":
                     return self.send(atlas.summary())
                 self.send({"error": "not found"}, 404)
+            except NoTiles as ex:
+                self.send({"error": str(ex)}, 404)
             except (KeyError, ValueError) as ex:
                 self.send({"error": str(ex)}, 400)
             except Exception as ex:  # dev server: show the error
                 self.send({"error": repr(ex)}, 500)
 
-    print(f"cards on http://127.0.0.1:{PORT}  ({atlas.names:,} names, {atlas.hips:,} Hipparcos stars placed)")
+    print(f"cards on http://127.0.0.1:{PORT}  ({atlas.names:,} names, {atlas.hips:,} Hipparcos stars placed"
+          + (f", rows of the tiles {atlas.rowmap.build})" if atlas.rowmap else ")"))
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
 
 

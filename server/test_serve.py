@@ -82,6 +82,70 @@ def test_star_types_served():
             serve.OPTIONAL_FILES = kept
 
 
+def test_tiles():
+    """#100: the tiles' files (a build's for good, tiles.json revalidated, the row maps not at all), and rows in tile order
+    asked of the API, translated through the build's row maps."""
+    import http.client
+    import struct
+    import threading
+    import types
+    import cards
+    with tempfile.TemporaryDirectory() as d:
+        d = pathlib.Path(d)
+        b = d / "stars-0123456789abcdef"
+        (b / "v").mkdir(parents=True)
+        (b / "rows").mkdir()
+        (d / "tiles.json").write_text(json.dumps({"build": b.name}))
+        (b / "v" / "r05.bin").write_bytes(bytes(range(64)))
+        (b / "v" / "index.bin").write_bytes(b"MWTI")
+        to_file = [3, 0, 4, 1, 2]                           # tile order -> stars.bin
+        to_tile = [to_file.index(r) for r in range(5)]
+        (b / "rows" / "to-file.bin").write_bytes(struct.pack("<5I", *to_file))
+        (b / "rows" / "to-tile.bin").write_bytes(struct.pack("<5I", *to_tile))
+        m = cards.open_rows(d, 5)
+        assert list(m.to_file) == to_file and list(m.to_tile) == to_tile and m.build == b.name
+        assert cards.open_rows(d / "none", 5) is None
+        try:
+            cards.open_rows(d, 6)
+            raise AssertionError("row maps for other stars were taken")
+        except ValueError:
+            pass
+
+        asked = []
+        def card(row, tiles=False):
+            asked.append((row, tiles))
+            if tiles and row == 4:
+                raise cards.NoTiles()
+            return {"row": row}
+        atlas = types.SimpleNamespace(card=card, search=lambda q, tiles=False: [{"row": 7 if tiles else 8}])
+        kept = serve.TILES
+        serve.TILES = d
+        srv = serve.Server(("127.0.0.1", 0), serve.make_handler(atlas, None, serve.AccessLog(None), serve.Visitors(), threading.Semaphore(1)))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            def get(path, **headers):
+                c = http.client.HTTPConnection(*srv.server_address)
+                c.request("GET", path, headers=headers)
+                r = c.getresponse()
+                return r, r.read()
+            r, body = get("/tiles.json")
+            assert (r.status, json.loads(body)["build"], r.headers["Cache-Control"]) == (200, b.name, "no-cache")
+            r, body = get(f"/tiles/{b.name}/v/r05.bin", Range="bytes=16-31")
+            assert (r.status, body, r.headers["Cache-Control"]) == (206, bytes(range(16, 32)), "public, max-age=31536000, immutable")
+            assert get(f"/tiles/{b.name}/v/index.bin")[0].status == 200
+            for bad in (f"/tiles/{b.name}/rows/to-file.bin", f"/tiles/{b.name}/v/../rows/to-file.bin", f"/tiles/{b.name}/build.json",
+                        "/tiles/stars-x/v/r.bin", f"/tiles/{b.name}/v/r8.bin", f"/tiles/{b.name}/v/r9.bin"):
+                assert get(bad)[0].status == 404, bad
+            assert json.loads(get("/api/card?row=2&rows=tiles")[1]) == {"row": 2} and asked[-1] == (2, True)
+            assert json.loads(get("/api/card?row=2")[1]) == {"row": 2} and asked[-1] == (2, False)
+            assert get("/api/card?row=4&rows=tiles")[0].status == 404
+            assert json.loads(get("/api/search?q=x&rows=tiles")[1]) == [{"row": 7}]
+            assert json.loads(get("/api/search?q=x")[1]) == [{"row": 8}]
+        finally:
+            srv.shutdown()
+            serve.TILES = kept
+
+
 def test_static_paths():
     with tempfile.TemporaryDirectory() as d:
         www = pathlib.Path(d, "www")
