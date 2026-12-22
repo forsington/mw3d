@@ -122,4 +122,4 @@ The structure markers read `data/structures/`, which the [structure-markers rese
 
 ## Credit
 
-Gaia data: ESA/Gaia/DPAC, [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/). Hipparcos data: ESA, same licence. Values are selected and transformed as described above. `CIE_xyz_1931_2deg.csv` is the CIE 1931 colour matching functions, used by the colour test.
+Gaia data: ESA/Gaia/DPAC, [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/). Hipparcos data: ESA, same licence. Distances of Bailer-Jones et al. 2021 (AJ 161, 147), from GAVO's data centre: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Values are selected and transformed as described above. `CIE_xyz_1931_2deg.csv` is the CIE 1931 colour matching functions, used by the colour test.
