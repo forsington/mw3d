@@ -498,7 +498,7 @@ export function createBlackHoles(ctx: Ctx) {
     const N = phone ? 1536 : 2048;
     const around = device.createTexture({ size: [N, N, 6], format: ctx.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     const light = device.createBuffer({ size: N * N * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const frame = device.createBuffer({ size: 320, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 112
+    const frame = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 64
     const sprites = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     const b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     return {
@@ -557,9 +557,6 @@ export function createBlackHoles(ctx: Ctx) {
       o[c * 4] = x; o[c * 4 + 1] = y; o[c * 4 + 2] = c < 3 ? 0 : n; o[c * 4 + 3] = -z;
     }
     o[20] = o[21] = g.N; o[35] = 1; new Uint32Array(out)[51] = 0xffffffff;   // [51]: the star star.ts draws, in the frame itself only
-    // #80 prototype: the naked-eye mode's glow grid is the frame's own, so these pictures have none ([65], [66]: its
-    // size). The light bent in from outside the view is then the mode's points alone, without the faint stars' glow
-    new Uint32Array(out)[65] = 0; new Uint32Array(out)[66] = 0;
     // these pictures are coarser than the screen, so each of their pixels gathers more sky: evened out, or a seam shows
     o[19] = f[19] * (g.N / (2 * f[21] / 2 * f[35])) ** 2;
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);

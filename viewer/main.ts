@@ -18,7 +18,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { createLook, eyeWords, EYE_BLUR, EYE_TONE, LOOK_FRAME, LOOK_WGSL, LOOK_WORDS } from "./look-prototype";   // #80 prototype, throwaway
+import { createLook, LOOK_FRAME, LOOK_WGSL, LOOK_WORDS } from "./look-prototype";   // #80 prototype, throwaway
 
 type Meta = {
   count: number;
@@ -238,26 +238,6 @@ fn project(p: vec3f) -> vec3f {   // pixel x, y and w (w <= 0: behind)
   return vec3f(px, clip.w);
 }
 
-// #80 prototype, naked eye: a star too faint to be seen by itself. Its light goes to the four cells of the glow's grid
-// round it (after the picture in the light buffer), rounded at random in proportion as in addPx; v in display units
-fn eyeAdd(k: u32, v: f32, salt: u32) {
-  let u = u32(v + rnd(salt));
-  if (u > 0u) { atomicAdd(&light[k], u); }
-}
-fn eyeGlow(p: vec3f, v: f32, salt: u32) {
-  let s = project(p);
-  if (s.z <= 0.0) { return; }
-  let g = s.xy / frame.eyeCell + (EYE_MARGIN - 0.5);
-  if (g.x < 0.0 || g.y < 0.0 || g.x >= f32(frame.eyeGw) - 1.0 || g.y >= f32(frame.eyeGh) - 1.0) { return; }
-  let c = floor(g); let f = g - c;
-  let k = frame.eyeBase + u32(c.y) * frame.eyeGw + u32(c.x);
-  let w = v * EYE_SCALE;
-  eyeAdd(k, w * (1.0 - f.x) * (1.0 - f.y), salt + 23u);
-  eyeAdd(k + 1u, w * f.x * (1.0 - f.y), salt + 29u);
-  eyeAdd(k + frame.eyeGw, w * (1.0 - f.x) * f.y, salt + 31u);
-  eyeAdd(k + frame.eyeGw + 1u, w * f.x * f.y, salt + 37u);
-}
-
 // #80 prototype: one star's light in a take. Faint stars go to the four pixels round them as today; a star bright
 // enough to be seen by itself is the take's point (lookAt), wide enough not to flicker as it crosses the pixels.
 // keep: the share of the star still drawn here, the sprite pass has the rest
@@ -333,31 +313,31 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (i == NO_ROW) { return; }
   let st = stars[i];
   let q = st.packed >> 24u;
-  let rel = pow(10.0, f32(q) / 255.0 * 3.5 - 3.0);
-  let d = max(length(st.pos), 1e-6);
-  // #80 prototype, naked eye. A star whose distance is too unsure for the slider is still seen in the right place
-  // from near the Sun: it is drawn while the camera is so near the Sun that its place on the sky is sure
-  let eye = frame.eyeOn != 0u;
-  var seen = 1.0;
-  if (q > frame.maxQ) {
-    if (!eye) { return; }
-    let off = rel * length(frame.camHigh + vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w)) / d;   // radians, about
-    seen = 1.0 - smoothstep(0.5 * frame.eyeSure, frame.eyeSure, off);
-    if (seen <= 0.0) { return; }
-  }
-  var M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
-  // ... and the Sun is not in a night sky: it comes in only where it is no brighter than the brightest stars
-  if (eye && i == frame.sun) {
-    if (frame.eyeSun <= 0.0) { return; }
-    M -= 2.5 * log(frame.eyeSun) / log(10.0);
-  }
+  let eye = frame.eyeOn != 0u;   // #80 prototype: the naked-eye mode
+  if (q > frame.maxQ && !eye) { return; }
+  let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
   let ci = (st.packed >> 16u) & 0xffu;
+  let rel = pow(10.0, f32(q) / 255.0 * 3.5 - 3.0);
   var rgb = colours[ci].rgb;
   if (frame.certainty == 2u) { rgb = hues[q].rgb; }
+  let d = max(length(st.pos), 1e-6);
   var fsun = pow(10.0, -0.4 * M) * 100.0 / (d * d);   // flux at the Sun, 1 = magnitude 0
   /*map:star*/
   let salt = pcg(i ^ frame.seed) ;
   var keep = 1.0;   // the share of a close star's light still drawn as a dot
+  var seen = 1.0;   // #80 prototype, naked eye: the share of the star the eye sees from here
+  if (eye) {
+    // only the stars brighter than magnitude 6.5 from where the camera is, fading in over the half magnitude above it
+    let rcE = fromCam(st.pos);
+    seen = 1.0 - smoothstep(frame.eyeFull, frame.eyeLimit, eyeMag(pow(10.0, -0.4 * M) * 100.0 / max(dot(rcE, rcE), 1e-12)));
+    // a star the slider hides for its unsure distance is drawn all the same while the camera is so near the Sun that
+    // its place on the sky is right: what is unsure is how far it is, not where it is seen
+    if (q > frame.maxQ) {
+      let off = rel * length(frame.camHigh + vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w)) / d;   // radians, about
+      seen *= 1.0 - smoothstep(0.5 * frame.eyeSure, frame.eyeSure, off);
+    }
+    if (seen <= 0.0) { return; }
+  }
 
   if (frame.pad0 != 0u) {
     // a star the camera is close to: the sprite pass draws it, or it is skipped when we are inside it.
@@ -387,7 +367,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
     }
   }
-  if (frame.certainty == 0u && rel > 0.002 && !eye) {
+  keep *= seen;
+  if (frame.certainty == 0u && rel > 0.002) {
     // light spread over the distance range, uniform in parallax: d' = d / (1 + t rel), t in [-1, 1]
     let dn = d / (1.0 + rel);
     let df = select(min(d / (1.0 - rel), 30000.0), 30000.0, rel >= 0.97);
@@ -420,16 +401,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let dp = length(p);
   if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
   let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
-  if (eye) {
-    // #80 prototype, naked eye: a point only if the eye would see it from here; the rest of its light joins the glow.
-    // Colour only on the brightest
-    let mag = eyeMag(flux);
-    let point = 1.0 - smoothstep(frame.eyeFull, frame.eyeLimit, mag);
-    if (point < 1.0) { eyeGlow(p, flux * frame.exposure * keep * seen * (1.0 - point), salt); }
-    if (point <= 0.0) { return; }
-    rgb = mix(vec3f(1.0), rgb, 1.0 - smoothstep(frame.eyeTint0, frame.eyeTint1, mag));
-    keep *= point * seen;
-  }
   splat(p, flux * frame.exposure, keep, rgb, true, salt);
 }
 `;
@@ -688,7 +659,6 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
 const TONE = COMMON + /* wgsl */`
 @group(0) @binding(1) var<storage, read> light: array<u32>;
-${EYE_TONE}
 struct VOut { @builtin(position) pos: vec4f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
   var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
@@ -700,9 +670,7 @@ fn srgb(c: vec3f) -> vec3f {
 @fragment fn fs(v: VOut) -> @location(0) vec4f {
   let x = u32(v.pos.x); let y = u32(v.pos.y);
   let k = (y * u32(frame.screen.x) + x) * 3u;
-  var c = vec3f(f32(light[k]), f32(light[k + 1u]), f32(light[k + 2u])) / ${SCALE}.0;
-  let eye = frame.eyeOn != 0u && frame.eyeGw > 1u;   // no grid: the pictures a black hole bends, which have the mode's points only
-  if (eye) { c += vec3f(eyeGlowAt(v.pos.xy)); }   // #80 prototype, naked eye: the faint stars' light, blurred
+  let c = vec3f(f32(light[k]), f32(light[k + 1u]), f32(light[k + 2u])) / ${SCALE}.0;
   let L = dot(c, vec3f(0.2126, 0.7152, 0.0722));
   var o = vec3f(0.0);
   if (frame.tone == 0u) {
@@ -722,7 +690,6 @@ fn srgb(c: vec3f) -> vec3f {
   let m = max(o.r, max(o.g, o.b));
   if (m > 1.0) { o = mix(o / m, vec3f(1.0), clamp((m - 1.0) * 0.5, 0.0, 1.0)); }
   o = clamp(o + frame.background.rgb * (1.0 - min(L * 4.0, 1.0)), vec3f(0.0), vec3f(1.0));
-  if (eye) { return vec4f(clamp(srgb(o) + eyeDither(v.pos.xy), vec3f(0.0), vec3f(1.0)), 1.0); }
   return vec4f(srgb(o), 1.0);
 }
 fn Ld0(L: f32) -> f32 { return 0.0; }
@@ -816,8 +783,6 @@ async function main() {
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
   const meterPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: METER }), entryPoint: "main" } });
-  // #80 prototype, naked eye: the pass that blurs the faint stars' light into the glow
-  const eyePipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: COMMON + EYE_BLUR }), entryPoint: "main" } });
   const toneMod = device.createShaderModule({ code: TONE });
   const tonePipe = device.createRenderPipeline({
     layout: "auto",
@@ -840,7 +805,7 @@ async function main() {
   let closeMode = Number(params.get("close") ?? 2); // 0 off, 1 lens, 2 soft (the owner's pick)
   const starLook = createLook();   // #80 prototype: the take on how stars are drawn
   let lightBuf: GPUBuffer | null = null;
-  let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup, eyeBG: GPUBindGroup;
+  let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup;
   let W = 0, H = 0;
   function resize() {
     const dpr = window.devicePixelRatio || 1;
@@ -848,8 +813,7 @@ async function main() {
     if (w === W && h === H && lightBuf) return;
     W = w; H = h; canvas.width = w; canvas.height = h;
     lightBuf?.destroy();
-    // #80 prototype: after the picture's three words a pixel, the naked-eye mode's glow grid
-    lightBuf = device.createBuffer({ size: (w * h * 3 + eyeWords(w, h, dpr)) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    lightBuf = device.createBuffer({ size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
@@ -858,8 +822,6 @@ async function main() {
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } },
       { binding: 2, resource: { buffer: histBuf } }] });
     toneBG = device.createBindGroup({ layout: tonePipe.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } }] });
-    eyeBG = device.createBindGroup({ layout: eyePipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } }] });
   }
 
@@ -1475,7 +1437,6 @@ async function main() {
   star = createStar({
     device, format, timed: hasTs, sprites: spriteBuf, camPos: () => cam.pos, basis, fov: () => cam.fov, selected: () => selected?.row ?? -1,
     glare: (R0) => starLook.glare(R0),
-    hidden: (row) => row === SUN_ROW && !maps?.shows() && starLook.eyeHidesSun(len3(cam.pos)),
     look: async (row) => {
       await pubReady;
       const r: Rec = row === SUN_ROW ? SUN_REC : selected?.row === row && selected.rec ? selected.rec : await (await fetch(`/api/card?row=${row}`)).json();
@@ -1697,9 +1658,6 @@ async function main() {
     if (look.exposureMode === "control") exposure = controlExposure;
     if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD() * bh!.lift(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
-    // #80 prototype, naked eye: the eye is the same eye wherever the camera is (a map on: the mode waits)
-    const eyeBlocked = !!maps?.shows();
-    if (!eyeBlocked && !params.get('exp')) ff[19] = starLook.eyeExposure() ?? ff[19];
     ff[20] = W; ff[21] = H;
     // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun
     const shown = Math.min(loaded, budget.limit);
@@ -1719,7 +1677,7 @@ async function main() {
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
-    const eyeGrid = starLook.write(ff, fu, 52, { dpr: window.devicePixelRatio || 1, W, H, tanHalf: Math.tan(cam.fov / 2), camDist: len3(cam.pos), blocked: eyeBlocked });
+    starLook.write(ff, fu, 52, window.devicePixelRatio || 1);
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     star!.update(ff[28]); solar!.update();
@@ -1733,7 +1691,6 @@ async function main() {
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
     if (!maps!.splat(cp)) { cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); }
     cp.dispatchWorkgroups(gx, gy);
-    if (eyeGrid) { cp.setPipeline(eyePipe); cp.setBindGroup(0, eyeBG); cp.dispatchWorkgroups(Math.ceil(eyeGrid.gw / 8), Math.ceil(eyeGrid.gh / 8)); }
     cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
     cp.end();
     star!.encode(enc);
