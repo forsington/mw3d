@@ -36,7 +36,8 @@ const NEAR_RS = 3e6;               // the bent light starts to show about here, 
 const CLOSEST = 2.2;               // never nearer than this: the light itself orbits at 1.5
 
 type Gas = 0 | 1 | 2;              // none, a thin disc, a thick faint flow
-export type Hole = { name: string; c: V3; mass: number; rs: number; gas: Gas; row: number | null; sep: number; refined: boolean };
+// alone: no star of the atlas stands beside it
+export type Hole = { name: string; c: V3; mass: number; rs: number; gas: Gas; row: number | null; sep: number; refined: boolean; alone: boolean };
 
 type Ctx = {
   device: GPUDevice; format: GPUTextureFormat;
@@ -736,13 +737,13 @@ export function createBlackHoles(ctx: Ctx) {
   const STILL = 32;   // how many still frames are laid over each other where the gas holds still
   const holes: Hole[] = [];
   objectsReady.then((o) => {
-    holes.push({ name: "Sagittarius A*", c: SGR_AT, mass: SGR_MASS, rs: SGR_MASS * RS_KM * KM_PC, gas: 2, row: null, sep: 0, refined: true });
+    holes.push({ name: "Sagittarius A*", c: SGR_AT, mass: SGR_MASS, rs: SGR_MASS * RS_KM * KM_PC, gas: 2, row: null, sep: 0, refined: true, alone: true });
     for (const b of o.black_holes) {
       if (!b.mass) continue;
       // how far apart it and its star are, from the orbit's length and the hole's mass (Kepler's third law; the star's
       // own mass is not in the table, and leaving it out makes this a few percent short)
       const sep = b.period ? Math.cbrt(b.mass * (b.period / 365.25) ** 2) * AU_PC : 0;
-      holes.push({ name: b.name, c: b.c, mass: b.mass, rs: b.mass * RS_KM * KM_PC, gas: b.xray ? 1 : 0, row: b.row, sep, refined: b.row === null || !sep });
+      holes.push({ name: b.name, c: b.c, mass: b.mass, rs: b.mass * RS_KM * KM_PC, gas: b.xray ? 1 : 0, row: b.row, sep, refined: b.row === null || !sep, alone: b.row === null || !sep });
     }
   });
 
@@ -758,7 +759,7 @@ export function createBlackHoles(ctx: Ctx) {
   // put the camera at an offset from a point
   function place(T: V3, d: V3) {
     const h = holeAt(T);
-    if (h && len3(d) < 1) { near = h; rel = [...d] as V3; }
+    if (h && len3(d) < 1) { if (h !== near) { scale = 1; ms = held = 0; } near = h; rel = [...d] as V3; }   // another hole: traced sharply again, as in sync
     cam.pos = add3(T, d);
     if (h && h === near) put = [...cam.pos] as V3;
   }
@@ -797,7 +798,7 @@ export function createBlackHoles(ctx: Ctx) {
     todo.forEach((h, i) => {
       const star: V3 = [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]], a = Math.atan2(star[1], star[0]) + STAR_ASIDE;
       h.refined = true;
-      if (len3(sub3(star, h.c)) > 1) return;
+      if (len3(sub3(star, h.c)) > 1) { h.alone = true; return; }
       const at = sub3(star, [Math.cos(a) * h.sep, Math.sin(a) * h.sep, 0]);
       h.c[0] = at[0]; h.c[1] = at[1]; h.c[2] = at[2];
       if (h === near) put = [NaN, 0, 0];   // it moved, the camera did not: the offset is taken again
@@ -830,6 +831,7 @@ export function createBlackHoles(ctx: Ctx) {
   const traceLayout = device.createPipelineLayout({ bindGroupLayouts: [traceGroup] });
   let made: { trace: GPURenderPipeline[]; down: GPURenderPipeline; up: GPURenderPipeline; finish: GPURenderPipeline; smaller: GPURenderPipeline; blend: GPURenderPipeline;
     grain: GPUTexture; table: Paths; paths: GPUTexture } | null = null;
+  let wanted: (() => void) | null = null;   // asked for before the programs were made (ahead, below)
   // the table of light paths as a texture, sent a slice at a time: all 5 MB at once held the page up for a frame
   async function sendPaths(table: Paths) {
     const paths = device.createTexture({ size: [PATHS.ACROSS, PATHS.DOWN, 2], format: "rgba16float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST });
@@ -843,7 +845,7 @@ export function createBlackHoles(ctx: Ctx) {
   }
   Promise.all([Promise.all(([0, 1, 2] as Gas[]).map((kind) => pipe(trace(kind), [HDR, "rgba8unorm"], false, traceLayout))), pipe(DOWN, [HDR]), pipe(UP, [HDR], true), pipe(FINISH, [ctx.format]), pipe(SMALLER, [LIT]), pipe(BLEND, [HDR]),
     grainTile(device, rest), bakePaths(rest).then(async (table) => ({ table, paths: await sendPaths(table) }))])
-    .then(([trace, down, up, finish, smaller, blend, grain, lit]) => { made = { trace, down, up, finish, smaller, blend, grain, ...lit }; })
+    .then(([trace, down, up, finish, smaller, blend, grain, lit]) => { made = { trace, down, up, finish, smaller, blend, grain, ...lit }; wanted?.(); })
     .catch((e) => console.error("black holes:", e));
   function makeGpu() {
     const N = phone ? 1536 : 2048, levels = 6, m = made!;
@@ -876,9 +878,9 @@ export function createBlackHoles(ctx: Ctx) {
   function dropSize() { if (size) { for (const t of [size.sky, size.now, ...size.kept, size.back, ...size.bloom]) t.destroy(); size = null; } }
   // how sharply it is traced: as sharply as its kind allows, and less when a frame takes too long
   let scale = 1, ms = 0, reading = false, held = 0;
-  const sharp = () => Math.min(scale, SHARP[near?.gas ?? 0]);
-  function makeSize(W: number, H: number) {
-    const w = Math.max(2, Math.round(W * sharp())), h = Math.max(2, Math.round(H * sharp()));
+  const sharp = (of = near) => Math.min(scale, SHARP[of?.gas ?? 0]);
+  function makeSize(W: number, H: number, of = near) {
+    const w = Math.max(2, Math.round(W * sharp(of))), h = Math.max(2, Math.round(H * sharp(of)));
     if (size && size.W === W && size.H === H && size.w === w && size.h === h) return size;
     dropSize();
     const g = gpu!;
@@ -901,15 +903,23 @@ export function createBlackHoles(ctx: Ctx) {
     return size;
   }
 
-  // the six pictures of the sky, one a frame, taken again when what they show has changed
-  let face = 0, faceKey = "", faceAt: V3 = [0, 0, 0], have = false;
+  // The six pictures of the sky, one a frame, taken again when what they show has changed. Each costs as much as the
+  // frame's own stars, and a flight to Cygnus X-1 took 73 of them, 37 in the one second from 20,000 to 700 Rs. So:
+  // - Moving the camera changes them only as far as a star in them is near enough to be seen to shift. Beside a
+  //   companion star that is 2,000 Rs, as it was for every hole. With no star of the atlas near (Cygnus X-1 stands
+  //   200 pc from its own), it is a ten-thousandth of a parsec, which shifts a star a tenth of a parsec off by one of
+  //   their pixels.
+  // - The exposure rises all the way in as the hole fills the view. While the camera moves they follow it a quarter
+  //   of a stop at a time, which does not show between the bent sky and the sky beside it in passing; once it holds
+  //   still, a twelfth of a stop, as they always did.
+  let face = 0, faceKey = "", faceAt: V3 = [0, 0, 0], faceLit = 0, have = false, taken = 0;
   function lookRound(enc: GPUCommandEncoder, frame: ArrayBuffer, gx: number, gy: number) {
     const g = gpu!, f = new Float32Array(frame), i = new Uint32Array(frame);
     // [19] exposure, [24] the slider, [25] what colour means, [48] how many stars
-    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows()].join();
-    if (key !== faceKey || len3(sub3(rel, faceAt)) > near!.rs * 2000) {
+    const key = [near!.name, i[24], i[25], i[48] >> 18, ctx.map()?.shows()].join(), lit = Math.log2(f[19]);
+    if (key !== faceKey || Math.abs(lit - faceLit) > (quiet ? 1 / 12 : 1 / 4) || len3(sub3(rel, faceAt)) > Math.max(near!.rs * 2000, near!.alone ? 1e-4 : 0)) {
       if (!faceKey.startsWith(near!.name + ",")) have = false;
-      faceKey = key; faceAt = [...rel] as V3; face = 0;
+      faceKey = key; faceAt = [...rel] as V3; faceLit = lit; face = 0;
     }
     if (face >= 6) return;
     const F = FACES[face], out = frame.slice(0), o = new Float32Array(out);
@@ -936,6 +946,7 @@ export function createBlackHoles(ctx: Ctx) {
       const sp = enc.beginRenderPass({ colorAttachments: [{ view: g.lit[face][l], loadOp: "clear", storeOp: "store" }] });
       sp.setPipeline(g.smaller); sp.setBindGroup(0, g.smallerBG[face][l - 1]); sp.draw(3); sp.end();
     }
+    taken++;
     if (++face === 6) have = true;
   }
 
@@ -945,13 +956,32 @@ export function createBlackHoles(ctx: Ctx) {
   const veil = () => { const m = Math.min(ctx.width(), ctx.height()); return smooth(0.08 * m, 0.24 * m, ringPx()); };
 
   const T0 = performance.now();
+  // What a hole's picture is drawn into, made ahead of its first frame: a flight to a hole asks for it as it sets out.
+  // It is some 370 MB at a large window. Making it took Safari a seventh to a quarter of a second, all in the frame
+  // the hole first showed, late in the flight with the view moving fast; at the start the camera has hardly begun
+  // to move, and the wait is not seen (owner, 2026-12-22)
+  function ahead(T: V3, W: number, H: number) {
+    const h = holeAt(T); if (!h) return;
+    if (!made) { wanted = () => ahead(T, W, H); return; }   // the programs are still being made: as soon as they are
+    wanted = null;
+    gpu ??= makeGpu();
+    if (!size) makeSize(W, H, h);
+  }
+
   // Still frames: how many frames the camera has now held still, what it looked like the frame before, and how long a
   // frame takes. Each still frame looks through a different part of every pixel (the Halton sequence, bases 2 and 3)
-  let quiet = 0, drew = false, pose: number[] = [], posed: Size | null = null, pace = 1 / 60, last = T0, lineFor = NaN;
+  let quiet = 0, drew = false, pose: number[] = [], posed: Size | null = null, lineFor = NaN;
+  // how long a frame takes (smoothed), hole or no hole, and the shortest that has been since the page opened
+  let pace = 1 / 60, last = T0, seen = 0, least = Infinity;
+  // for ?debug: the six pictures taken in the last second or so, and the milliseconds the table's line took to work out
+  let rate = 0, rateAt = T0, lineMs = 0;
   const halton = (i: number, base: number) => { let f = 1, x = 0; for (; i > 0; i = Math.floor(i / base)) { f /= base; x += f * (i % base); } return x; };
   // true while a hole is near enough for its bent light to show. The frame's stars then go to sky() and not the canvas
   function begin(enc: GPUCommandEncoder, frame: ArrayBuffer, gx: number, gy: number, W: number, H: number): GPUTextureView | null {
     void refine();
+    const t = performance.now();
+    pace += (Math.min(Math.max((t - last) / 1000, 1 / 240), 1 / 20) - pace) * 0.1; last = t;
+    if (++seen > 30) least = Math.min(least, pace);
     if (!near || ringPx() < 0.7) return null;
     const { f, r, u } = ctx.basis();
     const to = mul3(rel, -1 / near.rs), d = len3(to), z = dot3(to, f);
@@ -969,9 +999,13 @@ export function createBlackHoles(ctx: Ctx) {
     gpu ??= makeGpu();
     const g = gpu, s = makeSize(W, H);
     if (d < 20000) lookRound(enc, frame, gx, gy);
-    if (d !== lineFor) { lineFor = d; device.queue.writeTexture({ texture: g.rows }, g.table.rows(d), { bytesPerRow: PATHS.LINE * 16 }, [PATHS.LINE, 2]); }
-    const t = performance.now(), was = pose;
-    pace += (Math.min(Math.max((t - last) / 1000, 1 / 240), 1 / 20) - pace) * 0.1; last = t;
+    if (d !== lineFor) {
+      const t0 = performance.now();
+      lineFor = d; device.queue.writeTexture({ texture: g.rows }, g.table.rows(d), { bytesPerRow: PATHS.LINE * 16 }, [PATHS.LINE, 2]);
+      lineMs += (performance.now() - t0 - lineMs) * 0.1;
+    }
+    const was = pose;
+    if (t - rateAt > 1000) { rate = taken * 1000 / (t - rateAt); taken = 0; rateAt = t; }
     pose = [...rel, ...f, ...u, cam.fov];
     quiet = drew && posed === s && pose.every((x, k) => x === was[k]) ? quiet + 1 : 0;
     drew = true; posed = s;
@@ -1016,7 +1050,16 @@ export function createBlackHoles(ctx: Ctx) {
   }
   // after the frame is sent: how long it took, and a coarser trace when that is too long
   function after() {
-    const g = gpu; if (!g?.query || reading) return;
+    const g = gpu; if (!g) return;
+    if (!g.query) {
+      // No clock on the GPU (a browser without timestamp queries): the time between frames is all there is to go by.
+      // That tells when frames are late, not what there is to spare, so the trace only gets coarser, and stays so
+      // until the next hole. Late is under 50 a second and a quarter longer than the shortest the frames have come
+      // since the page opened: a screen, or a phone saving power, that shows 30 a second is not late at 33 ms
+      if (pace > 1 / 50 && pace > least * 1.25 && sharp() > 0.45) { if (++held > 40) { scale = Math.max(0.45, sharp() * 0.8); held = 0; } } else held = 0;
+      return;
+    }
+    if (reading) return;
     reading = true;
     g.qRead!.mapAsync(GPUMapMode.READ).then(() => {
       const t = new BigUint64Array(g.qRead!.getMappedRange().slice(0)); g.qRead!.unmap(); reading = false;
@@ -1038,7 +1081,7 @@ export function createBlackHoles(ctx: Ctx) {
   const width = (h: Hole) => { const km = h.rs / KM_PC * 2; return km < 1e6 ? `${Math.round(km).toLocaleString("en")} km` : `${Math.round(km / 1e6)} million km`; };
   return {
     width: (name: string) => { const h = holes.find((x) => x.name === name); return h ? width(h) : ""; },
-    off, place, move, sync, begin, finish, after, veil,
+    off, place, move, sync, ahead, begin, finish, after, veil,
     // the eye settles to the dark: the stars come up as the hole fills the view, more where no gas outshines them
     lift: () => near ? 1 + (near.gas === 1 ? 0.4 : 1.3) * veil() : 1,
     near: () => near && { hole: near, rs: len3(rel) / near.rs, rel: [...rel] as V3 },
@@ -1082,7 +1125,8 @@ export function createBlackHoles(ctx: Ctx) {
       if (h.gas === 0) return `${size} No gas is seen falling in, so none is drawn.`;
       return `${size} ${h.gas === 1 ? "The hot gas falling in" : "The thin hot gas round it"} is drawn ${TILT_NOTE}, slowed down, in visible colours.`;
     },
-    stats: () => ({ ms: +ms.toFixed(2), scale: sharp(), size: size ? [size.w, size.h] : null, have, still: quiet }),
+    stats: () => ({ ms: +ms.toFixed(2), scale: sharp(), size: size ? [size.w, size.h] : null, have, still: quiet,
+      clock: !!ctx.timed, pictures: +rate.toFixed(1), line: +lineMs.toFixed(2), pace: +(pace * 1000).toFixed(1) }),
     holes: () => holes,
   };
 }

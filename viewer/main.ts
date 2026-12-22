@@ -1395,7 +1395,15 @@ async function main() {
   const circle = (c: V3, r: number, n = 128): V3[] => Array.from({ length: n + 1 }, (_, i) => {
     const a = i / n * 2 * Math.PI; return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a), c[2]] as V3;
   });
-  // ?debug: what the overlay costs, building the ops and painting them (smoothed), and how many ops
+  // ?debug, beside a black hole: how sharply it is traced and whether the GPU has a clock to set that by (without one
+  // the time between frames stands in), how long its trace takes, how often the six pictures of the sky round it are
+  // taken, and what working out the table's line for the camera's distance costs
+  const holeReadout = () => {
+    const n = bh?.near(); if (!n) return "";
+    const s = bh!.stats();
+    if (s.clock === undefined) return "";   // the 1.2 renderer (`?bh=old`) does not tell
+    return `, ${n.hole.name}: traced at ${s.scale.toFixed(2)} (${s.clock ? `GPU clock, ${s.ms.toFixed(1)} ms` : `no GPU clock, ${s.pace.toFixed(1)} ms a frame`}), ${s.pictures.toFixed(0)} sky pictures/s, light paths ${s.line.toFixed(2)} ms`;
+  };
   const ovlMs = { build: 0, paint: 0, ops: 0 };
   (window as any).mwOverlay = ovlMs;
   const overlayEl = document.getElementById("overlay") as HTMLCanvasElement;
@@ -1660,7 +1668,7 @@ async function main() {
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
-      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
+      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)` + holeReadout();
       speedo.setDistance(...(bh!.where() ?? whereText(len3(cam.pos))));
     }
     frameN++;
@@ -2149,6 +2157,7 @@ async function main() {
   // from a mark to a warped point to the whole thing over the last six powers of ten
   function flyToHole(target: V3): boolean {
     const from = off(target), toRel = bh?.arrive(target, from); if (!toRel) return false;
+    bh!.ahead?.(target, canvas.width, canvas.height);   // not in the 1.2 renderer (`?bh=old`)
     anim = null;
     const dT = len3(from), ahead = mul3(forward(), dT < 0.05 ? dT : Math.max(1, dT));
     const decades = Math.abs(Math.log10(dT / len3(toRel)));
