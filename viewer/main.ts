@@ -863,6 +863,17 @@ async function main() {
     if (tgt && (tgt.tagName === "INPUT" || tgt.tagName === "TEXTAREA" || tgt.isContentEditable)) return;
     // ticket #11: the variants are chosen, so the arrow keys and L no longer switch them
     if (e.key === "i") { toggleInfo(); return; }
+    // #101, a prototype: J steps through the takes of GRS 1915+105's jets (off, A, B, C); the address follows, and a line
+    // at the foot of the screen says which one is on for a few seconds
+    if (e.key === "j") {
+      const t = bh?.jets?.next(); if (!t) return;
+      const u = new URL(location.href); u.searchParams.set("jets", t); history.replaceState(null, "", u);
+      let el = document.getElementById("jets-take");
+      if (!el) { el = document.createElement("div"); el.id = "jets-take"; el.style.cssText = "position:fixed;left:50%;bottom:112px;transform:translateX(-50%);font-size:13px;line-height:1.4;white-space:nowrap;color:#cfd3da;pointer-events:none;transition:opacity .6s;z-index:5"; document.body.append(el); }
+      el.textContent = { off: "Jets off", A: "Jets A: the steady beam", B: "Jets B: the steady beam and the bursts that are measured", C: "Jets C: bursts of every size, no steady beam" }[t];
+      el.style.opacity = "1"; clearTimeout((el as any).t); (el as any).t = setTimeout(() => { el!.style.opacity = "0"; }, 3500);
+      return;
+    }
     if (e.key === "k") { structs!.toggleAll(); return; }
     if (e.key === "g") { approachSelected(); return; }
     if (e.key === "/") { e.preventDefault(); (document.querySelector("#search input") as HTMLInputElement).focus(); return; }
