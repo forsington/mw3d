@@ -704,8 +704,17 @@ let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
 const EXP_TOP = 3.44; // the owner, twice: the slider stops at 60 % of 60 % of the first range (10^2 to 10^6)
 // following the camera, by distance from the Sun: at the Sun the bottom of the range (10^2) looks best, pulled far out
-// about 10^2.96 (the owner, 2026-12-19); reached at about 15 kpc
-const cameraExposureD = () => Math.min(Math.pow(10, 2.96), 100 * Math.pow(1 + len3(cam.pos) / 500, 0.64));
+// about 10^2.96 (the owner, 2026-12-19); reached at about 15 kpc, 50,000 light-years. It stopped rising there. Now it
+// goes on, by the same kind of curve, to the top of the slider's range at 200,000 light-years, and holds from there
+// (the owner, 2026-12-23). Up to 50,000 light-years nothing changes.
+const EXP_FAR = 2.96, EXP_FAR_AT = 500 * (Math.pow(10, (EXP_FAR - 2) / 0.64) - 1);   // pc, where the first curve gets to 10^2.96
+const EXP_TOP_AT = 200000 / PC_IN_LY;                                                  // pc
+const cameraExposureD = () => {
+  const d = len3(cam.pos);
+  if (d <= EXP_FAR_AT) return 100 * Math.pow(1 + d / 500, 0.64);
+  const t = Math.min(1, Math.log((1 + d / 500) / (1 + EXP_FAR_AT / 500)) / Math.log((1 + EXP_TOP_AT / 500) / (1 + EXP_FAR_AT / 500)));
+  return Math.pow(10, EXP_FAR + (EXP_TOP - EXP_FAR) * t);
+};
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
