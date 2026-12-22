@@ -50,6 +50,14 @@ _Avoid_: Estimated, approximate, guessed
 A placement whose distance leans on a model of the galaxy because the measurement alone is too uncertain. The object is real; its distance is partly inferred. Always labelled as estimated.
 _Avoid_: Simulated, guessed, low quality
 
+**Allowed error**:
+The error a measured parallax is taken to have: its stated error widened by what is known about how far stated errors fall short. For Gaia 1.3 times the stated error, 2.6 times for a poor fit or a solution Gaia flags, with the uncertainty of the bias correction added; for Hipparcos twice the stated error. It is the atlas's best account of one standard deviation, and what a measured placement is tested with.
+_Avoid_: Stated error (that is the catalogue's own, unwidened), tolerance
+
+**Distance range**:
+The span an object's distance lies in with about two chances in three, as well as that is known. One meaning, two routes: for a measured placement it is 1000 ÷ (parallax ± its allowed error), the range the atlas vouches for; for an estimated placement it is the catalogue's own bounds, the 16th and 84th percentiles of its estimate, which cannot be widened the same way. When the parallax minus its allowed error is not positive the range has no far end. Drawn on every star's card and sheet, from the Sun to twice the distance, so its width shows how sure the distance is.
+_Avoid_: Error bar, confidence interval
+
 ### How the stars are held
 
 **Tile**:
