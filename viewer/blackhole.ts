@@ -726,8 +726,8 @@ export function createBlackHoles(ctx: Ctx) {
   // How sharply it is traced at most, as a share of the screen's pixels, for a hole with no gas, a thin disc and a
   // thick flow. The thick flow is soft and costs the most, so it is traced coarser everywhere. A phone traced 0.6 of
   // its pixels in 1.2 whatever the hole; reading the paths from the table costs less, and that is spent on sharpness
-  // up to where a frame costs what it did (#87 has the measurements)
-  const SHARP = phone ? [1, 0.75, 0.6] : [1, 1, 0.6];
+  // for as long as a frame costs no more than it did (#87 has the measurements)
+  const SHARP = phone ? [1, 0.7, 0.6] : [1, 1, 0.6];
   const STILL = 32;   // how many still frames are laid over each other where the gas holds still
   const holes: Hole[] = [];
   objectsReady.then((o) => {
