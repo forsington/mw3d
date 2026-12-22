@@ -10,11 +10,15 @@ Planned in [1.1](1.1.md) (grilled 2026-12-20): the design pass, phones and table
 
 ## 1.2
 
-Planned in [1.2](1.2.md) (grilled 2026-12-20): the solar system, the speedometer, new objects, maps, a star up close, CI, a video for browsers without WebGPU, a faster first load, and the public post.
+Planned in [1.2](1.2.md) (grilled 2026-12-20): the solar system, the speedometer, new objects, maps, a star up close, CI, a video for browsers without WebGPU, a faster first load, and the public post. The public posts were dropped on 2026-12-22.
 
 ## 1.3
 
-More stars (the about 115 million measured), the shader and memory work, metallicity and age, the decision on estimated distances and theory, black holes up close made sharper and faster, the look (stars as pinpricks of light until you are close, [#80](https://github.com/forsington/milkywayatlas/issues/80)), and fly-to from the star sheet ([#84](https://github.com/forsington/milkywayatlas/issues/84)). See [1.3](1.3.md).
+Planned in [1.3](1.3.md) (grilled 2026-12-22): the look (stars as pinpricks of light until you are close, [#80](https://github.com/forsington/milkywayatlas/issues/80)), black holes up close made sharper and faster, real pictures of four stars and of the Sun in the side panel, fly-to from the star sheet ([#84](https://github.com/forsington/milkywayatlas/issues/84)), and the logo.
+
+## 1.4
+
+Planned in [1.4](1.4.md) (grilled 2026-12-22, built in parallel with 1.3): the about 115 million measured stars, a layer of stars with an estimated placement behind a selector (Verified, + Estimated), streaming without pop-in, and maps of metallicity and age.
 
 ## Later
 
@@ -25,24 +29,23 @@ More stars (the about 115 million measured), the shader and memory work, metalli
 - **Pulsars with a measured parallax** (418 in the ATNF catalogue) and **star-forming regions with radio parallaxes** (about 200, Reid et al. 2019).
 - **The 3D dust map** (Edenhofer et al. 2024), volume-rendered.
 - **Show how different stars are in size.** Filed 2026-12-20. Stars range from red dwarfs a tenth of the Sun's size to supergiants like Betelgeuse, hundreds of times bigger. Find a way to see and compare that, for example the picked star beside the Sun at true scale, or a size scale in the star sheet. The radius each star is drawn at, from its brightness and colour, already exists in the viewer.
-
-- **A logo.** Postponed 2026-12-21: about 30 takes around the jump to lightspeed and an A, from glowing bursts to flat wedges, and none was right. They are kept on the branch `prototype/logo` (`viewer/logos.ts`, drawn on the landing page). Until then the tab has no icon.
+- **A spinning black hole.** Moved out of 1.3 (2026-12-22). A spinning (Kerr) hole: the inner edge of the disc moves in with spin (Bardeen, Press and Teukolsky 1972) and the shadow turns D-shaped (Gralla and Lupsasca 2020, arXiv:1910.12881 and 1910.12873). Published spins exist for some X-ray binaries (Cygnus X-1, GRS 1915+105), each from a model fitted to X-ray spectra; each is checked against its paper before use, and a hole without one stays without spin. The cost: rays round a spinning hole leave their plane, so 1.3's baked table of light paths no longer covers them and each frame costs much more.
+- **Today's real Sun up close.** Parked 2026-12-22; 1.3 shows one static picture in the side panel instead. The prototype is kept on the branch `prototype/sun-today`: the Sun wearing NASA's latest pictures (SDO, STEREO), which the server would fetch from Helioviewer every few hours.
 
 ## New
 
 - **An API.** The pipeline has normalised a lot of data: placements, colours, certainty, names and cross-ids for 16.7 million stars. Offering it could be useful to others.
-- **Other galaxies.** Beyond the stars-only rule, so it needs its own requirements.
+- **Other galaxies.** Beyond the stars-only rule, so it needs its own requirements. The stars of the Magellanic Clouds wait here: [1.4](1.4.md)'s estimated layer leaves them out.
 
 ## More stars
 
-- **More stars than a browser draws at once.** The about 115 million measured stars are [1.3](1.3.md). Beyond them, the full catalogue waits on the modelling decision.
-- **Stars fainter than G 14** under the certainty slider.
+- **More stars than a browser draws at once,** and **stars fainter than G 14:** [1.4](1.4.md).
 
 ## More than measured placements
 
-- **Stars with an estimated placement.**
-- **Model-based distances for uncertain stars.**
-- **A layer of synthetic objects.**
+- **Stars with an estimated placement:** [1.4](1.4.md), in their own labelled layer. The modelling decision was made on 2026-12-22: verified by default, estimates one step away.
+- **Model-based distances for uncertain stars.** 1.4's prototype settles what happens to the certainty slider.
+- **A layer of synthetic objects.** The third step of 1.4's selector (+ Simulated), which 1.4 does not build. It needs its own requirements.
 
 ## More than stars
 
