@@ -498,7 +498,7 @@ export function createBlackHoles(ctx: Ctx) {
     const N = phone ? 1536 : 2048;
     const around = device.createTexture({ size: [N, N, 6], format: ctx.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     const light = device.createBuffer({ size: N * N * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const frame = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const frame = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the take's 48
     const sprites = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     const b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     return {

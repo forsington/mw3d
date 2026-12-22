@@ -18,6 +18,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
+import { createLook, LOOK_FRAME, LOOK_WGSL, LOOK_WORDS } from "./look-prototype";   // #80 prototype, throwaway
 
 type Meta = {
   count: number;
@@ -176,7 +177,7 @@ struct Frame {
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
   drawn: u32, extra: u32, sun: u32, close: u32,     // close: the star drawn by star.ts (#69), or none. issue #28: count = drawn + 2, see starRow
-};
+  // #80 prototype: the take on how stars are drawn${LOOK_FRAME}};
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
 // (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
 // p - (high + low): high + low rounds back to high and the low part is lost (2.7 kpc out a float32 step is about
@@ -185,7 +186,7 @@ struct Frame {
 fn exact(v: vec3f) -> vec3f { return bitcast<vec3f>(bitcast<vec3u>(v) | vec3u(frame.tone >> 31u)); }
 fn fromCam(p: vec3f) -> vec3f { return exact(p - frame.camHigh) - vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w); }
 @group(0) @binding(0) var<uniform> frame: Frame;
-// issue #28: a thread's star row. The first frame.drawn rows of the file (brightest first; fewer on a slow computer),
+${LOOK_WGSL}// issue #28: a thread's star row. The first frame.drawn rows of the file (brightest first; fewer on a slow computer),
 // then one extra star (a selected star past the drawn rows, or none), then the Sun
 const NO_ROW = 0xffffffffu;
 fn starRow(t: u32) -> u32 {
@@ -237,12 +238,44 @@ fn project(p: vec3f) -> vec3f {   // pixel x, y and w (w <= 0: behind)
   return vec3f(px, clip.w);
 }
 
-// one star's light at one place; b in display units
-fn splat(p: vec3f, b: f32, rgb: vec3f, glow: bool, salt: u32) {
+// #80 prototype: one star's light in a take. Faint stars go to the four pixels round them as today; a star bright
+// enough to be seen by itself is the take's point (lookAt), wide enough not to flicker as it crosses the pixels.
+// keep: the share of the star still drawn here, the sprite pass has the rest
+fn splatLook(s: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
+  let point = smoothstep(-0.7, 0.7, log(b / frame.lookKnee));   // from four pixels to the point, over two magnitudes
+  if (point < 1.0 && s.x >= -1.0 && s.y >= -1.0 && s.x <= frame.screen.x && s.y <= frame.screen.y) {
+    let cell = floor(s.xy); let f = s.xy - cell;
+    let x = i32(cell.x); let y = i32(cell.y);
+    let c = rgb * (min(b, frame.lookKnee * 2.1) * keep * (1.0 - point));
+    addPx(x, y, c * (1.0 - f.x) * (1.0 - f.y), salt);
+    addPx(x + 1, y, c * f.x * (1.0 - f.y), salt + 7u);
+    addPx(x, y + 1, c * (1.0 - f.x) * f.y, salt + 13u);
+    addPx(x + 1, y + 1, c * f.x * f.y, salt + 19u);
+  }
+  if (point <= 0.0) { return; }
+  // the glow is drawn out to where it can no longer be seen, and fades to nothing there, so its edge never shows
+  let glare = min(lookGlareReach(b) * pow(keep, 0.3333333), 64.0);
+  let reach = max(frame.lookR + lookBead(b), glare);
+  let lo = vec2i(ceil(s.xy - reach)); let hi = vec2i(floor(s.xy + reach));
+  for (var y = lo.y; y <= hi.y; y++) {
+    for (var x = lo.x; x <= hi.x; x++) {
+      let r = length(vec2f(f32(x), f32(y)) - s.xy);
+      if (r >= reach) { continue; }
+      var L = lookAt(b, r) * keep * point;
+      if (r > frame.lookR + lookBead(b)) { L *= 1.0 - smoothstep(0.6, 1.0, r / glare); }
+      addPx(x, y, rgb * L, salt + u32((y - lo.y) * 131 + (x - lo.x)) * 3u);
+    }
+  }
+}
+
+// one star's light at one place; b in display units. keep: see splatLook
+fn splat(p: vec3f, b0: f32, keep: f32, rgb: vec3f, glow: bool, salt: u32) {
   let s = project(p);
   if (s.z <= 0.0) { return; }
   let margin = 70.0;
   if (s.x < -margin || s.y < -margin || s.x > frame.screen.x + margin || s.y > frame.screen.y + margin) { return; }
+  if (frame.lookId != 0u) { splatLook(s, b0, keep, rgb, salt); return; }
+  let b = b0 * keep;
   var core = b;
   if (glow && b > frame.glowStart) {
     core = frame.glowStart;
@@ -313,7 +346,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       if (k < 64u) {
         // the dot's glow radius at this brightness, as splat() would draw it, so the sprite starts the same size
         let b0 = min(flux0, SPRITE_FLUX) * frame.exposure;   // frozen once the dot is gone, or the glare would swallow the view
-        let gr = select(1.0, min(frame.glowSize * log2(1.0 + (b0 - frame.glowStart) / frame.glowStart) + 1.0, 240.0), b0 > frame.glowStart);
+        let gr = select(1.0, min(frame.glowSize * log2(1.0 + (b0 - frame.glowStart) / frame.glowStart) + 1.0, 240.0), b0 > frame.glowStart && frame.lookId == 0u);
         sprites.items[k] = Sprite(s.xy, flux0, rpx, rgb, sqrt(r2), w, i, gr, 0.0);
         if (w >= 0.999) { return; }
         keep = 1.0 - w;
@@ -337,7 +370,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let p = st.pos * (dd / d);
         let rc = fromCam(p);
         let flux = fsun * dd * dd / max(dot(rc, rc), 1e-12);
-        splat(p, keep * flux * frame.exposure / f32(k), rgb, false, salt + s * 101u);
+        splat(p, flux * frame.exposure / f32(k), keep, rgb, false, salt + s * 101u);
       }
       return;
     }
@@ -353,7 +386,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let dp = length(p);
   if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
   let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
-  splat(p, keep * flux * frame.exposure, rgb, true, salt);
+  splat(p, flux * frame.exposure, keep, rgb, true, salt);
 }
 `;
 
@@ -413,8 +446,22 @@ struct Sprites { count: u32, share: f32, seen: f32, p2: u32, items: array<Sprite
 struct VO { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(1) @interpolate(flat) i: u32 };
 
 fn halfSize(sp: Sprite) -> f32 {
+  if (frame.lookId != 0u) {   // #80 prototype: room for the take's point and glow, and for the disc
+    let b = sp.flux * frame.exposure;
+    return max(max(frame.lookR + lookBead(b), lookGlareReach(b)) * 1.9, 6.0 * frame.lookDpr) + sp.rpx * 2.5;
+  }
   let k = log2(1.0 + sp.flux / 10.0);
   return clamp(24.0 + 30.0 * k, 24.0, 900.0) + sp.rpx * 2.5 + sp.p0 * 2.0;
+}
+// #80 prototype: what the tone pass (the atlas's own curve) makes of this light by itself, as it goes to the screen
+fn lookShow(c: vec3f) -> vec3f {
+  let L = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+  if (L <= 0.0) { return vec3f(0.0); }
+  var o = c * (min(log2(1.0 + 25.0 * L) / log2(26.0), 1.4) / L);
+  let m = max(o.r, max(o.g, o.b));
+  if (m > 1.0) { o = mix(o / m, vec3f(1.0), clamp((m - 1.0) * 0.5, 0.0, 1.0)); }
+  o = clamp(o, vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(o, vec3f(1.0 / 2.4)) - 0.055, 12.92 * o, o <= vec3f(0.0031308));
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> VO {
   var o: VO;
@@ -473,9 +520,19 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   if (sp.id == frame.close) {
     let R = log(max(sp.rpx * sprites.seen / dpr, 1e-9));
     give = smoothstep(log(${TAKE.from}), log(${TAKE.to}), R) * sprites.share;
+    // #80 prototype, take C: the bead stays until the disc is as large as it is, and goes as the drawn star comes (star.ts, drawn())
+    if (frame.lookId == 3u) { give = smoothstep(log(2.5), log(8.0), R) * sprites.share; }
     I += sprites.share * smoothstep(log(0.0002), log(${TAKE.from}), R) * 0.045 * k * exp(-r / (core * 12.0));
   }
   if (give >= 1.0) { return vec4f(0.0); }
+  // #80 prototype: in a take the star is the same shape here as in the splat pass, which still draws its share
+  // (1 - w) of the star's light; this pass adds what is missing from the whole, so the two always make one star
+  let lit = frame.lookId != 0u;
+  var base = vec3f(0.0);
+  if (lit) {
+    let Lr = lookAt(sp.flux * frame.exposure, r);
+    base = (lookShow(sp.rgb * Lr) - lookShow(sp.rgb * (Lr * (1.0 - sp.w)))) * fade * (1.0 - resolved);
+  }
   var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
   if (frame.pad0 == 1u) {
     // lens: four diffraction spikes and a faint halo ring, like a reflector's photograph
@@ -488,7 +545,8 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
     col += vec3f(sp.rgb.r * 0.8, sp.rgb.g, sp.rgb.b * 1.2) * exp(-q * q) * 0.03 * k;
   }
   col *= fade;
-  var out = vec4f(1.0 - exp(-col), 0.0);
+  if (lit) { col = vec3f(0.0); }
+  var out = vec4f(base + 1.0 - exp(-col), 0.0);
   if (resolved > 0.0) {
     let R = max(sp.rpx, 0.5);
     let t = frame.time;
@@ -522,9 +580,9 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       let corona = exp(-h / 0.35) * rays * 0.5;
       let warm = mix(sp.rgb, vec3f(1.0, 0.55, 0.3) * length(sp.rgb), 0.35);   // emission past the edge runs warmer
       let glow = (warm * (spic + prom) * detail + mix(sp.rgb, vec3f(1.0), 0.4) * corona) * resolved;
-      out = vec4f(1.0 - exp(-(col + glow * fade)), 0.0);
+      out = vec4f(base + 1.0 - exp(-(col + glow * fade)), 0.0);
     } else {
-      out = vec4f(1.0 - exp(-col), 0.0);
+      out = vec4f(base + 1.0 - exp(-col), 0.0);
     }
 
     if (r < R + 1.0) {
@@ -563,6 +621,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
     }
   }
+  if (lit) { return out * (1.0 - give); }   // the share is in base already; a disc is only ever drawn at w = 1
   return out * sp.w * (1.0 - give);
 }
 `;
@@ -697,7 +756,7 @@ async function main() {
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const frameBuf = device.createBuffer({ size: 208 + LOOK_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
@@ -729,6 +788,7 @@ async function main() {
   const spriteBG = device.createBindGroup({ layout: spritePipe.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: spriteBuf } }] });
   let closeMode = Number(params.get("close") ?? 2); // 0 off, 1 lens, 2 soft (the owner's pick)
+  const starLook = createLook();   // #80 prototype: the take on how stars are drawn
   let lightBuf: GPUBuffer | null = null;
   let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup;
   let W = 0, H = 0;
@@ -1361,6 +1421,7 @@ async function main() {
   });
   star = createStar({
     device, format, timed: hasTs, sprites: spriteBuf, camPos: () => cam.pos, basis, fov: () => cam.fov, selected: () => selected?.row ?? -1,
+    glare: (R0) => starLook.glare(R0),
     look: async (row) => {
       await pubReady;
       const r: Rec = row === SUN_ROW ? SUN_REC : selected?.row === row && selected.rec ? selected.rec : await (await fetch(`/api/card?row=${row}`)).json();
@@ -1530,9 +1591,10 @@ async function main() {
   }
 
   // ---------- frame ----------
-  const fdata = new ArrayBuffer(208);
+  const fdata = new ArrayBuffer(208 + LOOK_WORDS * 4);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
+  const gpuRaw: number[] = [];   // #80 prototype: each frame's GPU time, for headless timing of the takes
   const t0 = performance.now();
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
@@ -1600,6 +1662,7 @@ async function main() {
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
+    starLook.write(ff, fu, 52, window.devicePixelRatio || 1);
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     star!.update(ff[28]); solar!.update();
@@ -1649,7 +1712,7 @@ async function main() {
         const t = new BigUint64Array(tsRead!.getMappedRange().slice(0));
         tsRead!.unmap(); tsBusy = false;
         const ms = Number(t[1] - t[0]) / 1e6;
-        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); }
+        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); if (gpuRaw.push(ms) > 600) gpuRaw.shift(); }
       });
     }
 
@@ -2492,7 +2555,7 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, look: starLook, gpuRaw, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

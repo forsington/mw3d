@@ -475,6 +475,7 @@ type Ctx = {
   camPos: () => V3; basis: () => { r: V3; u: V3; f: V3 }; fov: () => number;
   selected: () => number;                                  // the selected star's row, or -1
   look: (row: number) => Promise<Star>;
+  glare?: (R0: number) => number;                          // #80 prototype: a take may turn the glare down while the disc is small
 };
 const RSUN_PC = 2.2546e-8, NONE = 0xffffffff, SPRITES = 16 + 64 * 48;
 
@@ -629,7 +630,7 @@ export function createStar(ctx: Ctx) {
     const tint: V3 = [g * Math.max(0.10, pw[0]), g * (0.055 + 0.945 * pw[1]), g * (0.010 + 0.990 * pw[2])];
     const gold = c.map((v, i) => Math.max([0, 0.09, 0.015][i], (0.45 + 0.55 * v) ** (1 + 15 * G.gold))), px1 = H / 1000;
     device.queue.writeBuffer(finalU, 0, new Float32Array([0, 0, 0, alpha, ...mid, W, H, G.hue, dockShare(W, H), 0, sinking, ...gold, rpx,
-      ...G.amp.map((v) => v * take), G.boost, ...G.reach.map((v) => v * px1), G.clear]));
+      ...G.amp.map((v) => v * take * (ctx.glare?.(R0) ?? 1)), G.boost, ...G.reach.map((v) => v * px1), G.clear]));
     if (!alpha) return;
 
     const px = Math.min(scale, Math.sqrt(Q.pixels / (W * H)) * scale), t = makeTarget(gpu, Math.max(16, Math.round(W * px)), Math.max(16, Math.round(H * px)));
