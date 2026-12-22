@@ -49,3 +49,17 @@ _Avoid_: Estimated, approximate, guessed
 **Estimated placement**:
 A placement whose distance leans on a model of the galaxy because the measurement alone is too uncertain. The object is real; its distance is partly inferred. Always labelled as estimated.
 _Avoid_: Simulated, guessed, low quality
+
+### How the stars are held
+
+**Tile**:
+A cube of space and the brightest stars in it that no larger cube above it took, read and drawn brightest first. Every star is in exactly one tile; the tiles form an octree.
+_Avoid_: Chunk, block, cell
+
+**Page**:
+The 8,192 stars of a tile that are read and drawn together; a tile is one or more pages from its start.
+_Avoid_: Batch
+
+**Tile order**:
+The stars of every tile laid end to end, tiles in the order of their index. A star's row in tile order is what the viewer knows it by when it reads tiles; it changes with every build, as a row of `stars.bin` does.
+_Avoid_: Tile row number, star id

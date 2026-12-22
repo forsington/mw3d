@@ -93,6 +93,17 @@ Columns of `stars.parquet`:
 | Merge | One record per star across Gaia and Hipparcos, matched by position and brightness. A measured record wins over an uncertain one; then the smaller allowed error wins. | [#5](https://github.com/forsington/milkywayatlas/issues/5), [#15](https://github.com/forsington/milkywayatlas/issues/15) |
 | Recipe | `recipe.py`: distance, placement, colour, brightness. | [#4](https://github.com/forsington/milkywayatlas/issues/4) |
 
+## Tiles (1.4)
+
+For 1.4's streaming engine ([#100](https://github.com/forsington/milkywayatlas/issues/100)), `build_tiles.py` cuts today's `stars.bin` into an octree of tiles: each keeps the 65,536 brightest stars of its cube that no tile above it took, brightest first, and is read and drawn in pages of 8,192. It writes the tile files, their index, the star types a tile, and the row maps between a row of `stars.bin` and a row in tile order, into a folder named by a hash of its content, and checks on the way that every star is in exactly one tile, that the light of the tiles adds up to the light of the stars (by tile, page and octant), and that the files read back equal the stars. The viewer reads them with `?stars=tiles`; the file's header at the top of `build_tiles.py` says what each file holds.
+
+```sh
+ATLAS_TILES=../data/tiles uv run build_tiles.py     # 16,712,768 stars: 447 tiles, 2,267 pages, 11 levels; 1.5 min, 400 MB
+uv run test_tiles.py                                # the rules, on made-up stars
+```
+
+The viewer's dev server and the card server read the same folder from `ATLAS_TILES` (by default `data/tiles`); the viewer's `/api` goes to `ATLAS_API` (by default the card server on 5178).
+
 ## Three things to know before changing the fetch
 
 - DuckDB keeps every byte it reads from a remote file in memory unless told not to. `fetch_bulk.py` switches that off, limits DuckDB to 4 GB and stops itself if the process holds more than 8 GB. The first run without this held 41 GB and pushed the Mac out of memory.
