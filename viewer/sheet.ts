@@ -3,8 +3,8 @@
 // baseline; then the published values, the source and the links. No tabs. Phones get the same pane, full screen.
 // Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
 // sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
-// 1.3: the small card's fly-to button sits in the head (#84); a star with a real picture shows it beside the drawn
-// star, and the Sun has a sheet of its own, with its picture (#88, pictures.ts).
+// 1.3: the small card's fly-to button sits in the head (#84); a star with a real picture shows either the drawn
+// star or the picture, at a switch, and the Sun has a sheet of its own, with its pictures (#88, pictures.ts).
 
 import { isWhiteDwarf, planetsOf } from "./objects";
 import { pictureOf, type Picture } from "./pictures";
@@ -268,48 +268,68 @@ export function createSheet(ctx: SheetCtx) {
   }
 
   // ---------- the top: the star next to the Sun ----------
-  // A real picture (#88) stands beside the drawn star, a square as tall as the discs' row: the discs then take the
-  // PW pixels left of it. Its credit, the publisher's own wording, sits under it and links to the picture's page.
-  const PW = 204, PH = 126;
+  // A star with a real picture (#88) shows one of two things in the area at the top, never both: the star drawn
+  // beside the Sun, as every other star's sheet has it, or the picture alone, with its credit, the publisher's own
+  // wording, linking to the picture's page. Two words above the area switch between them (the owner, 2026-12-22: the
+  // picture beside the drawing was cramped). The area keeps one height, so nothing under it moves.
+  const OPENS_ON: "picture" | "size" = "picture";   // which of the two a sheet opens on: the one line to change
+  let top: { of: string; on: "picture" | "size" } = { of: "", on: OPENS_ON };   // kept while one star's sheet is redrawn
   // a film plays silently in a loop; with reduced motion asked for, its last frame stands still
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-  // The Sun has several pictures, one in each kind of light. They share the one slot: the line under it names the
-  // light, and its two arrows, or a tap on the picture, step to the next. The one that shows is kept while the sheet
-  // is redrawn.
+  // The Sun has several pictures, one in each kind of light. They share the one place: a line under it names the
+  // light, and the arrows either side of it, or a tap on the picture, step to the next. The one that shows is kept
+  // while the sheet is redrawn.
   let stepped: Picture | null = null, view = 0;
-  const arrow = (d: string) => `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
-  function pictured(discs: string, p: Picture) {
+  const arrow = (d: string) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  function twoStates(drawing: string, p: Picture) {
+    if (top.of !== p.page) top = { of: p.page, on: OPENS_ON };
     const v = p.views?.[view % p.views.length];
     if (v) stepped = p;
+    // the picture is fetched, and the film started, when it first shows
     const media = p.film && !still()
-      ? `<video src="${p.film}" poster="${p.still}" aria-label="${esc(p.alt)}" autoplay loop muted playsinline disablepictureinpicture></video>`
-      : `<img src="${v ? v.still : p.still}" alt="${esc(v ? `${p.alt}. ${v.light}` : p.alt)}" decoding="async">`;
-    const step = v ? `<div class="sh-step"><span aria-live="polite">${esc(v.light)}</span>
-      <button class="prev" title="Previous picture">${arrow("M10 3 5 8l5 5")}</button><button class="next" title="Next picture">${arrow("M6 3l5 5-5 5")}</button></div>` : "";
-    return `<div class="sh-top">${discs}<div class="sh-pic${v ? " steps" : ""}">${media}</div></div>${step}
-      <div class="sh-credit"><a href="${p.page}" target="_blank" rel="noopener">${esc(p.credit)}</a></div>`;
+      ? `<video src="${p.film}" poster="${p.still}" aria-label="${esc(p.alt)}" ${top.on === "picture" ? "autoplay" : `preload="none"`} loop muted playsinline disablepictureinpicture></video>`
+      : `<img src="${v ? v.still : p.still}" alt="${esc(v ? `${p.alt}. ${v.light}` : p.alt)}" decoding="async" loading="lazy">`;
+    const word = (id: "size" | "picture", text: string) => `<button data-top="${id}" aria-pressed="${top.on === id}">${text}</button>`;
+    return `<div class="sh-switch">${word("size", "Size")}${word("picture", "Picture")}</div>
+      <div class="sh-area" data-top="${top.on}">
+        <div class="sh-size">${drawing}</div>
+        <div class="sh-pict">
+          <div class="sh-frame">${v ? `<button class="prev" title="Previous picture">${arrow("M10 3 5 8l5 5")}</button>` : ""}<div class="sh-pic${v ? " steps" : ""}">${media}</div>${v ? `<button class="next" title="Next picture">${arrow("M6 3l5 5-5 5")}</button>` : ""}</div>
+          ${v ? `<div class="sh-light" aria-live="polite">${esc(v.light)}</div>` : ""}
+          <div class="sh-credit"><a href="${p.page}" target="_blank" rel="noopener">${esc(p.credit)}</a></div>
+        </div>
+      </div>`;
   }
-  // after the sheet's markup is in the page: the arrows, the picture and the arrow keys step through the pictures
+  // after the sheet's markup is in the page: the two words switch the area, and the Sun's arrows, its picture and the
+  // arrow keys step through its pictures
   function wire(root: HTMLElement) {
-    const step = root.querySelector<HTMLElement>(".sh-step"), img = root.querySelector<HTMLImageElement>(".sh-pic.steps img");
+    const area = root.querySelector<HTMLElement>(".sh-area");
+    if (!area) return;
+    const words = [...root.querySelectorAll<HTMLButtonElement>(".sh-switch button")], film = area.querySelector("video");
+    for (const t of words) t.addEventListener("click", () => {
+      top.on = t.dataset.top as typeof OPENS_ON;
+      area.dataset.top = top.on;
+      for (const o of words) o.setAttribute("aria-pressed", String(o === t));
+      if (film) { if (top.on === "picture") film.play().catch(() => {}); else film.pause(); }
+    });
+    const img = area.querySelector<HTMLImageElement>(".sh-pic.steps img"), label = area.querySelector(".sh-light");
     const p = stepped, views = p?.views;
-    if (!step || !img || !p || !views) return;
-    const label = step.querySelector("span")!;
+    if (!img || !label || !p || !views) return;
     const load = (i: number) => { const im = new Image(); im.src = views[(i + views.length) % views.length].still; return im; };
     const go = (d: number) => {
       view = (view + d + views.length) % views.length;
       const v = views[view];
-      // the picture and its line change together, once the next picture has arrived: the slot is never empty
+      // the picture and its line change together, once the next picture has arrived: the place is never empty
       load(view).decode().catch(() => {}).then(() => {
         if (views[view] !== v) return;
         img.src = v.still; img.alt = `${p.alt}. ${v.light}`; label.textContent = v.light;
         load(view + d);   // the one after it, ready for the next step
       });
     };
-    step.querySelector(".prev")!.addEventListener("click", () => go(-1));
-    step.querySelector(".next")!.addEventListener("click", () => go(1));
+    area.querySelector(".prev")!.addEventListener("click", () => go(-1));
+    area.querySelector(".next")!.addEventListener("click", () => go(1));
     img.parentElement!.addEventListener("click", () => go(1));
-    step.addEventListener("keydown", (e) => {
+    area.addEventListener("keydown", (e) => {
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
       e.preventDefault(); go(e.key === "ArrowLeft" ? -1 : 1);
     });
@@ -317,21 +337,18 @@ export function createSheet(ctx: SheetCtx) {
   }
   function nextToSun(k: Read, pic: Picture | null) {
     // the two discs to scale, the bigger one D across; no star disc when its size is not known
-    const D = pic ? PH - 26 : 120, w = pic ? PW : W, xSunDisc = w * (pic ? 0.25 : 0.3), xStar = w * (pic ? 0.75 : 0.7);
+    const D = 120, xSunDisc = W * 0.3, xStar = W * 0.7;
     const R = k.R, big = Math.max(1, R ?? 1);
     const dsun = Math.max(1.5, D / big), ds = R === null ? 0 : Math.max(1.5, D * (R / big));
     const star = R === null
       ? `<circle cx="${xStar}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
          <text x="${xStar}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
       : `<circle cx="${xStar}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
-    // beside a picture the name has half the room: a name too long for it gives way to a shorter one of the star's
-    const fits = (t: string) => t.length <= 16;
-    const name = !pic || fits(k.f.title) ? k.f.title : k.f.others.find(fits) ?? k.f.title;
-    const svg = `<svg class="viz" viewBox="0 0 ${w} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
+    const svg = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
       <circle cx="${xSunDisc}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
       <text x="${xSunDisc}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
-      <text x="${xStar}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(name)}</text></svg>`;
-    const discs = pic ? pictured(svg, pic) : svg;
+      <text x="${xStar}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
+    const discs = pic ? twoStates(svg, pic) : svg;
     // one shared axis, × Sun, for size, temperature and light
     const lo = -4, hi = 6, X = (v: number) => 92 + (Math.min(hi, Math.max(lo, Math.log10(v))) - lo) / (hi - lo) * (W - 170);
     const rows: [string, number | null, string][] = [
@@ -393,9 +410,10 @@ export function createSheet(ctx: SheetCtx) {
   // No catalogue places the Sun, so there is no distance, parallax or source to show. zSun: its height over the plane, pc.
   function sunHtml(zSun: number) {
     const fromCentre = Math.hypot(ctx.R0, zSun);
-    const disc = `<svg class="viz" viewBox="0 0 ${PW} ${PH}"><circle cx="${PW / 2}" cy="${PH / 2}" r="${PH * 0.44}" fill="${sunCol}"/></svg>`;
+    // the Sun's disc as wide as it is drawn beside a star no bigger than itself
+    const disc = `<svg class="viz" viewBox="0 0 ${W} 124"><circle cx="${W / 2}" cy="62" r="60" fill="${sunCol}"/></svg>`;
     return `${head(sunCol, "Sun", "")}
-      <section class="sh-sun">${pictured(disc, pictureOf({ sun: true })!)}</section>
+      <section class="sh-sun">${twoStates(disc, pictureOf({ sun: true })!)}</section>
       ${row("Temperature", Kfmt(T_SUN), tempStrip(sunCol))}
       ${row("Brightness at 10 pc", "V 4.83", "")}
       ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true))}`;
