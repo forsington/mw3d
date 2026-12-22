@@ -3,8 +3,11 @@
 // baseline; then the published values, the source and the links. No tabs. Phones get the same pane, full screen.
 // Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
 // sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
+// 1.3: the small card's fly-to button sits in the head (#84); a star with a real picture shows either the drawn
+// star or the picture, at a switch, and the Sun has a sheet of its own, with its pictures (#88, pictures.ts).
 
 import { isWhiteDwarf, planetsOf } from "./objects";
+import { pictureOf, type Picture } from "./pictures";
 
 type Rec = Record<string, any>;
 type Facts = {
@@ -19,6 +22,7 @@ export type SheetCtx = {
   esc: (s: unknown) => string; num: (v: number, d?: number) => string; sig: (v: number, n?: number) => string;
   lyOf: (pc: number) => string; pctStr: (r: number) => string; swatch: (r: Rec) => string;
   T_of: (ci: number) => number; R0: number;
+  fly: string;   // the small card's fly-to button, as markup
 };
 
 // how sure the distance is: 0.1% → 10% → 300% on a log scale, 10% at 57%
@@ -198,11 +202,12 @@ export function createSheet(ctx: SheetCtx) {
     ends: ["0.1%", "300%"], tipText: k.how["How sure"] });
   const sizeStrip = (k: Read) => strip({ lo: 0.01, hi: 1000, log: true, value: k.R ?? undefined, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
     ends: ["1/100", "1,000 × Sun"], tipText: k.how["Size"] });
-  const tempStrip = (r: Rec, k: Read) => {
+  // ci: the star's colour index; none for the Sun itself, which then needs no mark of its own
+  const tempStrip = (col: string, ci?: number, tipText?: string) => {
     // the colours the atlas draws stars in, coolest on the left: orange, white, then blue
     const stops: [string, number][] = []; for (let i = 0; i <= 16; i++) stops.push([swatch({ colour_index: -0.6 + (i / 16) * 5.6 }), (i / 16) * 100]);
-    return strip({ lo: -0.6, hi: 5, flip: true, value: r.colour_index ?? 0.82, grad: stops, dot: k.col, refs: [{ v: 0.82, label: "Sun", colour: "#fff" }],
-      ends: [`${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K, cooler`, `hotter, ${Math.round(T_of(-0.6) / 1000)},000 K`], tipText: k.how["Temperature"] });
+    return strip({ lo: -0.6, hi: 5, flip: true, value: ci ?? 0.82, grad: stops, dot: col, refs: ci === undefined ? [] : [{ v: 0.82, label: "Sun", colour: "#fff" }],
+      ends: [`${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K, cooler`, `hotter, ${Math.round(T_of(-0.6) / 1000)},000 K`], tipText });
   };
   const seenStrip = (r: Rec, k: Read) => strip({ lo: -2, hi: 14, flip: true, value: r.v_mag, shade: [-2, 6.5], dot: k.col, refs: [{ v: 6.5, label: "eye limit" }],
     ends: ["V 14, fainter", "brighter, V −2"], tipText: k.how["Brightness seen from the Sun"] });
@@ -243,37 +248,107 @@ export function createSheet(ctx: SheetCtx) {
       <text x="${cx}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="middle">centre</text>
       <text x="${W - 4}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="end">l ${num((k.l * 180 / Math.PI + 360) % 360, 0)}°, b ${num(k.b * 180 / Math.PI, 0)}°</text></svg>`;
   }
-  function galaxyChart(r: Rec, k: Read) {
-    const H = W / 2, d = Math.hypot(r.x, r.y), local = d < 1500;
+  // sun: the Sun's own sheet, which shows the whole galaxy and the Sun in it
+  function galaxyChart(r: Rec, col: string, fromCentre: number, sun = false) {
+    const H = W / 2, d = Math.hypot(r.x, r.y), local = !sun && d < 1500;
     const ext = local ? Math.max(50, d * 1.6) : 16000;      // half the height, pc
     const cx0 = local ? 0 : ctx.R0, s = (H / 2 - 4) / ext;
     const P = (x: number, y: number) => [W / 2 - y * s, H / 2 + 2 - (x - cx0) * s];  // toward the centre is up
     const [ux, uy] = P(0, 0), [gx, gy] = P(ctx.R0, 0), [sx, sy] = P(r.x, r.y);
     return `<svg class="viz" viewBox="0 0 ${W} ${H + 14}"${tip(local
       ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up.`
-      : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(k.fromCentre)} light-years from the centre.`)}>
+      : `Seen from above the galaxy, its centre in the middle. The ${sun ? "Sun" : "star"} is ${lyOf(fromCentre)} light-years from the centre.`)}>
       <rect x="0.5" y="2.5" width="${W - 1}" height="${H - 1}" rx="8" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.12)"/>
       ${local ? `<line x1="${ux}" y1="${uy}" x2="${ux}" y2="8" stroke="rgba(255,255,255,0.3)" stroke-dasharray="2 3"/><text x="${ux + 5}" y="14" fill="#8c8c8c" font-size="9.5">to the centre</text>`
               : `<circle cx="${gx}" cy="${gy}" r="${15000 * s}" fill="none" stroke="rgba(255,255,255,0.14)"/><circle cx="${gx}" cy="${gy}" r="2" fill="#8c8c8c"/>`}
-      <circle cx="${ux}" cy="${uy}" r="3" fill="none" stroke="${sunCol}" stroke-width="1.2"/>
-      <circle cx="${sx}" cy="${sy}" r="4.5" fill="${k.col}" stroke="#fff" stroke-width="1"/>
+      ${sun ? "" : `<circle cx="${ux}" cy="${uy}" r="3" fill="none" stroke="${sunCol}" stroke-width="1.2"/>`}
+      <circle cx="${sx}" cy="${sy}" r="4.5" fill="${col}" stroke="#fff" stroke-width="1"/>
       <text x="4" y="${H + 12}" fill="#8c8c8c" font-size="10">${local ? "the Sun in the middle" : "the centre in the middle"}</text>
       <text x="${W - 4}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="end">${lyOf(ext * 2)} ly top to bottom</text></svg>`;
   }
 
   // ---------- the top: the star next to the Sun ----------
-  function nextToSun(k: Read) {
+  // A star with a real picture (#88) shows one of two things in the area at the top, never both: the star drawn
+  // beside the Sun, as every other star's sheet has it, or the picture alone, with its credit, the publisher's own
+  // wording, linking to the picture's page. Two words above the area switch between them (the owner, 2026-12-22: the
+  // picture beside the drawing was cramped). The area keeps one height, so nothing under it moves.
+  const OPENS_ON: "picture" | "size" = "picture";   // which of the two a sheet opens on: the one line to change
+  let top: { of: string; on: "picture" | "size" } = { of: "", on: OPENS_ON };   // kept while one star's sheet is redrawn
+  // a film plays silently in a loop; with reduced motion asked for, its last frame stands still
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // The Sun has several pictures, one in each kind of light. They share the one place: a line under it names the
+  // light, and the arrows either side of it, or a tap on the picture, step to the next. The one that shows is kept
+  // while the sheet is redrawn.
+  let stepped: Picture | null = null, view = 0;
+  const arrow = (d: string) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  function twoStates(drawing: string, p: Picture) {
+    if (top.of !== p.page) top = { of: p.page, on: OPENS_ON };
+    const v = p.views?.[view % p.views.length];
+    if (v) stepped = p;
+    // the picture is fetched, and the film started, when it first shows
+    const media = p.film && !still()
+      ? `<video src="${p.film}" poster="${p.still}" aria-label="${esc(p.alt)}" ${top.on === "picture" ? "autoplay" : `preload="none"`} loop muted playsinline disablepictureinpicture></video>`
+      : `<img src="${v ? v.still : p.still}" alt="${esc(v ? `${p.alt}. ${v.light}` : p.alt)}" decoding="async" loading="lazy">`;
+    const word = (id: "size" | "picture", text: string) => `<button data-top="${id}" aria-pressed="${top.on === id}">${text}</button>`;
+    return `<div class="sh-switch">${word("size", "Size")}${word("picture", "Picture")}</div>
+      <div class="sh-area" data-top="${top.on}">
+        <div class="sh-size">${drawing}</div>
+        <div class="sh-pict">
+          <div class="sh-frame">${v ? `<button class="prev" title="Previous picture">${arrow("M10 3 5 8l5 5")}</button>` : ""}<div class="sh-pic${v ? " steps" : ""}">${media}</div>${v ? `<button class="next" title="Next picture">${arrow("M6 3l5 5-5 5")}</button>` : ""}</div>
+          ${v ? `<div class="sh-light" aria-live="polite">${esc(v.light)}</div>` : ""}
+          <div class="sh-credit"><a href="${p.page}" target="_blank" rel="noopener">${esc(p.credit)}</a></div>
+        </div>
+      </div>`;
+  }
+  // after the sheet's markup is in the page: the two words switch the area, and the Sun's arrows, its picture and the
+  // arrow keys step through its pictures
+  function wire(root: HTMLElement) {
+    const area = root.querySelector<HTMLElement>(".sh-area");
+    if (!area) return;
+    const words = [...root.querySelectorAll<HTMLButtonElement>(".sh-switch button")], film = area.querySelector("video");
+    for (const t of words) t.addEventListener("click", () => {
+      top.on = t.dataset.top as typeof OPENS_ON;
+      area.dataset.top = top.on;
+      for (const o of words) o.setAttribute("aria-pressed", String(o === t));
+      if (film) { if (top.on === "picture") film.play().catch(() => {}); else film.pause(); }
+    });
+    const img = area.querySelector<HTMLImageElement>(".sh-pic.steps img"), label = area.querySelector(".sh-light");
+    const p = stepped, views = p?.views;
+    if (!img || !label || !p || !views) return;
+    const load = (i: number) => { const im = new Image(); im.src = views[(i + views.length) % views.length].still; return im; };
+    const go = (d: number) => {
+      view = (view + d + views.length) % views.length;
+      const v = views[view];
+      // the picture and its line change together, once the next picture has arrived: the place is never empty
+      load(view).decode().catch(() => {}).then(() => {
+        if (views[view] !== v) return;
+        img.src = v.still; img.alt = `${p.alt}. ${v.light}`; label.textContent = v.light;
+        load(view + d);   // the one after it, ready for the next step
+      });
+    };
+    area.querySelector(".prev")!.addEventListener("click", () => go(-1));
+    area.querySelector(".next")!.addEventListener("click", () => go(1));
+    img.parentElement!.addEventListener("click", () => go(1));
+    area.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); go(e.key === "ArrowLeft" ? -1 : 1);
+    });
+    img.addEventListener("load", () => load(view + 1), { once: true });
+  }
+  function nextToSun(k: Read, pic: Picture | null) {
     // the two discs to scale, the bigger one D across; no star disc when its size is not known
-    const D = 120, R = k.R, big = Math.max(1, R ?? 1);
+    const D = 120, xSunDisc = W * 0.3, xStar = W * 0.7;
+    const R = k.R, big = Math.max(1, R ?? 1);
     const dsun = Math.max(1.5, D / big), ds = R === null ? 0 : Math.max(1.5, D * (R / big));
     const star = R === null
-      ? `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
-         <text x="${W * 0.7}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
-      : `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
-    const discs = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
-      <circle cx="${W * 0.3}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
-      <text x="${W * 0.3}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
-      <text x="${W * 0.7}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
+      ? `<circle cx="${xStar}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
+         <text x="${xStar}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
+      : `<circle cx="${xStar}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
+    const svg = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
+      <circle cx="${xSunDisc}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
+      <text x="${xSunDisc}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
+      <text x="${xStar}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
+    const discs = pic ? twoStates(svg, pic) : svg;
     // one shared axis, × Sun, for size, temperature and light
     const lo = -4, hi = 6, X = (v: number) => 92 + (Math.min(hi, Math.max(lo, Math.log10(v))) - lo) / (hi - lo) * (W - 170);
     const rows: [string, number | null, string][] = [
@@ -304,29 +379,44 @@ export function createSheet(ctx: SheetCtx) {
       ${ps.map(([n, P, re, me, k, yr, how]) => `<tr><td${tip(how)}>${esc(n)}</td><td class="n">${orbit(P)}</td><td class="n">${size(re)}</td><td class="n">${mass(me, k)}</td><td class="n">${yr ?? ""}</td></tr>`).join("")}</table>`;
   }
 
+  const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
+  // the head: the name, and at its right the small card's fly-to button (#84)
+  const head = (col: string, title: string, sub: string) => `<button class="x" title="Close (Esc)">×</button>
+      <div class="sh-head"><span class="dot" style="background:${col}"></span><div><h2>${esc(title)}</h2>${sub}</div>${ctx.fly}</div>`;
+
   function html(r: Rec) {
     const k = read(r), { f } = k;
-    const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
     const pub = ctx.published(r);
-    return `<button class="x" title="Close (Esc)">×</button>
-      <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
-      ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}</div></div>
-      ${nextToSun(k)}
+    return `${head(k.col, f.title, f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : "")}
+      ${nextToSun(k, pictureOf(r))}
       ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
       ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
         : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}
-      ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(r, k) : "")}
+      ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(k.col, r.colour_index ?? 0.82, k.how["Temperature"]) : "")}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
       ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
       ${row("In the sky", `l ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, b ${num(k.b * 180 / Math.PI, 1)}°`, skyChart(k))}
-      ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k))}
+      ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k.col, k.fromCentre))}
       ${planets(r)}
       <h3>Raw data</h3><div class="sh-rows">${ctx.derived(r, f).map(([l, v, h]) => `<div class="sh-v"${tip(h.replace(/<[^>]+>/g, ""))}><span>${l}</span><b>${v}</b></div>`).join("")}</div>
       ${pub.length ? `<h3>Published values</h3><table class="sh-pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>` : ""}
       <h3>Source</h3><table class="sh-src">${ctx.provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
       <div class="sh-links">${f.links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("")}</div>`;
   }
-  return { html };
+
+  // The Sun's sheet (#88): its drawn disc beside its picture, then what its small card says, with the same charts.
+  // No catalogue places the Sun, so there is no distance, parallax or source to show. zSun: its height over the plane, pc.
+  function sunHtml(zSun: number) {
+    const fromCentre = Math.hypot(ctx.R0, zSun);
+    // the Sun's disc as wide as it is drawn beside a star no bigger than itself
+    const disc = `<svg class="viz" viewBox="0 0 ${W} 124"><circle cx="${W / 2}" cy="62" r="60" fill="${sunCol}"/></svg>`;
+    return `${head(sunCol, "Sun", "")}
+      <section class="sh-sun">${twoStates(disc, pictureOf({ sun: true })!)}</section>
+      ${row("Temperature", Kfmt(T_SUN), tempStrip(sunCol))}
+      ${row("Brightness at 10 pc", "V 4.83", "")}
+      ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true))}`;
+  }
+  return { html, sunHtml, wire };
 }
