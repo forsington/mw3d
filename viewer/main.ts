@@ -19,6 +19,7 @@ import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
 import { TILES, ROWS, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
+import { rangeOf, rangeSvg } from "./range";
 
 type Meta = {
   count: number;
@@ -1872,9 +1873,16 @@ async function main() {
     out.push(["Allowed parallax error", `${num(f.allowed, 4)} mas`, f.gaia
       ? `Stated error ${num(r.parallax_error ?? r.gaia_parallax_error, 4)} mas × ${r.ruwe > 1.4 ? "2.6 (poor fit, RUWE above 1.4)" : "1.3"}, plus 0.007 mas for the uncertainty of the bias.`
       : `Twice the stated Hipparcos error.`]);
-    out.push(["Distance", `${lyOf(f.d)} ly (${sig(f.d, 4)} pc)`, `1000 ÷ ${num(f.plx, 4)} mas.`]);
-    out.push(["Distance range the atlas vouches for", `${lyOf(f.near)} to ${lyOf(f.far)} ly`, `1000 ÷ (parallax ± allowed error). Lopsided: the far end grows faster.`]);
-    if (r.distance_near_pc) out.push(["Range from the stated error alone", `${lyOf(r.distance_near_pc)} to ${lyOf(r.distance_far_pc)} ly`, `1000 ÷ (parallax ± stated error), one standard deviation.`]);
+    const g = rangeOf(r);
+    out.push(["Distance", `${lyOf(f.d)} ly (${sig(f.d, 4)} pc)`, g?.estimated
+      ? `${r.estimate_from === "bailer_jones" ? "Bailer-Jones et al. 2021, photogeometric" : "The catalogue's"} estimate: the parallax alone is not sure enough to place it.`
+      : `1000 ÷ ${num(f.plx, 4)} mas.`]);
+    // GLOSSARY.md, Distance range: one meaning, two routes
+    const span = (a: number, b: number) => Number.isFinite(b) ? `${lyOf(a)} to ${lyOf(b)} ly` : `${lyOf(a)} ly, no far limit`;
+    if (g) out.push([g.estimated ? "Distance range" : "Distance range the atlas vouches for", span(g.near, g.far), g.estimated
+      ? `The estimate's bounds, its 16th and 84th percentiles: the distance lies within them with about two chances in three.`
+      : `1000 ÷ (parallax ± allowed error): the distance lies within it with about two chances in three, as well as the atlas knows. Lopsided: the far end grows faster.${Number.isFinite(g.far) ? "" : " The parallax minus its allowed error is not positive, so nothing bounds it."}`]);
+    if (!g?.estimated && r.distance_near_pc) out.push(["Range from the stated error alone", span(r.distance_near_pc, r.distance_far_pc ?? Infinity), `1000 ÷ (parallax ± stated error), one standard deviation.`]);
     out.push(["How sure", `within ${pctStr(f.rel)}`, `Allowed error ÷ parallax. Drawn at the default slider when 10% or less.`]);
     if (r.colour_index !== undefined) out.push(["Colour index", `${num(r.colour_index, 3)}`, `From ${esc(r.colour_from)}${r.colour_from === "bp_rp" ? " (Gaia BP − RP)" : ""}.`]);
     if (r.temperature_k !== undefined) out.push(["Temperature", r.colour_from === "none" ? "N/A" : tempStr(r), r.colour_from === "none" ? `No colour was measured, so there is nothing to work it out from. Drawn in the Sun's colour.` : `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
@@ -1954,17 +1962,17 @@ async function main() {
   const lumStr = (L: number) => L >= 100 ? `${sig(L, 2)} × Sun` : L >= 1 ? `${L.toFixed(1)} × Sun` : `${sig(L, 2)} × Sun`;
 
   function tagD(r: Rec) {
-    const f = facts(r);
+    const f = facts(r), g = rangeOf(r);
     const L = starSize(r, T_of, f.rel).L;
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2">${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
-      <div class="t2">${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
+      <div class="t2 kind${g?.estimated ? " est" : ""}">${g?.estimated ? "Estimated" : "Measured"}</div>
+      <div class="t2">${lyOf(f.d)} ly</div>${g ? rangeSvg(g, lyOf) : ""}
       <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
       <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
       <div class="t2">${lumStr(L)}</div>
-      <div class="t2 dimmer">${esc(r.catalogue)}</div>
+      <div class="t2 dimmer">${esc(r.catalogue)}${g?.estimated && r.estimate_from === "bailer_jones" ? ", distance from Bailer-Jones 2021" : ""}</div>
       <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 

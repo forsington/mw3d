@@ -1,10 +1,11 @@
 // The star sheet (1.1): one long scrolling pane. On top the star next to the Sun, the two discs to scale and size,
 // temperature and light on one "× Sun" scale; under it one column of values, each with a chart of the same width and
 // baseline; then the published values, the source and the links. No tabs. Phones get the same pane, full screen.
-// Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
-// sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
+// Black and white, except what is drawn in space (the star, the Sun) and the temperature bar (star colour). The
+// distance is drawn with its range, as on the card (range.ts); the band's width says how sure it is.
 
 import { isWhiteDwarf, planetsOf } from "./objects";
+import { rangeOf, rangeSvg } from "./range";
 
 type Rec = Record<string, any>;
 type Facts = {
@@ -20,9 +21,6 @@ export type SheetCtx = {
   lyOf: (pc: number) => string; pctStr: (r: number) => string; swatch: (r: Rec) => string;
   T_of: (ci: number) => number; R0: number;
 };
-
-// how sure the distance is: 0.1% → 10% → 300% on a log scale, 10% at 57%
-export const SURE_STOPS: [string, number][] = [["#3fcf6f", 0], ["#e3d94a", 57], ["#ff4a3a", 100]];
 
 // ---------- size and light, from brightness, colour and distance ----------
 // Bolometric correction BC_V(T): Torres 2010, AJ 140, 1158, Table 1, the polynomials in log T fitted to
@@ -131,9 +129,6 @@ export function drawnSize(r: Rec, T_of: (ci: number) => number, rel: number): Dr
 const W = 340;
 export function createSheet(ctx: SheetCtx) {
   const { esc, num, sig, lyOf, swatch, T_of } = ctx;
-  const pctStr = (r: number) => r < 0.01 ? `${sig(r * 100, 1)}%` : ctx.pctStr(r);
-  // light-years with enough digits to tell the ends of a tight range apart
-  const lyFine = (pc: number, rel: number) => rel >= 0.002 ? lyOf(pc) : (pc * 3.2615637771674333).toLocaleString("en", { maximumSignificantDigits: Math.min(10, Math.ceil(-Math.log10(rel)) + 3) });
   const tip = (t: string) => t ? ` data-tip="${esc(t)}"` : "";
   const sunCol = swatch({ colour_index: 0.82 });
   const xSun = (v: number) => v >= 100 ? sig(v, 2) : v >= 1 ? v.toFixed(1) : v >= 0.01 ? sig(v, 2) : sig(v, 1);
@@ -184,18 +179,11 @@ export function createSheet(ctx: SheetCtx) {
   }
   type Read = ReturnType<typeof read>;
 
-  // the distance range itself is neutral: it shows distance, not error
-  const distStrip = (r: Rec, k: Read) => {
-    const { f } = k;
-    const far = Number.isFinite(f.far) ? f.far : f.d * 4;
-    const lo = f.near - (far - f.near) * 0.04, hi = far + (far - f.near) * 0.04;
-    return strip({ lo, hi, value: f.d, band: [f.near, far], band2: r.distance_near_pc ? [r.distance_near_pc, r.distance_far_pc ?? hi] : undefined,
-      ends: [lyFine(f.near, f.rel), Number.isFinite(f.far) ? `${lyFine(f.far, f.rel)} ly` : "no far limit"], mid: `${lyFine(f.d, f.rel)} ly`,
-      tipText: `${k.how["Distance range the atlas vouches for"] ?? ""} ${k.how["Range from the stated error alone"] ? "The brighter band: " + k.how["Range from the stated error alone"] : ""}` });
+  // the distance and its range, drawn as on the card
+  const distChart = (r: Rec, k: Read) => {
+    const g = rangeOf(r);
+    return g ? `<div${tip(k.how["Distance range"] ?? k.how["Distance range the atlas vouches for"] ?? "")}>${rangeSvg(g, lyOf, W, "viz")}</div>` : "";
   };
-  // how sure: green, sure, to red, unsure, 0.1% to 300% (log), the slider's default at 10%
-  const certStrip = (k: Read) => strip({ lo: 0.001, hi: 3.16, log: true, value: Math.max(0.001, k.f.rel), grad: SURE_STOPS, refs: [{ v: 0.1, label: "10%, the default" }],
-    ends: ["0.1%", "300%"], tipText: k.how["How sure"] });
   const sizeStrip = (k: Read) => strip({ lo: 0.01, hi: 1000, log: true, value: k.R ?? undefined, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
     ends: ["1/100", "1,000 × Sun"], tipText: k.how["Size"] });
   const tempStrip = (r: Rec, k: Read) => {
@@ -312,8 +300,7 @@ export function createSheet(ctx: SheetCtx) {
       <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
       ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}</div></div>
       ${nextToSun(k)}
-      ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
-      ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
+      ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distChart(r, k), k.how["Distance"])}
       ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
         : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}
       ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(r, k) : "")}
