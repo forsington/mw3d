@@ -211,7 +211,8 @@ export function createStructures(ctx: Ctx) {
     if (touching) { touchAt = [e.clientX, e.clientY]; mouse = [e.clientX, e.clientY]; }
   });
   addEventListener("pointermove", (e) => {
-    if (e.pointerType !== "touch") { touching = false; mouse = [e.clientX, e.clientY]; return; }
+    // a mouse over a panel points at nothing in the sky: a tip came up over the star sheet when its fly-to button moved the sky under the pointer (#84)
+    if (e.pointerType !== "touch") { touching = false; if (e.target === ctx.canvas) mouse = [e.clientX, e.clientY]; else away(); return; }
     if (touchAt && Math.hypot(e.clientX - touchAt[0], e.clientY - touchAt[1]) > 12) { touchAt = null; away(); }
   });
   const lift = (e: PointerEvent) => { if (e.pointerType === "touch") { touchAt = null; setTimeout(away, 0); } };
