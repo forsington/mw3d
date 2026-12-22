@@ -12,6 +12,7 @@ A file that is already on disk is skipped, so a stopped run resumes where it lef
     uv run fetch_bulk.py all_source_astrometry_uncertain   # only to top up an earlier fetch
     uv run fetch_bulk.py gaia_source --limit 24      # time the first files
     uv run fetch_bulk.py gaia_source_all --max-output-gb 250 --min-free-gb 150   # 1.4: every brightness
+    uv run fetch_bulk.py ap_xp --max-output-gb 60 --min-free-gb 150   # 1.4: the estimate's bounds, and ages
 
 The filters fetch more than the atlas draws (see WHERE below); build_stars.py applies
 the final cut. Decisions and their reasons: tickets #2, #3, #8, #15 and #95.
@@ -87,9 +88,24 @@ GAIA_SOURCE_ALL_WHERE = f"""
 
 # What 1.4 adds to the columns: DR4's distance estimate, and metallicity with the name of the
 # table it was taken from (teff comes from the same one). GaiaSource has neither the
-# estimate's lower and upper bounds nor an age: those are in Astrophysical_parameters/ApXp, as
-# distance_gspphot_lower, distance_gspphot_upper and age_gspphot, which this table does not read.
+# estimate's lower and upper bounds nor an age: those are in Astrophysical_parameters/ApXp, which
+# the table ap_xp below reads.
 GAIA_SOURCE_ALL_COLUMNS = GAIA_SOURCE_COLUMNS + ", distance_gspphot, mh, ap_origin"
+
+# The distance estimate's bounds and the ages, for 1.4 (ticket #95), to be joined to
+# gaia_source_all on source_id. A row of ApXp is kept if it has any of the values below; about
+# one row in a thousand has none. The estimate the bounds belong to is not read again: it is the
+# distance_gspphot of gaia_source_all, and lies inside them in every row. A lower and an upper
+# bound are the 16 and 84 percent levels; ages are in gigayears. flags_flame is FLAME's flag for
+# quality and processing, needed to read its age right. Seven rows in a thousand have no row in
+# gaia_source_all; the join leaves those out.
+AP_XP_VALUES = """
+    distance_gspphot_lower, distance_gspphot_upper,
+    age_gspphot, age_gspphot_lower, age_gspphot_upper,
+    age_flame, age_flame_lower, age_flame_upper
+"""
+AP_XP_COLUMNS = f"source_id, {AP_XP_VALUES}, flags_flame"
+AP_XP_WHERE = " OR ".join(f"{column.strip()} IS NOT NULL" for column in AP_XP_VALUES.split(","))
 
 NSS_COLUMNS = """
     source_id, solution_type, ra, dec, ra_error, dec_error,
@@ -112,6 +128,7 @@ TABLES = {
     "gaia_source": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_WHERE),
     "gaia_source_uncertain": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_UNCERTAIN_WHERE),
     "gaia_source_all": dict(path="GaiaSource", columns=GAIA_SOURCE_ALL_COLUMNS, where=GAIA_SOURCE_ALL_WHERE),
+    "ap_xp": dict(path="Astrophysical_parameters/ApXp", columns=AP_XP_COLUMNS, where=AP_XP_WHERE),
     "all_source_astrometry": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
                                   where=ALL_SOURCE_WHERE),
     "all_source_astrometry_uncertain": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,

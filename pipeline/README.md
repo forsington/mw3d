@@ -24,13 +24,18 @@ uv run build_stars.py clean                   # optional: delete data/build, 9 G
 
 Every fetch can be stopped and run again; it skips the files it already has. The sizes and times are from the runs of 2026-12-18 and, for the uncertain stars, 2026-12-19. After them, `data/` holds 6.3 GB: 3.1 GB of fetched rows and 3.2 GB of stars.
 
-For 1.4 ([#95](https://github.com/forsington/milkywayatlas/issues/95)) there is one more table. Nothing is built from it yet, and it writes only to `data/gaia_source_all/`:
+For 1.4 ([#95](https://github.com/forsington/milkywayatlas/issues/95)) there are two more tables. Nothing is built from them yet, and each writes only to its own folder, `data/gaia_source_all/` and `data/ap_xp/`:
 
 ```sh
-uv run fetch_bulk.py gaia_source_all --max-output-gb 250 --min-free-gb 150
+uv run fetch_bulk.py gaia_source_all --max-output-gb 250 --min-free-gb 150   # 2,813 files, 202 GB read, 164 GB kept; 62 min at 55 MB/s
+uv run fetch_bulk.py ap_xp --max-output-gb 60 --min-free-gb 150              # 2,000 files, 22 GB read, 23 GB kept; 7 min at 52 MB/s
 ```
 
-It reads the same 2,813 files and keeps every star with a parallax or a distance estimate, at every brightness, with DR4's distance estimate and metallicity added to the columns. Projected from the first 96 files on 2026-12-22: 202 GB read, 1.54 billion of 2.01 billion rows kept, 163 GB on disk at 106 bytes a row, about an hour. The estimate's lower and upper bounds and an age are not in `GaiaSource`; they are in `Astrophysical_parameters/ApXp`, which nothing here fetches yet.
+`gaia_source_all` reads the same files as `gaia_source` and keeps every star with a parallax or a distance estimate, at every brightness, with DR4's distance estimate and metallicity added to the columns: 1,546,659,762 of 2,000,033,276 rows, 992,124,238 of them with an estimate, at 106 bytes a row.
+
+`ap_xp` reads `Astrophysical_parameters/ApXp` for what `GaiaSource` lacks: the estimate's lower and upper bounds, and two ages in gigayears with their bounds, `age_gspphot` and `age_flame`. A lower and an upper bound are the 16 and 84 percent levels. `flags_flame` is the quality flag of the second age. 998,981,564 rows, joined to `gaia_source_all` on `source_id`: every star with an estimate has its row here, with the estimate inside its bounds, and an `age_gspphot`; 521,560,279 have an `age_flame`. 6,857,326 rows have no star in `gaia_source_all`.
+
+Both were fetched on 2026-12-22 and read back: every file opened, every column read, the row counts equal to the manifests', no `source_id` twice. The sizes are file lengths; on disk the two folders stood at 202 GB after the fetch, because a file just written takes more than its length.
 
 `data/all_source_astrometry` was fetched on 2026-12-18, before `gaia_source_uncertain` existed. To top it up instead of fetching it again, run `uv run fetch_bulk.py all_source_astrometry_uncertain` after `prepare`: it reads the same files for the stars `prepare` lists as still missing (42 GB read, 4 min). A fresh run needs only `all_source_astrometry`.
 
