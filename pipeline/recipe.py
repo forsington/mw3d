@@ -72,6 +72,21 @@ def is_measured(parallax, parallax_error, gaia_source_bias, bias, origin, ruwe, 
     return passes_stated_error_test(parallax, parallax_error, gaia_source_bias, origin, ruwe, unreliable) & placed
 
 
+MEASURED, ESTIMATED, LEFT_OUT = 0, 1, 255   # placement_kind's answers; the first two are the bytes of placement.bin
+
+
+def placement_kind(measured, corrected_parallax, estimate_pc):
+    """1.4 (ticket #99): what a star's distance rests on. MEASURED: is_measured says the parallax is
+    good enough alone, and the star is placed at 1000 / (parallax - bias) as before, whatever a
+    catalogue of estimates says about it. ESTIMATED: it is not, but a catalogue gives a distance
+    estimate (in pc, NaN for none) and the corrected parallax is positive, the limit that has held
+    since ticket #15; the star is placed at the estimate. LEFT_OUT: neither."""
+    with np.errstate(invalid="ignore"):
+        estimate = np.asarray(estimate_pc, float)
+        estimated = (estimate > 0) & np.isfinite(estimate) & (np.asarray(corrected_parallax, float) > 0)
+    return np.where(np.asarray(measured, bool), MEASURED, np.where(estimated, ESTIMATED, LEFT_OUT)).astype(np.uint8)
+
+
 def propagate(ra, dec, pmra, pmdec, years=HIP_TO_DR4_YEARS):
     """Step 0 (Hipparcos rows only). Move a position along its proper motion (mas/yr) by `years`."""
     ra2 = ra + pmra * years / 3.6e6 / np.cos(np.radians(dec))

@@ -13,9 +13,12 @@ A file that is already on disk is skipped, so a stopped run resumes where it lef
     uv run fetch_bulk.py gaia_source --limit 24      # time the first files
     uv run fetch_bulk.py gaia_source_all --max-output-gb 250 --min-free-gb 150   # 1.4: every brightness
     uv run fetch_bulk.py ap_xp --max-output-gb 60 --min-free-gb 150   # 1.4: the estimate's bounds, and ages
+    uv run fetch_bulk.py sample_lmc_smc_members      # the thinned sample's three small tables,
+    uv run fetch_bulk.py sample_dr3_neighbourhood    # see build_sample.py
+    uv run fetch_bulk.py sample_all_source_astrometry
 
 The filters fetch more than the atlas draws (see WHERE below); build_stars.py applies
-the final cut. Decisions and their reasons: tickets #2, #3, #8, #15 and #95.
+the final cut. Decisions and their reasons: tickets #2, #3, #8, #15, #95 and #99.
 """
 import argparse
 import ctypes
@@ -124,11 +127,30 @@ NEEDS_BIAS_UNCERTAIN = DATA / "build" / "needs_bias_uncertain.parquet"
 ALL_SOURCE_UNCERTAIN_WHERE = f"source_id IN (SELECT source_id FROM read_parquet('{NEEDS_BIAS_UNCERTAIN}'))"
 ALL_SOURCE_COLUMNS = "source_id, tentative_parallax_bias, parallax, parallax_error"
 
+# The thinned sample (ticket #99, build_sample.py) keeps the stars whose source_id is a multiple of
+# this prime: one star in 53, about 16 million. ESA's archive can apply the same rule, as
+# MOD(source_id, 53) = 0. Its tables go under the sample's own folder:
+#   - who is a member of the Magellanic Clouds, by Gaia's own list
+#   - which DR3 star each DR4 star is, to look it up in catalogues made from DR3
+#   - the bias of the stars that have none in gaia_source, as ALL_SOURCE_WHERE above; build_sample.py lists them
+THIN = 53
+SAMPLE = "sample-1.4"
+SAMPLE_NEEDS_BIAS = DATA / SAMPLE / "work" / "needs_bias.parquet"
+THINNED = f"source_id % {THIN} = 0"
+
 TABLES = {
     "gaia_source": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_WHERE),
     "gaia_source_uncertain": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_UNCERTAIN_WHERE),
     "gaia_source_all": dict(path="GaiaSource", columns=GAIA_SOURCE_ALL_COLUMNS, where=GAIA_SOURCE_ALL_WHERE),
     "ap_xp": dict(path="Astrophysical_parameters/ApXp", columns=AP_XP_COLUMNS, where=AP_XP_WHERE),
+    "sample_lmc_smc_members": dict(path="Performance_verification/LmcSmcMembers", folder=f"{SAMPLE}/fetched/lmc_smc_members",
+                                   columns="source_id, probability_lmc, probability_smc", where=THINNED),
+    "sample_dr3_neighbourhood": dict(path="Cross_match/Dr3Neighbourhood", folder=f"{SAMPLE}/fetched/dr3_neighbourhood",
+                                     columns="source_id, dr3_source_id, angular_distance, magnitude_difference, "
+                                             "proper_motion_propagation, probable_match", where=THINNED),
+    "sample_all_source_astrometry": dict(path="All-source/AllSourceAstrometry", folder=f"{SAMPLE}/fetched/all_source_astrometry",
+                                         columns=ALL_SOURCE_COLUMNS,
+                                         where=f"source_id IN (SELECT source_id FROM read_parquet('{SAMPLE_NEEDS_BIAS}'))"),
     "all_source_astrometry": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
                                   where=ALL_SOURCE_WHERE),
     "all_source_astrometry_uncertain": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
@@ -309,7 +331,7 @@ def main():
     parser.add_argument("--min-free-gb", type=float, help="stop before the disk has less than this free")
     args = parser.parse_args()
 
-    out_dir = DATA / args.table
+    out_dir = DATA / TABLES[args.table].get("folder", args.table)    # a table's own folder, unless it names another
     out_dir.mkdir(parents=True, exist_ok=True)
     listing, files = file_list(args.table)
     (out_dir / "_data_file_sizes.txt").write_text(listing)

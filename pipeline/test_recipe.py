@@ -89,6 +89,23 @@ for hp, v_i, gaia_g, gaia_bp_rp in [(9.4901, 2.52, 8.2348967, 2.8410892),     # 
                                     (3.6295, 0.82, 3.3090527, 1.0445893)]:    # tau Ceti (HIP 8102)
     assert abs(R.g_from_hp(hp, v_i) - gaia_g) < 0.1 and abs(R.colour_from_v_i(v_i) - gaia_bp_rp) < 0.17
 
+# 1.4 (ticket #99): measured, estimated or left out. The parallax decides first, the estimate only after it.
+kind = R.placement_kind([True, True, False, False, False, False, False],
+                        [1.0, 1.0, 0.05, 0.05, -0.02, np.nan, 0.05],
+                        [np.nan, 950.0, 6000.0, np.nan, 6000.0, 6000.0, 0.0])
+assert list(kind) == [R.MEASURED,      # a measured star with no estimate
+                      R.MEASURED,      # and one with an estimate: the measurement wins
+                      R.ESTIMATED,     # too unsure alone, an estimate, a positive corrected parallax
+                      R.LEFT_OUT,      # too unsure alone and no estimate
+                      R.LEFT_OUT,      # an estimate, but the corrected parallax is not positive
+                      R.LEFT_OUT,      # an estimate, but no corrected parallax at all
+                      R.LEFT_OUT]      # an estimate of zero is no estimate
+# The same star through both rules: 1.0 mas at 0.05 is measured, at 0.2 it is placed by its estimate.
+for error, expected in ((0.05, R.MEASURED), (0.2, R.ESTIMATED)):
+    measured = R.is_measured(1.0, error, -0.03, -0.03, "all_source_astrometry", 1.0, False)
+    assert R.placement_kind(measured, 1.03, 1200.0) == expected
+assert (R.MEASURED, R.ESTIMATED) == (0, 1)   # the bytes of placement.bin
+
 if len(sys.argv) > 1:             # colour needs the CIE table
     cmf = np.loadtxt(sys.argv[1], delimiter=",")
     X, Y, Z = (1.0 / ((cmf[:, 0] * 1e-9) ** 5 * np.expm1(6.62607015e-34 * 299792458.0 /
