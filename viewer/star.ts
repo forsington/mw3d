@@ -476,6 +476,7 @@ type Ctx = {
   selected: () => number;                                  // the selected star's row, or -1
   look: (row: number) => Promise<Star>;
   glare?: (R0: number) => number;                          // #80 prototype: a take may turn the glare down while the disc is small
+  hidden?: (row: number) => boolean;                       // #80 prototype, naked eye: this star is not drawn (the Sun in a night sky)
 };
 const RSUN_PC = 2.2546e-8, NONE = 0xffffffff, SPRITES = 16 + 64 * 48;
 
@@ -608,7 +609,7 @@ export function createStar(ctx: Ctx) {
     turn();
     screen = [W, H]; on = false; alpha = 0; ahead = false;
     device.queue.writeBuffer(ctx.sprites, 4, new Float32Array([share, star?.seen ?? 1]));   // for the sprite pass's half of the hand-over
-    if (!gpu || row === NONE || !star) return false;
+    if (!gpu || row === NONE || !star || ctx.hidden?.(row)) return false;
     const cam = ctx.camPos(), rel = [0, 1, 2].map((i) => star!.pos[i] - cam[i]) as V3, d = Math.hypot(...rel), R = star.R * RSUN_PC;
     const { r, u, f: fwd } = ctx.basis(), focal = H / 2 / Math.tan(ctx.fov() / 2), z = dot(rel, fwd);
     if (!(z > 0) || d <= R * 1.001) return false;

@@ -498,7 +498,7 @@ export function createBlackHoles(ctx: Ctx) {
     const N = phone ? 1536 : 2048;
     const around = device.createTexture({ size: [N, N, 6], format: ctx.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     const light = device.createBuffer({ size: N * N * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const frame = device.createBuffer({ size: 256, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the take's 48
+    const frame = device.createBuffer({ size: 320, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 112
     const sprites = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     const b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     return {
@@ -542,7 +542,7 @@ export function createBlackHoles(ctx: Ctx) {
   function lookRound(enc: GPUCommandEncoder, frame: ArrayBuffer, gx: number, gy: number) {
     const g = gpu!, f = new Float32Array(frame), i = new Uint32Array(frame);
     // [19] exposure, [24] the slider, [25] what colour means, [48] how many stars
-    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows()].join();
+    const key = [near!.name, Math.round(Math.log2(f[19]) * 12), i[24], i[25], i[48] >> 18, ctx.map()?.shows(), i[64]].join();   // [64]: #80's naked-eye mode
     if (key !== faceKey || len3(sub3(rel, faceAt)) > near!.rs * 2000) {
       if (!faceKey.startsWith(near!.name + ",")) have = false;
       faceKey = key; faceAt = [...rel] as V3; face = 0;
@@ -557,6 +557,9 @@ export function createBlackHoles(ctx: Ctx) {
       o[c * 4] = x; o[c * 4 + 1] = y; o[c * 4 + 2] = c < 3 ? 0 : n; o[c * 4 + 3] = -z;
     }
     o[20] = o[21] = g.N; o[35] = 1; new Uint32Array(out)[51] = 0xffffffff;   // [51]: the star star.ts draws, in the frame itself only
+    // #80 prototype: the naked-eye mode's glow grid is the frame's own, so these pictures have none ([65], [66]: its
+    // size). The light bent in from outside the view is then the mode's points alone, without the faint stars' glow
+    new Uint32Array(out)[65] = 0; new Uint32Array(out)[66] = 0;
     // these pictures are coarser than the screen, so each of their pixels gathers more sky: evened out, or a seam shows
     o[19] = f[19] * (g.N / (2 * f[21] / 2 * f[35])) ** 2;
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);
