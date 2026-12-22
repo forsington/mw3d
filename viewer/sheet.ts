@@ -5,11 +5,13 @@
 // sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
 
 import { isWhiteDwarf, planetsOf } from "./objects";
+import { placementWord } from "./layers";
 
 type Rec = Record<string, any>;
 type Facts = {
   title: string; others: string[]; links: [string, string][];
   plx: number; allowed: number; rel: number; d: number; near: number; far: number;
+  estimated?: boolean; plxD?: number;   // 1.4 prototype (#99): placed by an estimate, and where the parallax alone puts it
 };
 export type SheetCtx = {
   facts: (r: Rec) => Facts;
@@ -188,6 +190,13 @@ export function createSheet(ctx: SheetCtx) {
   const distStrip = (r: Rec, k: Read) => {
     const { f } = k;
     const far = Number.isFinite(f.far) ? f.far : f.d * 4;
+    // an estimated star: the range its distance may lie in, and where the parallax alone would put it when that is near enough to show
+    if (f.estimated) {
+      const p = f.plxD ?? NaN, shown = Number.isFinite(p) && p > f.near - (far - f.near) * 1.5 && p < far + (far - f.near) * 1.5;
+      const a = Math.min(f.near, shown ? p : f.near), b = Math.max(far, shown ? p : far);
+      return strip({ lo: Math.max(0, a - (b - a) * 0.06), hi: b + (b - a) * 0.06, value: f.d, band: [f.near, far], refs: shown ? [{ v: p, label: "parallax alone" }] : [],
+        ends: [lyOf(f.near), `${lyOf(far)} ly`], mid: `${lyOf(f.d)} ly`, tipText: `${k.how["Range the distance may lie in"] ?? ""} ${k.how["Where the parallax alone puts it"] ?? ""}` });
+    }
     const lo = f.near - (far - f.near) * 0.04, hi = far + (far - f.near) * 0.04;
     return strip({ lo, hi, value: f.d, band: [f.near, far], band2: r.distance_near_pc ? [r.distance_near_pc, r.distance_far_pc ?? hi] : undefined,
       ends: [lyFine(f.near, f.rel), Number.isFinite(f.far) ? `${lyFine(f.far, f.rel)} ly` : "no far limit"], mid: `${lyFine(f.d, f.rel)} ly`,
@@ -310,9 +319,10 @@ export function createSheet(ctx: SheetCtx) {
     const pub = ctx.published(r);
     return `<button class="x" title="Close (Esc)">×</button>
       <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
-      ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}</div></div>
+      ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}
+      ${r.placement ? `<div class="sh-sub lword${f.estimated ? " est" : ""}">${esc(placementWord(!!f.estimated))}</div>` : ""}</div></div>
       ${nextToSun(k)}
-      ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
+      ${row(f.estimated ? "Distance, estimated" : "Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how[f.estimated ? "Distance, estimated" : "Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
       ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
         : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}

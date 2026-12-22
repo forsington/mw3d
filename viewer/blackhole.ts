@@ -39,6 +39,7 @@ type Ctx = {
   // what draws the sky: the same passes that draw the frame, run again for each of the six faces
   splat: GPUComputePipeline; tone: GPURenderPipeline; sprite: GPURenderPipeline;
   stars: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer;
+  layers: GPUBuffer;                            // 1.4 prototype (#99): one word a star, read by the splat shader
   timed: boolean;
   // Star type or some stars singled out: what draws the sky then, and a word for what it shows
   map: () => null | { shows(): string; round(enc: GPUCommandEncoder, to: { N: number; frame: GPUBuffer; light: GPUBuffer; sprites: GPUBuffer }):
@@ -506,7 +507,7 @@ export function createBlackHoles(ctx: Ctx) {
       view: device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       clamp: device.createSampler({ magFilter: "linear", minFilter: "linear" }),
       wrap: device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" }),
-      splatBG: device.createBindGroup({ layout: ctx.splat.getBindGroupLayout(0), entries: [b(0, frame), b(1, ctx.stars), b(2, light), b(3, ctx.colours), b(4, ctx.hues), b(5, sprites)] }),
+      splatBG: device.createBindGroup({ layout: ctx.splat.getBindGroupLayout(0), entries: [b(0, frame), b(1, ctx.stars), b(2, light), b(3, ctx.colours), b(4, ctx.hues), b(5, sprites), b(8, ctx.layers)] }),
       toneBG: device.createBindGroup({ layout: ctx.tone.getBindGroupLayout(0), entries: [b(0, frame), b(1, light)] }),
       spriteBG: device.createBindGroup({ layout: ctx.sprite.getBindGroupLayout(0), entries: [b(0, frame), b(1, sprites)] }),
       query: ctx.timed ? device.createQuerySet({ type: "timestamp", count: 2 }) : null,

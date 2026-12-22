@@ -18,6 +18,8 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
+import { createLayersUI, count as countLayers, drawn as drawnLayers, header as layersHeader, placementWord, rangeBar, readAddress, starsText, foldRel,
+  HEAD as LAYER_HEAD, L, LAYERS_WGSL, STAND_IN, type Hist } from "./layers";
 
 type Meta = {
   count: number;
@@ -207,15 +209,9 @@ struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, i
 struct Sprites { count: atomic<u32>, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
 @group(0) @binding(5) var<storage, read_write> sprites: Sprites;
 /*map:bindings*/
+${LAYERS_WGSL}
 const SPRITE_FADE = 10.0;  // brighter than magnitude -2.5, brighter than any star in the Sun's sky: the dot starts handing over to the sprite
 const SPRITE_FLUX = 100.0; // by magnitude -5 the sprite has it all, so there is no pop
-
-fn pcg(v: u32) -> u32 {
-  let s = v * 747796405u + 2891336453u;
-  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-  return (w >> 22u) ^ w;
-}
-fn rnd(v: u32) -> f32 { return f32(pcg(v)) / 4294967296.0; }
 
 fn addPx(x: i32, y: i32, rgb: vec3f, salt: u32) {
   if (x < 0 || y < 0 || x >= i32(frame.screen.x) || y >= i32(frame.screen.y)) { return; }
@@ -272,6 +268,76 @@ fn splat(p: vec3f, b: f32, rgb: vec3f, glow: bool, salt: u32) {
   addPx(x + 1, y + 1, c * f.x * f.y, salt + 19u);
 }
 
+// 1.4 prototype (#99), the look "soft": a star's light over a few pixels, the same light in all. Five places, each
+// shared between the four pixels round it: the middle and a ring; thirteen for a star bright enough to show its shape
+fn splatPx(s: vec2f, c: vec3f, salt: u32) {
+  if (s.x < -1.0 || s.y < -1.0 || s.x > frame.screen.x || s.y > frame.screen.y) { return; }
+  let cell = floor(s); let f = s - cell;
+  let x = i32(cell.x); let y = i32(cell.y);
+  addPx(x, y, c * (1.0 - f.x) * (1.0 - f.y), salt);
+  addPx(x + 1, y, c * f.x * (1.0 - f.y), salt + 7u);
+  addPx(x, y + 1, c * (1.0 - f.x) * f.y, salt + 13u);
+  addPx(x + 1, y + 1, c * f.x * f.y, salt + 19u);
+}
+fn splatSoft(p: vec3f, b: f32, rgb: vec3f, salt: u32) {
+  let s = project(p);
+  if (s.z <= 0.0) { return; }
+  let w = layerF(8u) * frame.screen.y / 1000.0;
+  if (s.x < -4.0 * w || s.y < -4.0 * w || s.x > frame.screen.x + 4.0 * w || s.y > frame.screen.y + 4.0 * w) { return; }
+  if (b > 0.012) {
+    // bright enough for its shape to be seen: round, thirteen places
+    let c = rgb * (b / 5.44);
+    splatPx(s.xy, c, salt);
+    for (var k = 0u; k < 6u; k++) {
+      let a = f32(k) * 1.0471976;
+      splatPx(s.xy + vec2f(cos(a), sin(a)) * w, c * 0.6, salt + 31u * (k + 1u));
+      splatPx(s.xy + vec2f(cos(a + 0.5236), sin(a + 0.5236)) * (2.0 * w), c * 0.14, salt + 53u * (k + 1u));
+    }
+    return;
+  }
+  let c = rgb * (b / 4.83);
+  splatPx(s.xy, c * 1.61, salt);
+  for (var k = 0u; k < 4u; k++) {
+    let a = f32(k) * 1.5707963 + 0.4;
+    splatPx(s.xy + vec2f(cos(a), sin(a)) * (1.2 * w), c * 0.805, salt + 31u * (k + 1u));
+  }
+}
+
+// 1.4 prototype (#99): one star, or one of the copies that stand in for the 53 a sample star stands for.
+// lum: its flux from one parsec; w: how many stars' light it carries; look: how an estimated star is drawn (0 as any
+// star); own: a number of its own, the same every frame; itself: the sample star, not a copy of it
+fn drawStar(p: vec3f, lum: f32, w: f32, rgb: vec3f, look: u32, lw: u32, salt: u32, own: u32, itself: bool) {
+  let rc = fromCam(p);
+  let one = lum / max(dot(rc, rc), 1e-12) * frame.exposure;   // one star of them, on screen
+  let b = w * one;
+  if (look == 3u) {
+    // Its light along the range its distance may lie in: from the Sun it is as bright wherever on the line it is.
+    // A star bright enough to show by itself is a line, the brighter the finer drawn. A fainter one is one place on
+    // its line: in a crowd that adds up to the same smear
+    let r = layerBounds(lw);
+    var n = 1u;
+    let fine = min(u32(one / max(layerF(11u), layerF(9u))), 32u);   // coarser when frames run slow, as the copies are
+    if (fine > n) {
+      let a = project(p * r.x); let e = project(p * r.y);
+      var len = 24u;
+      if (a.z > 0.0 && e.z > 0.0) { len = u32(length(a.xy - e.xy) / 1.5) + 1u; }
+      n = max(n, min(len, fine));
+    }
+    if (n == 1u && itself) { splat(p, b, rgb, true, salt); return; }   // the star itself stays where its card puts it
+    let j = rnd(own);
+    for (var s = 0u; s < n; s++) {
+      let f = r.x + (r.y - r.x) * (f32(s) + j) / f32(n);
+      let at = p * f;
+      let ra = fromCam(at);
+      splat(at, w * lum * f * f / max(dot(ra, ra), 1e-12) * frame.exposure / f32(n), rgb, n == 1u, salt + s * 101u);
+    }
+    return;
+  }
+  if (look == 1u) { splat(p, b * layerF(7u), rgb, true, salt); return; }
+  if (look == 2u && b > layerF(12u) && b <= frame.glowStart) { splatSoft(p, b, rgb, salt); return; }
+  splat(p, b, rgb, true, salt);
+}
+
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) id: vec3u) {
   let t = id.x + id.y * frame.row;
@@ -279,11 +345,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let i = starRow(t);
   if (i == NO_ROW) { return; }
   let st = stars[i];
-  let q = st.packed >> 24u;
-  if (q > frame.maxQ) { return; }
+  // 1.4 prototype (#99): the layer, the depth and the certainty come from the star's word in layers.bin, not its own byte
+  let lw = layers[LAYER_HEAD + i];
+  if (!layerShown(lw)) { return; }
+  let q = lw & 0xffu;
   let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
   let ci = (st.packed >> 16u) & 0xffu;
-  let rel = pow(10.0, f32(q) / 255.0 * 3.5 - 3.0);
   var rgb = colours[ci].rgb;
   if (frame.certainty == 2u) { rgb = hues[q].rgb; }
   let d = max(length(st.pos), 1e-6);
@@ -320,40 +387,28 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
     }
   }
-  if (frame.certainty == 0u && rel > 0.002) {
-    // light spread over the distance range, uniform in parallax: d' = d / (1 + t rel), t in [-1, 1]
-    let dn = d / (1.0 + rel);
-    let df = select(min(d / (1.0 - rel), 30000.0), 30000.0, rel >= 0.97);
-    let a = project(st.pos * (dn / d)); let b = project(st.pos * (df / d));
-    var k = 1u;
-    if (a.z > 0.0 && b.z > 0.0) { k = clamp(u32(length(a.xy - b.xy) / 1.5) + 1u, 1u, 48u); }
-    else if (a.z > 0.0 || b.z > 0.0) { k = 24u; }
-    k = min(k, 4u);
-    if (k > 1u) {
-      let j = rnd((i * 9781u) ^ frame.seed);
-      for (var s = 0u; s < k; s++) {
-        let t = -1.0 + 2.0 * (f32(s) + j) / f32(k);
-        let dd = min(d / max(1.0 + t * rel, 1e-4), 30000.0);
-        let p = st.pos * (dd / d);
-        let rc = fromCam(p);
-        let flux = fsun * dd * dd / max(dot(rc, rc), 1e-12);
-        splat(p, keep * flux * frame.exposure / f32(k), rgb, false, salt + s * 101u);
-      }
-      return;
-    }
+  // the #9 prototype's two ways of drawing certainty (smeared along the sight line, drifting through the range) are
+  // gone: the look "range" below draws an estimated star's own bounds
+  let rc = fromCam(st.pos);
+  if (d < 1e-5) {
+    if (dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
+    splat(st.pos, keep * pow(10.0, -0.4 * M) * 100.0 / max(dot(rc, rc), 1e-12) * frame.exposure, rgb, true, salt);
+    return;
   }
-  var p = st.pos;
-  if (frame.certainty == 1u && rel > 0.002) {
-    // the star drifts slowly through its distance range and back
-    let t = sin(frame.time * 0.7 + rnd(i * 31u) * 6.2831853);
-    let dd = min(d / max(1.0 + t * rel, 1e-4), 30000.0);
-    p = st.pos * (dd / d);
+  // 1.4 prototype (#99): the stand-in for the full count. Where one star of the 53 this one stands for would show by
+  // itself, 53 of it; where it would not, one with the light of 53 (layers.ts, STAND_IN)
+  let lum = fsun * d * d;
+  let copies = layerCopies(lum / max(dot(rc, rc), 1e-12) * frame.exposure, i);
+  let each = layerEach(copies, i);
+  let look = select(0u, layers[2], (lw & 0x100u) != 0u);
+  if (copies > 1u) {
+    // drawn along its range, a copy reaches as far again as its range is long
+    let r = layerBounds(lw);
+    if (layerOff(rc, layerReach(lw) + select(0.0, d * max(1.0 - r.x, r.y - 1.0) + r.y * layerReach(lw), look == 3u))) { return; }
   }
-  let rc = fromCam(p);
-  let dp = length(p);
-  if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
-  let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
-  splat(p, keep * flux * frame.exposure, rgb, true, salt);
+  for (var c = 0u; c < copies; c++) {
+    drawStar(layerCopy(st.pos, lw, i, c), lum, each * select(1.0, keep, c == 0u), rgb, look, lw, salt + c * 977u, pcg(i * 64u + c + 7919u), c == 0u);
+  }
 }
 `;
 
@@ -365,23 +420,34 @@ struct Pick { at: vec2f, radius: f32, pad: f32 };
 @group(0) @binding(2) var<uniform> pick: Pick;
 @group(0) @binding(3) var<storage, read_write> result: array<atomic<u32>, 2>;
 /*map:bindings*/
+${LAYERS_WGSL}
 
 fn score(i: u32) -> f32 {
   let st = stars[i];
-  if ((st.packed >> 24u) > frame.maxQ) { return 0.0; }
-  let clip = frame.viewProj * vec4f(exact(st.pos - frame.camHigh), 1.0);
-  if (clip.w <= 0.0) { return 0.0; }
-  let ndc = clip.xy / clip.w;
-  let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.screen - 0.5;
-  let dpx = length(px - pick.at);
-  if (dpx > pick.radius) { return 0.0; }
+  let lw = layers[LAYER_HEAD + i];
+  if (!layerShown(lw)) { return 0.0; }
   let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
   /*map:star*/
-  let d = max(length(st.pos), 1e-6);
-  let rc = fromCam(st.pos);
-  let flux = pow(10.0, -0.4 * M) * 100.0 / max(dot(rc, rc), 1e-12);
-  // a star right under the pointer wins over a slightly brighter one a few pixels off
-  return flux / (1.0 + dpx * dpx / (pick.radius * pick.radius * 0.15));
+  let lum = pow(10.0, -0.4 * M) * 100.0;
+  // 1.4 prototype (#99): a copy that stands in for one of the 53 is picked as the sample star it copies
+  let r0 = fromCam(st.pos);
+  let copies = layerCopies(lum / max(dot(r0, r0), 1e-12) * frame.exposure, i);
+  if (copies > 1u && layerOff(r0, layerReach(lw))) { return 0.0; }
+  var best = 0.0;
+  for (var c = 0u; c < copies; c++) {
+    let p = layerCopy(st.pos, lw, i, c);
+    let clip = frame.viewProj * vec4f(exact(p - frame.camHigh), 1.0);
+    if (clip.w <= 0.0) { continue; }
+    let ndc = clip.xy / clip.w;
+    let px = vec2f(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * frame.screen - 0.5;
+    let dpx = length(px - pick.at);
+    if (dpx > pick.radius) { continue; }
+    let rc = fromCam(p);
+    let flux = lum / max(dot(rc, rc), 1e-12);
+    // a star right under the pointer wins over a slightly brighter one a few pixels off
+    best = max(best, flux / (1.0 + dpx * dpx / (pick.radius * pick.radius * 0.15)));
+  }
+  return best;
 }
 
 @compute @workgroup_size(256)
@@ -643,6 +709,7 @@ const cameraExposureD = () => Math.min(Math.pow(10, 2.96), 100 * Math.pow(1 + le
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;
+let layersUI: ReturnType<typeof createLayersUI> | undefined;
 let solar: ReturnType<typeof createSolar> | undefined;
 let maps: ReturnType<typeof createMaps> | undefined;
 let star: ReturnType<typeof createStar> | undefined;
@@ -658,6 +725,8 @@ function relFromSlider(s: number) {
 function qFromRel(rel: number) {
   return Math.max(0, Math.min(255, Math.round((Math.log10(rel) + 3) / 3.5 * 255)));
 }
+// the kept slider as a certainty byte: fully open, every star
+const sliderQ = () => sliderPos >= 100 ? 255 : qFromRel(relFromSlider(sliderPos));
 const STEPS = [1, 2, 5, 10, Infinity];
 // the Neighbourhood view (1.1): where the camera goes and what it looks at, in parsecs from the Sun
 const NEAR_FROM: V3 = [1221, -662, 576], NEAR_AT: V3 = [-250, 150, -40];
@@ -689,7 +758,27 @@ async function main() {
   meta = await (await fetch("/meta.json")).json();
   // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones)
   const IN_FILE = meta.count, N = starsThatFit(device.limits, IN_FILE);
-  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
+  // 1.4 prototype (#99): no star is left out to keep the frame rate, or the faintest depth would be the first to go; when
+  // frames take too long the stand-in for the full count gets coarser instead (grain, below). ?budget=<ms> still forces it
+  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : 1e9);
+  // 1.4 prototype (#99): one word a star after the settings (layers.ts, pipeline/build_layers.py). A data folder without
+  // layers.bin (today's) draws as today: every star in the verified layer with its own certainty byte, no stand-in
+  const layerWords = new Uint32Array(N + 1);
+  const layersBuf = device.createBuffer({ size: (LAYER_HEAD + N + 1) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  let hasLayers = false, standsFor = 1, layerHist: Hist | null = null, grain = STAND_IN.grain;
+  readAddress();
+  try {
+    const [info, res] = await Promise.all([fetch("/layers.json").then((r) => r.ok ? r.json() : null),
+      fetch("/layers.bin", N < IN_FILE ? { headers: { Range: `bytes=0-${N * 4 - 1}` } } : undefined)]);
+    if (info && res.ok) {
+      layerWords.set(new Uint32Array(await res.arrayBuffer()).subarray(0, N));
+      device.queue.writeBuffer(layersBuf, LAYER_HEAD * 4, layerWords);
+      hasLayers = true; standsFor = info.standsFor; layerHist = countLayers(layerWords, N);
+      sliderPos = 100;   // the selector hides the estimated stars now; the slider starts open
+    }
+  } catch (e) { console.error(e); }
+  if (!hasLayers) { L.thin = 0; L.step = 0; L.slider = "kept"; }
+  (window as any).mwLayers = { L, has: () => hasLayers, grain: () => grain, loaded: () => loaded, held: N, gpuMs: () => gpuMs };   // for headless checks
   const starBuf = device.createBuffer({ size: (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
@@ -742,7 +831,8 @@ async function main() {
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
-      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }] });
+      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } },
+      { binding: 8, resource: { buffer: layersBuf } }] });
     meterBG = device.createBindGroup({ layout: meterPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } },
       { binding: 2, resource: { buffer: histBuf } }] });
@@ -790,13 +880,16 @@ async function main() {
     const base = off / 16;
     const dv = new DataView(rec.buffer, rec.byteOffset, rec.byteLength);
     for (let i = 0; i < rec.length / 16; i++) {
-      const q = rec[i * 16 + 15]; qArr[base + i] = q; qHist[q]++;
+      let q = rec[i * 16 + 15];
+      if (hasLayers) q = layerWords[base + i] & 255; else layerWords[base + i] = q;
+      qArr[base + i] = q; qHist[q]++;
       const x = dv.getFloat32(i * 16, true), y = dv.getFloat32(i * 16 + 4, true), z = dv.getFloat32(i * 16 + 8, true);
       const mx = Math.floor((x / MAP_R + 1) * 0.5 * MAP_N), my = Math.floor((1 - y / MAP_R) * 0.5 * MAP_N);
       if (mx >= 0 && mx < MAP_N && my >= 0 && my < MAP_N) mapBins[my * MAP_N + mx]++;
       const db = Math.floor((Math.log10(Math.hypot(x, y, z) * PC_IN_LY) - DIST_LO) / DIST_STEP);
       if (db >= 0 && db < DIST_N) distBins[db]++;
     }
+    if (!hasLayers) device.queue.writeBuffer(layersBuf, (LAYER_HEAD + base) * 4, layerWords, base, rec.length / 16);
     loaded = (off + rec.length) / 16;
     updateCertaintyCount();
   }, IN_FILE * 16);
@@ -1136,8 +1229,8 @@ async function main() {
 
   function certaintyLabel() {
     if (look.slider === "steps") return "";
-    if (sliderPos >= 100) return "Every star with a positive parallax";
-    if (Math.abs(sliderPos - 90) < 0.25) return "Measured only: error up to 10%"; // owner's call 2026-12-19; the % since 1.1
+    if (sliderPos >= 100) return hasLayers ? "Every star" : "Every star with a positive parallax";
+    if (Math.abs(sliderPos - 90) < 0.25 && !hasLayers) return "Measured only: error up to 10%"; // owner's call 2026-12-19; the % since 1.1
     const pct = relFromSlider(sliderPos) * 100;
     return `Distance error up to ${pct < 2 ? pct.toFixed(1) : Math.round(pct)}%`;
   }
@@ -1150,6 +1243,8 @@ async function main() {
     return prefixHist.h;
   }
   function drawnCount() {
+    // 1.4 prototype (#99): what the selector, the depth and the slider draw, as the full set would hold it
+    if (layerHist) return drawnLayers(layerHist, sliderQ()) * standsFor;
     const mq = qFromRel(relFromSlider(sliderPos)), h = drawnHist();
     let n = 0; for (let q = 0; q <= mq; q++) n += h[q];
     return n;
@@ -1158,7 +1253,8 @@ async function main() {
     const el = document.querySelector("#certainty .count");
     const lab = document.querySelector("#certainty .lab");
     if (lab) lab.textContent = certaintyLabel();
-    if (el) el.textContent = `${(drawnCount() / 1e6).toFixed(2)} million stars`;
+    if (el) el.textContent = hasLayers ? starsText(drawnCount()) : `${(drawnCount() / 1e6).toFixed(2)} million stars`;
+    layersUI?.say();
     const infoDrawn = document.getElementById("info-drawn");
     if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
     const infoLimit = document.getElementById("info-limit");
@@ -1170,6 +1266,7 @@ async function main() {
   function buildCertainty() {
     const box = document.getElementById("certainty")!;
     box.innerHTML = "";
+    box.classList.toggle("hidden", L.slider !== "kept");   // 1.4 prototype (#99): folded into the selector, or gone
     if (look.slider === "steps") {
       for (const s of STEPS) {
         const b = document.createElement("button");
@@ -1357,7 +1454,7 @@ async function main() {
   });
   bh = createBlackHoles({
     device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight, loaded: () => loaded,
-    splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs, map: () => maps ?? null,
+    splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, layers: layersBuf, timed: hasTs, map: () => maps ?? null,
   });
   star = createStar({
     device, format, timed: hasTs, sprites: spriteBuf, camPos: () => cam.pos, basis, fov: () => cam.fov, selected: () => selected?.row ?? -1,
@@ -1601,6 +1698,14 @@ async function main() {
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
     device.queue.writeBuffer(frameBuf, 0, fdata);
+    // 1.4 prototype (#99): the selector, the depth, the look and the stand-in. When frames take too long the stand-in gets
+    // coarser (fewer copies of a star, each carrying more light); no star is dropped
+    if (frameN % 20 === 19 && hasLayers) {
+      // the picture before the pace: only under about 25 frames a second
+      const ms = hasTs ? gpuMs : intervals.reduce((a, b) => a + b, 0) / intervals.length, slow = hasTs ? 36 : 44, fine = hasTs ? 24 : 30;
+      if (ms > slow) grain = Math.min(grain * 1.35, 0.08); else if (ms < fine) grain = Math.max(grain / 1.3, STAND_IN.grain);
+    }
+    device.queue.writeBuffer(layersBuf, 0, layersHeader(sliderQ(), grain, standsFor));
 
     star!.update(ff[28]); solar!.update();
     const enc = device.createCommandEncoder();
@@ -1761,9 +1866,14 @@ async function main() {
     const title = iau?.label ?? bayer[0]?.label ?? informal[0]?.label ?? id;
     const plx = r.parallax_used as number;
     const allowed = (r.parallax_allowed_error ?? (r.allowed_relative_error * plx)) as number;
-    const rel = allowed / plx;
     const d = r.distance_pc as number;
-    const near = 1000 / (plx + allowed), far = allowed < plx ? 1000 / (plx - allowed) : Infinity;
+    // 1.4 prototype (#99): an estimated star is placed at its estimate, its range is the estimate's bounds, and how sure
+    // it is half that range over the estimate. Where the parallax alone would put it is kept beside
+    const estimated = r.placement === "estimated";
+    const near = estimated ? r.estimate_lower_pc as number : 1000 / (plx + allowed);
+    const far = estimated ? r.estimate_upper_pc as number : allowed < plx ? 1000 / (plx - allowed) : Infinity;
+    const rel = estimated ? (far - near) / (2 * d) : allowed / plx;
+    const plxD = estimated ? r.parallax_distance_pc as number : NaN;
     const others = [...(iau ? bayer : bayer.slice(1)), ...informal].map((n) => n.label);
     if (gaia && r.hip) others.push(`HIP ${r.hip}`);
     if (!gaia && r.source_id) others.push(`Gaia DR4 ${r.source_id}`);
@@ -1771,7 +1881,7 @@ async function main() {
     const links: [string, string][] = [];
     if (r.source_id) links.push(["Gaia DR4 record (ESA archive)", `https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(`SELECT * FROM gaiadr4.gaia_source WHERE source_id = ${r.source_id}`)}`]);
     if (r.hip) links.push(["Hipparcos record, new reduction (VizieR)", `https://vizier.cfa.harvard.edu/viz-bin/VizieR-5?-source=I/311/hip2&HIP=${r.hip}`]);
-    return { names, iau, bayer, informal, gaia, id, title, plx, allowed, rel, d, near, far, others, links };
+    return { names, iau, bayer, informal, gaia, id, title, plx, allowed, rel, d, near, far, others, links, estimated, plxD };
   }
 
   // [label, value, error, unit, note]
@@ -1819,10 +1929,18 @@ async function main() {
     out.push(["Allowed parallax error", `${num(f.allowed, 4)} mas`, f.gaia
       ? `Stated error ${num(r.parallax_error ?? r.gaia_parallax_error, 4)} mas × ${r.ruwe > 1.4 ? "2.6 (poor fit, RUWE above 1.4)" : "1.3"}, plus 0.007 mas for the uncertainty of the bias.`
       : `Twice the stated Hipparcos error.`]);
+    if (f.estimated) {
+      const from = r.estimate_from === "bailer_jones" ? "Bailer-Jones et al. 2021, photogeometric" : "Gaia DR4, distance_gspphot";
+      out.push(["Distance, estimated", `${lyOf(f.d)} ly (${sig(f.d, 4)} pc)`, `${from}: from the parallax, the star's colour and brightness, and a model of the galaxy. The parallax alone is too unsure.`]);
+      out.push(["Range the distance may lie in", `${lyOf(f.near)} to ${lyOf(f.far)} ly`, `The estimate's lower and upper bound, its 16 and 84 percent levels.`]);
+      out.push(["Where the parallax alone puts it", `${lyOf(f.plxD)} ly`, `1000 ÷ ${num(f.plx, 4)} mas, with an allowed error of ${pctStr(f.allowed / f.plx)}.`]);
+      out.push(["How sure", `within ${pctStr(f.rel)}`, `Half the range over the estimate.`]);
+    } else {
     out.push(["Distance", `${lyOf(f.d)} ly (${sig(f.d, 4)} pc)`, `1000 ÷ ${num(f.plx, 4)} mas.`]);
     out.push(["Distance range the atlas vouches for", `${lyOf(f.near)} to ${lyOf(f.far)} ly`, `1000 ÷ (parallax ± allowed error). Lopsided: the far end grows faster.`]);
     if (r.distance_near_pc) out.push(["Range from the stated error alone", `${lyOf(r.distance_near_pc)} to ${lyOf(r.distance_far_pc)} ly`, `1000 ÷ (parallax ± stated error), one standard deviation.`]);
     out.push(["How sure", `within ${pctStr(f.rel)}`, `Allowed error ÷ parallax. Drawn at the default slider when 10% or less.`]);
+    }
     if (r.colour_index !== undefined) out.push(["Colour index", `${num(r.colour_index, 3)}`, `From ${esc(r.colour_from)}${r.colour_from === "bp_rp" ? " (Gaia BP − RP)" : ""}.`]);
     if (r.temperature_k !== undefined) out.push(["Temperature", r.colour_from === "none" ? "N/A" : tempStr(r), r.colour_from === "none" ? `No colour was measured, so there is nothing to work it out from. Drawn in the Sun's colour.` : `From the colour index, by a colour-temperature fit; drawn as a black body at this temperature.`]);
     if (r.v_mag !== undefined) out.push(["Brightness seen from the Sun", `V ${num(r.v_mag, 2)}`, `From ${esc(r.v_from)}${r.v_from === "g_and_colour" ? " (G converted with the colour)" : ""}. No dust correction.`]);
@@ -1839,6 +1957,7 @@ async function main() {
 
   function provenance(r: Rec, f: ReturnType<typeof facts>) {
     const rows: [string, string][] = [["Catalogue", esc(r.catalogue)], ["Record", esc(f.id)]];
+    if (f.estimated) rows.push(["Distance estimate", r.estimate_from === "bailer_jones" ? "Bailer-Jones et al. 2021, photogeometric (CC BY 4.0)" : "Gaia DR4, distance_gspphot"]);
     if (r.astrometry_origin) rows.push(["Astrometry from", esc(r.astrometry_origin)]);
     if (r.unreliable_astrometry) rows.push(["Flag", "Gaia marks this astrometry unreliable"]);
     for (const n of f.names) rows.push([n.label, `${esc(n.source)}${n.id ? `, ${esc(n.id)}` : ""}`]);
@@ -1902,16 +2021,18 @@ async function main() {
 
   function tagD(r: Rec) {
     const f = facts(r);
-    const L = starSize(r, T_of, f.rel).L;
+    const light = starSize(r, T_of, f.rel).L;
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2">${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>
+      ${hasLayers ? `<div class="t2 lword${f.estimated ? " est" : ""}">${esc(placementWord(f.estimated))}</div>` : ""}
+      ${f.estimated && L.card === "bar" ? `<div class="t2">${lyOf(f.d)} ly</div>${rangeBar(f.near, f.d, f.far, lyOf)}`
+        : `<div class="t2">${lyOf(f.d)} ly <span class="dimmer">(${lyOf(f.near)} to ${lyOf(f.far)})</span></div>`}
       <div class="t2">${certBar(f.rel).replace('class="cert"', 'class="cert mini"')}<span class="dimmer">within ${pctStr(f.rel)}</span></div>
       <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
       <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
-      <div class="t2">${lumStr(L)}</div>
-      <div class="t2 dimmer">${esc(r.catalogue)}</div>
+      <div class="t2">${lumStr(light)}</div>
+      <div class="t2 dimmer">${esc(r.catalogue)}${f.estimated ? `, distance from ${r.estimate_from === "bailer_jones" ? "Bailer-Jones 2021" : "Gaia's own estimate"}` : ""}</div>
       <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
   }
 
@@ -2074,8 +2195,14 @@ async function main() {
   }
 
   function widenTarget(row: number): number | null {
+    if (hasLayers && layerWords[row] & 0x100) {
+      const depth = ((layerWords[row] >> 9) & 3) as 0 | 1 | 2;
+      if (depth > L.depth) L.depth = depth;
+      layersUI?.setStep(1);
+    }
+    if (L.slider !== "kept") return null;
     const q = qArr[row];
-    if (q <= qFromRel(relFromSlider(sliderPos))) return null;
+    if (q <= sliderQ()) return null;
     let v = sliderPos;
     while (v < 100 && qFromRel(relFromSlider(v)) < q) v += 0.5;
     return v;
@@ -2196,7 +2323,8 @@ async function main() {
     { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
     { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } },
     { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
-    { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } }] });
+    { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: "storage" } },
+    { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: "read-only-storage" } }] });
   const pickLayout = device.createPipelineLayout({ bindGroupLayouts: [pickBGL] });
   const pickBest = device.createComputePipeline({ layout: pickLayout, compute: { module: pickModule, entryPoint: "best" } });
   const pickWhich = device.createComputePipeline({ layout: pickLayout, compute: { module: pickModule, entryPoint: "which" } });
@@ -2205,9 +2333,10 @@ async function main() {
   const pickRead = device.createBuffer({ size: 8, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   const pickBG = device.createBindGroup({ layout: pickBGL, entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
-    { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
+    { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } },
+    { binding: 8, resource: { buffer: layersBuf } }] });
   // 1.2 (#67): Star type and the colour-brightness chart
-  maps = createMaps({ device, format, common: COMMON, splat: SPLAT, pick: PICK, frame: frameBuf, stars: starBuf, sprites: spriteBuf,
+  maps = createMaps({ device, format, common: COMMON, splat: SPLAT, pick: PICK, frame: frameBuf, stars: starBuf, sprites: spriteBuf, layers: layersBuf,
     colours: colourBuf, hues: hueBuf, pickAt: pickUni, pickOut: pickRes, held: N, inFile: IN_FILE, temperature: meta.colours, toast,
     starsColoured: () => { if (certaintyColour) setErrorColours(false); }, errorColours: () => certaintyColour });
   type Figure = ReturnType<NonNullable<typeof structs>["onLine"]>;
@@ -2390,7 +2519,8 @@ async function main() {
     const t = e.target as Node;
     // the maps are the key to the colours in the view, so on a wide screen they stay open while you look around
     if (t === canvas && !mapsEl.classList.contains("hidden") && !matchMedia("(max-width: 700px)").matches) return;
-    if (![menuEl, placesEl, mapsEl, ctlEl, menuBtn, placesBtn, mapsBtn].some((x) => x.contains(t))) closePanels();
+    // 1.4 prototype (#99): a take is switched with the menu open, to see it change
+    if (![menuEl, placesEl, mapsEl, ctlEl, menuBtn, placesBtn, mapsBtn, document.getElementById("takes")!].some((x) => x.contains(t))) closePanels();
   });
   addEventListener("keydown", (e) => { if (e.key === "Escape") closePanels(); });
   document.getElementById("colourbtn")!.onclick = () => setErrorColours(!certaintyColour);
@@ -2492,7 +2622,24 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  // 1.4 prototype (#99): from the Sun toward the galaxy's centre at an even pace, stopping 1,000 light-years short of it.
+  // Any touch of the view stops it, as it stops a view's flight
+  function flyCentre() {
+    const centre: V3 = [R0, 0, -ZSUN], dir = norm3(centre);
+    closeCard(); structs?.escape(); solar?.release();
+    document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.classList.remove("on"));
+    flight = null; cam.fov = 60 * Math.PI / 180; cam.pos = [0, 0, 0]; lookAt(centre);
+    anim = { t0: performance.now(), dur: 32000, from: [0, 0, 0], to: mul3(dir, len3(centre) - 300), lookFrom: centre, lookTo: centre, centre: [0, 0, 0], k: 1e7 };
+  }
+  const layersChanged = () => { buildCertainty(); if (selected?.rec && !more) renderCard(); };
+  (window as any).mwLayers.changed = () => { layersUI!.render(); layersChanged(); };   // for headless checks
+  layersUI = createLayersUI({
+    changed: layersChanged,
+    stars: (step) => layerHist ? drawnLayers(layerHist, sliderQ(), step) * standsFor : drawnCount(),
+    view: (v) => { if (v === "centre") flyCentre(); else go(v); },
+  });
+  if (!hasLayers) for (const id of ["takes", "lsel-dock", "lsel-menu", "lsel-sky"]) document.getElementById(id)!.classList.add("hidden");
+  (window as any).mw = { flyCentre, layersUI, get anim() { return anim; }, get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

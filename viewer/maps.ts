@@ -140,6 +140,7 @@ type Host = {
   device: GPUDevice; format: GPUTextureFormat;
   common: string; splat: string; pick: string;          // main.ts's shaders, with their marks
   frame: GPUBuffer; stars: GPUBuffer; sprites: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer; pickAt: GPUBuffer; pickOut: GPUBuffer;
+  layers: GPUBuffer;                                   // 1.4 prototype (#99): one word a star, read by main.ts's shaders
   held: number; inFile: number;                        // how many stars this device holds, and the file has
   temperature: number[][];                             // meta.json's colours over BP-RP -0.6 to 5
   starsColoured(): void;                               // Temperature or Star type was picked: the distance error's colours give way
@@ -166,7 +167,7 @@ export function createMaps(h: Host) {
   const group = (p: GPUPipelineBase, buffers: Record<number, GPUBuffer>) => device.createBindGroup({ layout: p.getBindGroupLayout(0),
     entries: Object.entries(buffers).map(([binding, buffer]) => ({ binding: Number(binding), resource: { buffer } })) });
   const splatGroup = (p: GPUComputePipeline, to: GPUBuffer, frame = h.frame, sprites = h.sprites) =>
-    group(p, { 0: frame, 1: h.stars, 2: to, 3: h.colours, 4: h.hues, 5: sprites, 6: ofBuf!, 7: setBuf });
+    group(p, { 0: frame, 1: h.stars, 2: to, 3: h.colours, 4: h.hues, 5: sprites, 6: ofBuf!, 7: setBuf, 8: h.layers });
   // #76: the pictures of the sky all round that a black hole bends: the same map, drawn for another frame
   let side: null | { light: GPUBuffer | null; splat: GPUBindGroup; tone: GPUBindGroup | null; by: GPUComputePipeline } = null;
 
@@ -391,7 +392,7 @@ export function createMaps(h: Host) {
       if (!picks) {
         const code = hook(h.pick, PICK_HOOKS);
         picks = ["best", "which"].map((e) => { const pipe = compute(code, e);
-          return { pipe, bg: group(pipe, { 0: h.frame, 1: h.stars, 2: h.pickAt, 3: h.pickOut, 6: ofBuf!, 7: setBuf }) }; });
+          return { pipe, bg: group(pipe, { 0: h.frame, 1: h.stars, 2: h.pickAt, 3: h.pickOut, 6: ofBuf!, 7: setBuf, 8: h.layers }) }; });
       }
       for (const p of picks) { cp.setPipeline(p.pipe); cp.setBindGroup(0, p.bg); cp.dispatchWorkgroups(gx, gy); }
       return true;
