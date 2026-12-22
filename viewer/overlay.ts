@@ -2,6 +2,7 @@
 // a string every other frame and the browser then parsed, styled, laid out and painted thousands of elements; in
 // Safari and Firefox that cost a third of the frame rate. Callers push draw ops in paint order; draw() paints them.
 // Paths keep their SVG path data (clip.ts builds it), which Path2D reads directly.
+import { clippedEllipse } from "./clip";
 
 export type Stop = [offset: number, colour: string];
 // a radial gradient fills the shape's bounding box, as SVG's default (objectBoundingBox) does
@@ -38,11 +39,12 @@ export function createOverlay(canvas: HTMLCanvasElement) {
   const g = canvas.getContext("2d")!;
   const hasSpacing = typeof (g as any).letterSpacing === "string";
   const hasFilter = typeof (g as any).filter === "string";
-  let dpr = 1;
+  let dpr = 1, wide = 1, tall = 1;   // the canvas in CSS pixels
 
   function size() {
     dpr = Math.min(devicePixelRatio || 1, 3);
-    const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+    wide = canvas.clientWidth; tall = canvas.clientHeight;
+    const w = Math.round(wide * dpr), h = Math.round(tall * dpr);
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   }
 
@@ -84,7 +86,10 @@ export function createOverlay(canvas: HTMLCanvasElement) {
       g.lineWidth = op.width ?? 1;
       g.lineCap = op.cap ?? "butt";
       g.setLineDash(op.dash ?? []);
+      // an outline larger than the window: only the part of it in view (clip.ts)
+      const round = op.t === "circle" ? [op.x, op.y, op.r, op.r, 0] : op.t === "ellipse" ? [op.x, op.y, op.rx, op.ry, op.ang] : null;
       if (op.t === "path") g.stroke(new Path2D(op.d));
+      else if (round && !(Math.max(round[2], round[3]) <= Math.max(wide, tall))) { const d = clippedEllipse(round[0], round[1], round[2], round[3], round[4], wide, tall); if (d) g.stroke(new Path2D(d)); }
       else { g.beginPath(); shape(op); g.stroke(); }
     }
     g.restore();
