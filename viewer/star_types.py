@@ -41,7 +41,8 @@ import duckdb
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OUT = pathlib.Path(os.environ.get("ATLAS_LOOK") or ROOT / "data" / "look").resolve()
+DATA = pathlib.Path(os.environ.get("ATLAS_DATA") or ROOT / "data").resolve()   # another data folder, as for cards.py
+OUT = pathlib.Path(os.environ.get("ATLAS_LOOK") or DATA / "look").resolve()
 
 REDDEST = 4.6         # the most reddening the byte holds, in BP-RP
 DIM_PER_RED = 2.32    # magnitudes of V per magnitude of reddening: the median of (ag / 0.86) / ebpminrp here
@@ -73,7 +74,7 @@ def star_type(m, c):
 def main():
     con = duckdb.connect()
     con.execute("SET memory_limit='8GB'")
-    src = str(ROOT / "data" / "stars" / "stars.parquet")
+    src = str(DATA / "stars" / "stars.parquet")
     t = con.sql(f"""select coalesce(ag, 0) as ag, coalesce(ebpminrp, 0) as red, abs_mag_v as m, colour_index as c
                     from '{src}'""").fetchnumpy()
     # colour and brightness exactly as the viewer unpacks them (export.py)

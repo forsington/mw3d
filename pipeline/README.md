@@ -37,6 +37,27 @@ uv run fetch_bulk.py ap_xp --max-output-gb 60 --min-free-gb 150              # 2
 
 Both were fetched on 2026-12-22 and read back: every file opened, every column read, the row counts equal to the manifests', no `source_id` twice. The sizes are file lengths; on disk the two folders stood at 202 GB after the fetch, because a file just written takes more than its length.
 
+For 1.4's prototype ([#99](https://github.com/forsington/milkywayatlas/issues/99)) there is a thinned sample of those two tables: one star in 53 (`source_id % 53 = 0`) of every star the atlas could place, by a measured placement or by a distance estimate, at three depths. It is written to `data/sample-1.4/` and nowhere else, and a depth is a data folder today's viewer and server draw. `build_sample.py` says who is in and what a depth's folder holds.
+
+```sh
+uv run build_sample.py thin                                                              # 29,187,818 and 18,855,967 rows; 2 min
+uv run fetch_bulk.py sample_lmc_smc_members --max-output-gb 6 --min-free-gb 150          # 25 files, 4 GB read
+uv run fetch_bulk.py sample_all_source_astrometry --max-output-gb 8 --min-free-gb 150    # 2,817 files, 42 GB read; 14 min
+uv run fetch_bulk.py sample_dr3_neighbourhood --max-output-gb 6 --min-free-gb 150        # 1,788 files, 28 GB read; 8 min
+uv run fetch_bailer_jones.py                                                             # 493 queries to GAVO's TAP service; 53 min
+uv run build_sample.py build                             # data/sample-1.4/gspphot/{g17,g19,all}; 3 min
+uv run build_sample.py build --estimates bailer_jones    # data/sample-1.4/bailer_jones/{g17,g19,all}; 4 min
+uv run compare_estimates.py                              # the two catalogues of estimates against the parallaxes; 2 min, 3 GB
+```
+
+| stars (each stands for 53) | G < 17 | G < 19 | every brightness |
+| --- | --- | --- | --- |
+| estimates from Gaia DR4's `distance_gspphot` | 2,819,980 | 9,654,198 | 15,835,039 |
+| estimates from Bailer-Jones et al. 2021, photogeometric | 2,814,343 | 9,616,068 | 20,648,359 |
+| of them with a measured placement, in both | 1,617,304 | 2,057,048 | 2,090,500 |
+
+The sample holds 19.4 GB with both sets built, under its limit of 20 GB; `compare_estimates.py` needs 3 GB of that for its own table, so run it before the second set or remove its table after.
+
 `data/all_source_astrometry` was fetched on 2026-12-18, before `gaia_source_uncertain` existed. To top it up instead of fetching it again, run `uv run fetch_bulk.py all_source_astrometry_uncertain` after `prepare`: it reads the same files for the stars `prepare` lists as still missing (42 GB read, 4 min). A fresh run needs only `all_source_astrometry`.
 
 ## What comes out

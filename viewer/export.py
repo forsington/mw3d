@@ -13,8 +13,9 @@
 
 Run from pipeline/:  uv run ../viewer/export.py
 Writes stars.bin and meta.json (colour table, named stars for markers) to data/look, or to the
-folder in ATLAS_LOOK (e.g. ATLAS_LOOK=../data/look-next). One row per row of data/stars/stars.parquet,
-in file order; the naked-eye stars are in that file since ticket #15. The Sun is not in the file:
+folder in ATLAS_LOOK (e.g. ATLAS_LOOK=../data/look-next). ATLAS_DATA names another data folder to
+read stars/stars.parquet from, as it does for cards.py (a depth of data/sample-1.4, ticket #99); the
+look folder is then <data>/look. One row per row of data/stars/stars.parquet, in file order; the naked-eye stars are in that file since ticket #15. The Sun is not in the file:
 the viewer appends it at row N.
 """
 import json
@@ -29,7 +30,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 import recipe  # noqa: E402
 
-OUT = pathlib.Path(os.environ.get("ATLAS_LOOK") or ROOT / "data" / "look").resolve()
+DATA = pathlib.Path(os.environ.get("ATLAS_DATA") or ROOT / "data").resolve()
+OUT = pathlib.Path(os.environ.get("ATLAS_LOOK") or DATA / "look").resolve()
 OUT.mkdir(parents=True, exist_ok=True)
 
 NAMED_HIP = {
@@ -51,7 +53,7 @@ LINES = {
 
 con = duckdb.connect()
 con.execute("SET memory_limit='8GB'")
-src = str(ROOT / "data" / "stars" / "stars.parquet")
+src = str(DATA / "stars" / "stars.parquet")
 # file order: brightest first, and the same row numbers as the cards (cards.py)
 t = con.sql(f"""
     select x, y, z, abs_mag_v, colour_index, allowed_relative_error as rel, measured_placement as measured, hip

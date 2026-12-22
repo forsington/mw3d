@@ -5,6 +5,8 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 
   ATLAS_DATA     data folder: look/{stars.bin,meta.json,names.json,cards/,sources/},
                 structures/look_structures.json, stars/{summary.json,naked_eye_unmeasured.parquet}
+  ATLAS_STRUCTURES   the structures file, where the data folder has none: a depth of the thinned sample (#99)
+                draws today's, ATLAS_STRUCTURES=../data/structures/look_structures.json
   ATLAS_WWW      the built viewer (vite build output)
   ATLAS_LOGS     where access-YYYY-MM-DD.log and error.log go (unset: no access log)
   ATLAS_HOST, ATLAS_PORT          where to listen (default 127.0.0.1:5185)
@@ -13,7 +15,7 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 
 Routes: /healthz, /api/card?row=N, /api/search?q=..., /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
-/atlas.mp4 /atlas.webm /atlas-poster.jpg /star-types.json /star-types.bin),
+/atlas.mp4 /atlas.webm /atlas-poster.jpg /star-types.json /star-types.bin /placement.bin /bounds.bin /sample.json),
 everything else from the built viewer (/credits serves credits.html).
 """
 import base64
@@ -60,16 +62,20 @@ DATA_FILES = {
     "/stars.bin": DATA / "look" / "stars.bin",
     "/meta.json": DATA / "look" / "meta.json",
     "/names.json": DATA / "look" / "names.json",
-    "/structures.json": DATA / "structures" / "look_structures.json",
+    "/structures.json": pathlib.Path(os.environ.get("ATLAS_STRUCTURES") or DATA / "structures" / "look_structures.json"),
 }
 # Optional: the atlas runs without them. #71: the video a browser without WebGPU sees on the landing page. #67: the Star
-# type map; without its files the viewer does not offer it
+# type map; without its files the viewer does not offer it. #99: a depth of the thinned sample has three files more,
+# measured or estimated and the bounds of a distance for every star (pipeline/build_sample.py)
 OPTIONAL_FILES = {
     "/atlas.mp4": DATA / "look" / "atlas.mp4",
     "/atlas.webm": DATA / "look" / "atlas.webm",
     "/atlas-poster.jpg": DATA / "look" / "atlas-poster.jpg",
     "/star-types.json": DATA / "look" / "star-types.json",
     "/star-types.bin": DATA / "look" / "star-types.bin",
+    "/placement.bin": DATA / "look" / "placement.bin",
+    "/bounds.bin": DATA / "look" / "bounds.bin",
+    "/sample.json": DATA / "look" / "sample.json",
 }
 
 TYPES = {
