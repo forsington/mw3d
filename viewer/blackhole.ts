@@ -218,17 +218,22 @@ fn thin(r: f32, az: f32, lam: f32, far: f32, wide: f32, when: f32) -> vec4f {
 // and it is light of one colour all over, brighter where the field has gathered it into ropes
 fn thick(p: vec3f, r: f32, lam: f32, when: f32) -> vec3f {
   let z = p.z / r;
-  let sheet = exp(-z * z / 0.045);
-  if (sheet < 0.02) { return vec3f(0.0); }
+  // thinning to nothing 0.42 either side of its plane, which is as far as it is followed
+  let sheet = (exp(-z * z / 0.045) - 0.02) / 0.98;
+  if (sheet <= 0.0) { return vec3f(0.0); }
   let rr = max(r, 1.3);
   let om = 0.6 * pow(3.0 / rr, 1.5); let life = 30.0;
+  // The ropes lean in toward the hole going away from its plane, below it as above. They leaned one way all through
+  // (in going up, out going down), and from the side the two halves looked unlike: streaks fanning out above the
+  // plane, and below it blotches where the streaks stopped at a level line (owner, 2026-12-22)
+  let out = sqrt(z * z + 0.0064);
   var n = 0.0;
   for (var k = 0; k < 2; k++) {
     let q = fract(when / life + f32(k) * 0.5);
     let a = (atan2(p.y, p.x) - om * (q * life + 7.0)) / (2.0 * PI);
     let off = f32(k) * 0.41;
-    let big = textureSampleLevel(grain, wrapS, vec2f(a + off + z * 0.10, log2(rr) * 0.55 + z * 0.30), 1.0).rg;
-    let rope = textureSampleLevel(grain, wrapS, vec2f(a * 4.0 + big.x * 0.35, log2(rr) * 2.4 + z * 0.9 + big.y * 0.45 + off), 0.0).rg;
+    let big = textureSampleLevel(grain, wrapS, vec2f(a + off + z * 0.10, log2(rr) * 0.55 + out * 0.30), 1.0).rg;
+    let rope = textureSampleLevel(grain, wrapS, vec2f(a * 4.0 + big.x * 0.35, log2(rr) * 2.4 + out * 0.9 + big.y * 0.45 + off), 0.0).rg;
     n += (1.0 - abs(2.0 * q - 1.0)) * (0.35 * big.x + 0.65 * rope.g);
   }
   let inside = smoothstep(1.15, 2.4, r) * smoothstep(v.gas.w, v.gas.w * 0.25, r);
