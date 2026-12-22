@@ -36,6 +36,16 @@ missed = con.execute(f"""SELECT name FROM rows
 assert not missed, missed
 assert {"distance_gspphot", "mh", "ap_origin"} <= {c.strip() for c in F.GAIA_SOURCE_ALL_COLUMNS.split(",")}
 
+# --- the filter of ap_xp: a row is kept if it has a bound or an age ---
+VALUES = [column.strip() for column in F.AP_XP_VALUES.split(",")]
+assert [column.strip() for column in F.AP_XP_COLUMNS.split(",")] == ["source_id", *VALUES, "flags_flame"]
+con.execute(f"CREATE TABLE ap (source_id BIGINT, {', '.join(f'{column} FLOAT' for column in VALUES)}, flags_flame VARCHAR)")
+con.execute(f"INSERT INTO ap (source_id, flags_flame) VALUES (1, NULL), (2, '2012')")       # nothing to keep
+for number, column in enumerate(VALUES, 3):                                                 # one value each
+    con.execute(f"INSERT INTO ap (source_id, {column}) VALUES ({number}, 1.5)")
+kept = [row[0] for row in con.execute(f"SELECT source_id FROM ap WHERE {F.AP_XP_WHERE} ORDER BY 1").fetchall()]
+assert kept == list(range(3, 3 + len(VALUES))), kept
+
 # --- the disk guard ---
 with tempfile.TemporaryDirectory() as folder:
     out = Path(folder)
