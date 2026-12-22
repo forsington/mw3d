@@ -71,7 +71,7 @@ const JETS: Record<string, Jet> = {
     // Measured: no wider than 8 degrees out to 4,000 AU (Fender et al. 1999). ASSUMED: 5
     open: 5,
     // ASSUMED: it starts inside the disc's inner edge. Nothing nearer the hole than about 1 AU (4 million Rs) has been resolved
-    foot: 0.5,
+    foot: 0.7,
     // Dhawan et al. 2000: the steady jet of the plateau state is about 10 AU long for each centimetre of wavelength it is
     // observed at, with the source put at 12 kpc: 7 AU at 8.6 kpc. The longest wavelength it was resolved at is 13 cm
     steady: 93 / Math.sin(60 * Math.PI / 180),
@@ -155,7 +155,7 @@ struct View {
   beam: vec4f,     // #101, the jets: the steady beam's brightness, the bursts', the tan of half the opening angle, the radius at the foot in Rs
   jetv: vec4f,     // their speed over light's, how far out the steady beam is drawn (Rs), how many kinds of burst, how much of it all shows
   jetw: vec4f,     // the farthest any of it is drawn (Rs), and how fast a burst's light falls with frequency
-  burst: array<vec4f, 16>,   // each kind of burst: how many of its periods have gone by, and how far into this one; its period (Rs / c); how far it is followed (Rs)
+  burst: array<vec4f, 32>,   // each kind of burst: how many of its periods have gone by, and how far into this one; its period (Rs / c); how far it is followed (Rs)
 };
 @group(0) @binding(0) var<uniform> v: View;
 @group(0) @binding(1) var sky: texture_2d<f32>;
@@ -179,7 +179,6 @@ struct Out { @location(0) glow: vec4f, @location(1) back: vec4f };
 fn disc(a: vec3f) -> vec3f { return vec3f(dot(a, v.ax.xyz), dot(a, v.ay.xyz), dot(a, v.az.xyz)); }
 var<private> eye: vec3f;
 var<private> jetLit: f32;   // how much of a pixel's light is a jet's
-var<private> jetClear: f32; // how much of a jet's light from farther along the ray comes through the steady beam nearer the camera
 
 // ---------- the sky ----------
 // which of the six pictures a direction falls in
@@ -598,154 +597,290 @@ fn rings(O: Lane, I: Lane, o: vec3f, i: vec3f, phi: f32, p: vec3f, lam: f32, uOu
 // nearly white. Both are spread from white as far as the gas's colours are (glowOf)
 const STEADY = vec3f(0.806, 1.0, 1.573);
 const BURST = vec3f(1.013, 0.975, 1.213);
-const EDGE = 2.2;      // the jets are followed out to this many of their radius from the axis, where under a hundredth of the middle's light is left
-const LASTS = 0.11;     // a burst leaves over about this share of the time from one to the next. ASSUMED
-// What a short stretch of jet gives off toward the camera. P: where, in the gas's own axes, in Rs. k: the way its light
-// runs to reach the camera. late: how long before the picture's present that light left, in Rs / c. climb: what the
-// climb out of the hole does to it. px: how wide a pixel is there, in Rs
-// What comes back: the light a unit of length gives off, and how much of the jet's light from behind it that length stops
-struct Jet { glow: vec3f, dim: f32 };
-fn jetAt(P: vec3f, k: vec3f, late: f32, climb: f32, px: f32) -> Jet {
-  let z = abs(P.z);
+const EDGE = 1.0;       // a jet's edge, in its radius
+const LASTS = 0.07;     // a burst leaves over about this share of the time from one to the next: the large ones were 60 mas long and some 440 mas apart (Rodríguez & Mirabel 1999)
+const STEP = 0.12;      // inside a jet no step along a ray crosses more of its radius than this
+// The other colouring, by the gas's habit of giving its hottest part a colour the eye can see and the rest warmer ones.
+// Each stretch of a jet shines brightest at its own wavelength, shorter the nearer the hole: the infrared from a burst
+// comes before its radio (Mirabel et al. 1998), and a flat spectrum is the sum of such stretches (Blandford & Königl
+// 1979). So the stretch nearest the hole in a view is given blue-white and those farther out warmer colours, and
+// beaming shifts them as it shifts the gas's: bluer coming, redder going. T: the colour as a glowing body's temperature
+fn jetTint(T: f32) -> vec3f {
+  let c = vec3f(21160.0, 26160.0, 32700.0);
+  let p = (exp(c / 6600.0) - 1.0) / max(exp(min(c / max(T, 300.0), vec3f(80.0))) - 1.0, vec3f(1e-6));
+  let L = max(dot(p, vec3f(0.2126, 0.7152, 0.0722)), 1e-6);
+  return max(mix(vec3f(1.0), p / L, 1.35), vec3f(0.0));
+}
+// The grain of a jet: fibres drawn out along the flow and wound round the axis. ASSUMED: nothing across this jet has
+// been resolved. Jets that have been (those of galaxies) show a bright spine in a fainter sheath and threads wound
+// round them (M87: Kovalev et al. 2007, ApJ 668, L27; 3C 273: Lobanov & Zensus 2001, Science 294, 128), as a field
+// wound up by the turning disc would give. What leaves the hole keeps its place round the axis and across the jet as it
+// flies out, so the grain is a pattern in that place and in the moment of leaving, which the foot's turning winds into
+// a coil. B: one rung of the ladder of periods. a: the place round the axis in turns. lagz: how long ago what is seen
+// left the hole, in Rs / c. da, du: how far round and how long in time a pixel reaches. fine: with the finest grain
+fn jetFibre(a: f32, B: vec4f, lagz: f32, da: f32, du: f32, fine: bool) -> vec2f {
+  let f = fract(B.y - lagz / B.z);                    // the moment of leaving, as the part of this rung's period
+  let u = B.x + B.y - lagz / B.z;
+  let lod = log2(max(512.0 * max(16.0 * da, 1.3 * du / B.z), 1.0));
+  // one turn of the foot to a period (a whole number of turns, so the coil closes on itself): a slow twist, the fibres
+  // running mostly along the jet
+  let c1 = textureSampleLevel(grain, wrapS, vec2f(a * 5.0 + 5.0 * f, u * 0.37), max(lod - 1.7, 0.0)).rg;
+  if (!fine) { return c1; }
+  let c2 = textureSampleLevel(grain, wrapS, vec2f(a * 16.0 + 16.0 * f + c1.x * 0.15, u * 1.3 + c1.y * 0.2), lod).rg;
+  return vec2f(c1.x * 0.6 + c2.x * 0.4, c1.y * 0.45 + c2.y * 0.55);
+}
+// What a place on a jet looks like: its grain (x: clumps, y: threads) and how strongly a burst lights it (z).
+// P: where, in the gas's own axes, in Rs. late: how long before the picture's present the light seen left it, in
+// Rs / c. px: how wide a pixel is there, in Rs. tilt: how much a pixel's width is drawn out round the axis there
+fn jetLook(P: vec3f, late: f32, px: f32, tilt: f32, fine: bool) -> vec3f {
+  let z = abs(P.z); let rho = max(length(P.xy), 1e-9);
+  let beta = v.jetv.x;
+  let a = atan2(P.y, P.x) / (2.0 * PI);
+  let lagz = late + z / beta;
+  // the two rungs of the ladder whose bursts are about as far apart as this place is from the hole
+  let ratio = v.burst[1].z / v.burst[0].z;
+  let kf = clamp(log(z / (beta * v.burst[0].z)) / log(ratio), 0.0, 30.999);
+  let k0 = i32(floor(kf));
+  let da = min(px * tilt / (2.0 * PI * rho), 1.0);
+  let du = px * (1.0 + 1.0 / beta);
+  let g = mix(jetFibre(a, v.burst[k0], lagz, da, du, fine), jetFibre(a, v.burst[k0 + 1], lagz, da, du, fine), kf - floor(kf));
+  var sum = 0.0;
+  if (v.beam.y > 0.0) {
+    // the rungs whose bursts are in their bright stretch here
+    for (var j = 0; j < 5; j++) {
+      let n = k0 + j;
+      if (n < 0 || n > 31) { continue; }
+      let B = v.burst[n];
+      // what is here now left the hole z / beta ago; and the light seen now left here that much earlier again (late). So this is the moment
+      // of leaving, counted in this rung's periods
+      let q = B.x + B.y - lagz / B.z;
+      let i = floor(q); let f = q - i;
+      let hh = fract(sin(i * 12.9898 + f32(n) * 78.233) * 43758.5453);
+      // not every period has one, they differ in strength, and none is exactly on time
+      let pulse = step(0.2, hh) * (0.45 + 0.55 * fract(hh * 7.31)) * exp(-pow((f - 0.3 - 0.4 * fract(hh * 3.7)) / LASTS, 2.0));
+      // bursts too small on the screen to tell apart: their light evened out
+      let seen = smoothstep(2.5, 7.0, 2.0 * LASTS * beta * B.z / px);
+      // A burst brightens as it opens up (how fast is ASSUMED) and then fades: its whole light falls as its distance to
+      // the -1.3 (Rodríguez & Mirabel 1999), and it is spread over a width that grows with the distance, so each part
+      // of it by the -2.3
+      let z0 = B.w / 9.0;
+      let zr = z / z0;
+      sum += select(zr * zr * zr * zr, pow(zr, -2.3), zr > 1.0) * mix(0.072, pulse, seen);
+    }
+  }
+  return vec3f(g, sum);
+}
+// The light a pixel gets from a jet at a place. k: the way that light runs to reach the camera. climb: what the climb
+// out of the hole does to it. look: jetLook there. sheath, spine: how much of each the ray passes through there, in Rs
+fn jetGlow(P: vec3f, k: vec3f, climb: f32, look: vec3f, sheath: f32, spine: f32) -> vec3f {
+  let z = abs(P.z); let r = length(P);
   let w = v.beam.w + z * v.beam.z;
-  let x2 = dot(P.xy, P.xy) / (w * w);
-  let r = length(P);
-  if (x2 > EDGE * EDGE || r < 1.6 || z >= v.jetw.x) { return Jet(vec3f(0.0), 0.0); }
   // Beaming: matter moving at a good part of light's speed throws its light forward. Toward a camera at an angle A from
   // the way it moves, each stretch is brighter by D to the power 2 + slope, with D = sqrt(1 - beta²) / (1 - beta cos A)
   // (Rybicki & Lightman 1979, section 4.9; Blandford & Königl 1979, ApJ 232, 34). A whole burst gains one more power of
   // D, which here comes of itself: its light is traced back to when it left, and that stretches the burst coming at you
   let beta = v.jetv.x;
   let D = climb * sqrt(1.0 - beta * beta) / (1.0 - beta * sign(P.z) * k.z);
-  // brightest along the axis, fading to the sides (ASSUMED: nothing across a jet has been resolved); and from a little above the hole
-  let across = exp(-x2) / w * 0.5642 * smoothstep(1.6, 4.0, r);
-  var o = Jet(vec3f(0.0), 0.0);
-  // The steady beam is drawn as bright all the way along. Its measured length grows in step with the wavelength it is
-  // observed at (Dhawan et al. 2000): each stretch shines mostly at its own wavelength, longer the farther out, and at
-  // that wavelength about as brightly as the rest. A spectrum that flat means the beam is only just see-through at
-  // each stretch's own wavelength (Blandford & Königl 1979). So it is drawn that way: looked at from the side, a ray
-  // through its middle is stopped to 1/e, and looked along, it is no brighter than its surface, however long it is
-  if (v.beam.x > 0.0) {
-    o.dim = across * (1.0 - smoothstep(0.35 * v.jetv.y, v.jetv.y, z));
-    o.glow = STEADY * (v.beam.x / 0.632 * D * D * o.dim);
-  }
-  if (v.beam.y > 0.0) {
-    var sum = 0.0;
-    let kinds = i32(v.jetv.z);
-    for (var j = 0; j < kinds; j++) {
-      let B = v.burst[j];
-      if (z >= B.w) { continue; }
-      let step_ = beta * B.z;                           // from one burst to the next, in Rs
-      // what is here now left the hole z / beta ago; and the light seen now left here that much earlier again (late). So this is the moment
-      // of leaving, counted in this kind's periods
-      let x = B.x + B.y - (late + z / beta) / B.z;
-      let i = floor(x); let f = x - i;
-      let h = fract(sin(i * 12.9898 + f32(j) * 78.233) * 43758.5453);
-      // not every period has one, they differ in strength, and none is exactly on time
-      let pulse = step(0.38, h) * (0.45 + 0.55 * fract(h * 7.31)) * exp(-pow((f - 0.3 - 0.4 * fract(h * 3.7)) / LASTS, 2.0));
-      // bursts too small on the screen to tell apart: their light evened out
-      let seen = smoothstep(2.5, 7.0, 2.0 * LASTS * step_ / px);
-      // A burst brightens as it opens up and then fades: its whole light falls as its distance to the -1.3 (Rodríguez &
-      // Mirabel 1999), and it is spread over a width that grows with the distance, so each part of it by the -2.3
-      let z0 = B.w / 9.0;
-      let fade = select(pow(z / z0, 1.5), pow(z / z0, -2.3), z > z0) * (1.0 - smoothstep(0.85 * B.w, B.w, z));
-      sum += fade * mix(0.0877, pulse, seen);
-    }
-    // A burst at its brightest is likewise only just see-through, and clears as it opens up and fades: its radio light
-    // peaks later at longer wavelengths (Mirabel et al. 1998), as a cloud does that starts opaque (van der Laan 1966,
-    // Nature 211, 1131). Once out where it is followed, its spectrum is that of light that gets out freely
-    let stops = across * sum;
-    o.dim += stops;
-    o.glow += BURST * (v.beam.y / 0.632 * pow(D, 2.0 + v.jetw.y) * stops);
-  }
-  return o;
+  // How a jet thins out. Its measured length grows in step with the wavelength it is observed at (Dhawan et al. 2000):
+  // each stretch shines mostly at its own wavelength, and at any one wavelength the jet is bright out to a distance
+  // that goes with it and fades beyond. A CALL: from wherever the camera is, the jet is drawn at the wavelength whose
+  // picture is the size of the view, so it is bright out to about twice the camera's own distance from the hole and
+  // thins out past that until it is gone, with no end to it. (Thinning more slowly would leave a far jet, which the
+  // eye sees narrowing toward one point, lit all the way to that point: a blunt end where there is none)
+  let zc = 2.5 * max(v.cam.w, 8.0);
+  let zz = (z / zc) * (z / zc);
+  let thins = smoothstep(1.6, 4.0, r) / (1.0 + zz * zz) * smoothstep(v.jetw.x, 0.5 * v.jetw.x, z);
+  let thread = pow(look.y, 2.4) * (0.3 + 0.7 * smoothstep(0.25, 0.75, look.x));
+  let fibre = 0.05 + 3.6 * thread;
+  let core = 0.55 + 0.9 * look.x;
+  // The colour: by the spectrum's slope, or by where it peaks (see jetTint). Where it peaks goes with how far out the
+  // stretch is, with the beaming, and, as in the gas, with how bright the fibre is: the brightest are the hottest
+  let T = 6600.0 * pow(0.5 * max(v.cam.w, 8.0) / max(z, 1.0), 0.3) * pow(D, 0.6);
+  let hot = v.jetw.w > 0.5;
+  let cSheath = jetTint(clamp(T * (0.78 + 1.5 * thread), 2400.0, 16000.0));
+  let cSpine = jetTint(clamp(T * (1.05 + 0.4 * look.x), 2400.0, 16000.0));
+  // the steady beam, which thins out for good past the length measured at 13 cm (Dhawan et al. 2000)
+  let ends = 1.0 / (1.0 + (z / v.jetv.y) * (z / v.jetv.y));
+  let steady = v.beam.x * D * D * ends;
+  // a burst lights the same spine and fibres up: a shock running along them (ASSUMED)
+  let burst = v.beam.y * pow(D, 2.0 + v.jetw.y) * look.z;
+  let e = select(STEADY, cSpine, hot) * (steady * 1.6 + select(1.0, 1.0, hot) * burst * 2.0) * spine * core
+    + (select(STEADY, cSheath, hot) * steady * 0.6 + select(BURST, cSheath, hot) * burst * 0.75) * sheath * fibre;
+  // v.jetw.z: the camera stops down for the jets where it stands nearly in their beam (see the uniform's filling)
+  return e * (thins / w * v.jetv.w * v.jetw.z);
 }
-// one step of that along a ray: the light it adds to a pixel, less what the gas in front of it and the jet nearer the
-// camera stop. A jet stops only a jet's light: radio waves, where the gas's X-rays and the stars' light pass freely
-fn jetAdd(m: ptr<function, March>, j: Jet, h: f32) {
-  if (j.dim <= 0.0) { return; }
-  let stop = 1.0 - exp(-j.dim * h);
-  let e = (*m).through * jetClear * v.jetv.w * j.glow / j.dim * stop;
-  (*m).glow += e; jetLit += e.g; jetClear *= 1.0 - stop;
+fn jetAdd(m: ptr<function, March>, e: vec3f) {
+  let add = (*m).through * e;
+  (*m).glow += add; jetLit += add.g;
+}
+const SHEATH = 0.7;     // the sheath is the outer part of a jet, from this share of its radius to its edge. ASSUMED
+const SPINE = 0.19;     // the spine's radius, as a share of the jet's. ASSUMED
+// Where a ray goes through a jet's edge at P, running along d: the sheath's light. A jet is too narrow for a ray to
+// bend inside it, so the way through is worked out as for a straight line: through a tube between two radii, a line
+// that passes the axis at b goes sqrt(R² - b²) - sqrt(r² - b²) on each side, over the sine of its angle to the axis.
+// That is longest where the line just clears the inner radius and nothing where it just touches the outer: a jet
+// seen from the side is brightest toward its edges, and its edge is where the light stops, with no fog beyond
+fn jetWall(m: ptr<function, March>, P: vec3f, d: vec3f, late: f32, climb: f32, px: f32) {
+  let w = v.beam.w + abs(P.z) * v.beam.z;
+  let sn = max(length(d.xy), 1e-6);
+  let b = min(abs(P.x * d.y - P.y * d.x) / (sn * w), 1.0);
+  let tube = (sqrt(1.0 - b * b) - sqrt(max(SHEATH * SHEATH - b * b, 0.0))) / sn;
+  // a jet widens: along it, what counts is how fast the ray crosses its width
+  let rate = abs(dot(P.xy, d.xy) / max(length(P.xy), 1e-9) - v.beam.z * sign(P.z) * d.z);
+  let way = w * min(min(tube, (1.0 - SHEATH) / max(rate, 1e-4)), 8.0);
+  let tilt = 1.0 / max(sqrt(1.0 - b * b), 0.05);
+  jetAdd(m, jetGlow(P, -d, climb, jetLook(P, late, px, tilt, true), way, 0.0));
+}
+// a ray's way through the spine at P over a length h of it: light all through, brightest on the axis
+fn jetSpine(m: ptr<function, March>, P: vec3f, d: vec3f, late: f32, climb: f32, px: f32, h: f32) {
+  let w = v.beam.w + abs(P.z) * v.beam.z;
+  let x = length(P.xy) / (SPINE * w);
+  if (x > 2.6) { return; }
+  jetAdd(m, jetGlow(P, -d, climb, jetLook(P, late, px, 1.0, false), 0.0, exp(-x * x) * h));
 }
 // can a ray whose plane leans by this much from the jets' axis (the sine of the angle), and which comes no nearer the
 // hole than about b, meet them at all?
 fn jetNear(lean: f32, b: f32) -> bool { return abs(lean) < EDGE * (v.beam.w / max(0.55 * b, 1.0) + v.beam.z); }
-// how long a step may be at a place: as far as the jets' edge while outside them, a part of their width inside
+// how long a step may be at a place: as far as the jets' edge while outside them; inside, no farther than takes it
+// across a small part of the jet's width, or a small part of the way from the hole
 fn jetStep(P: vec3f, d: vec3f) -> vec2f {
-  let z = abs(P.z); let w = v.beam.w + z * v.beam.z;
-  let gap = length(P.xy) - EDGE * w;
-  let sx = max(length(d.xy), 0.05);
-  var h = select(0.4 * w / sx, max(0.9 * gap, 0.2 * w / sx), gap > 0.0);
-  // bursts are short along the jet: seen end on, the steps must not straddle them
-  if (v.beam.y > 0.0) { h = min(h, max(0.18 * max(z, 4.0), 0.9 * gap)); }
-  return vec2f(h, gap);
+  let z = abs(P.z); let w = v.beam.w + z * v.beam.z; let rho = length(P.xy);
+  let gap = rho - w;
+  let dx = abs(dot(P.xy, d.xy) / max(rho, 1e-9) - rho / w * v.beam.z * sign(P.z) * d.z);
+  let inside = min(STEP * w / max(dx, 1e-6), 0.12 * max(z, 2.0));
+  return vec2f(select(inside, max(0.9 * gap, min(inside, 0.1 * w)), gap > 0.0), gap);
+}
+// Where a straight ray is inside the jet on the +z side: within the cone rho = foot + z tan(half its opening), z from
+// 0 to as far as it is drawn. From o along d; what comes back is from where to where along it (nothing if the first is
+// not less than the second)
+fn jetSpan(o: vec3f, d: vec3f) -> vec2f {
+  let T = v.beam.z;
+  let q = vec3f(o.xy, o.z + v.beam.w / T);              // from the cone's point, which lies below the disc
+  let A = dot(d.xy, d.xy) - T * T * d.z * d.z;
+  let B = dot(q.xy, d.xy) - T * T * q.z * d.z;
+  let C = dot(q.xy, q.xy) - T * T * q.z * q.z;
+  var a = -1e30; var b = 1e30;
+  let det = B * B - A * C;
+  if (abs(A) < 1e-9) {
+    if (abs(B) < 1e-12) { if (C >= 0.0) { return vec2f(1.0, 0.0); } }
+    else if (B > 0.0) { b = -0.5 * C / B; } else { a = -0.5 * C / B; }
+  } else if (det <= 0.0) {
+    if (A > 0.0) { return vec2f(1.0, 0.0); }
+  } else {
+    let s = sqrt(det); let t1 = (-B - s) / A; let t2 = (-B + s) / A;
+    if (A > 0.0) { a = t1; b = t2; }
+    else if (d.z > 0.0) { a = max(t1, t2); }
+    else { b = min(t1, t2); }
+  }
+  let far = v.jetw.x;
+  if (d.z > 1e-12) { a = max(a, -o.z / d.z); b = min(b, (far - o.z) / d.z); }
+  else if (d.z < -1e-12) { b = min(b, -o.z / d.z); a = max(a, (far - o.z) / d.z); }
+  else if (o.z < 0.0 || o.z > far) { return vec2f(1.0, 0.0); }
+  return vec2f(a, b);
 }
 // The jets along a straight stretch of a ray, where the hole's bending no longer shows: from o along d, both in the gas's
 // own axes, from t0 to t1 along it in Rs. gone: how far the light has come from the camera at o. base: how late light
-// from o is. r0: the camera's distance from the hole when o is the camera itself, else 0
+// from o is. r0: the camera's distance from the hole when o is the camera itself, else 0.
+// Nothing is stepped through: where the ray goes in and out of a jet is worked out, and its light is read there, as
+// the disc's is where a ray crosses it. So there are no steps to show, from any angle
 fn jetStraight(m: ptr<function, March>, o: vec3f, d: vec3f, t0: f32, t1: f32, gone: f32, base: f32, r0: f32) {
-  // no farther than any of it is drawn
-  let ob = dot(o, d); let oc = dot(o, o) - v.jetw.x * v.jetw.x;
-  let det = ob * ob - oc;
-  if (det <= 0.0) { return; }
-  var t = max(t0, -ob - sqrt(det)); let end = min(t1, -ob + sqrt(det));
-  for (var i = 0; i < 128; i++) {
-    if (t >= end) { break; }
-    let P = o + t * d;
-    let hs = jetStep(P, d);
-    if (hs.y > 0.0) {
-      // outside, and leaving both for good
-      let rho = max(length(P.xy), 1e-9);
-      if (dot(P.xy, d.xy) / rho - EDGE * v.beam.z * abs(d.z) > 0.0) { break; }
+  for (var side = 0; side < 2; side++) {
+    // the jet on the other side is this one with z turned over
+    let sg = select(1.0, -1.0, side == 1);
+    let oo = vec3f(o.xy, sg * o.z); let dd = vec3f(d.xy, sg * d.z);
+    // worked from the ray's nearest point to the hole, where the numbers are smallest
+    let ts = -dot(oo, dd);
+    let sp = jetSpan(oo + ts * dd, dd) + vec2f(ts);
+    let a = max(sp.x, t0); let b = min(sp.y, t1);
+    if (!(a < b)) { continue; }
+    // the sheath, at each end of the way through that is on the jet's edge (and not where the stretch itself ends)
+    for (var n = 0; n < 2; n++) {
+      let t = select(a, b, n == 1);
+      let P = o + t * d;
+      if (abs(length(P.xy) / (v.beam.w + abs(P.z) * v.beam.z) - 1.0) > 0.02) { continue; }
+      var lag = base + t;
+      // light passing the hole is held up a little (Shapiro 1964): by ln((r1 + r2 + R) / (r1 + r2 - R)) Rs / c between two
+      // places r1 and r2 from the hole and R apart
+      if (r0 > 0.0) { let rp = length(P); lag += log((r0 + rp + t) / max(r0 + rp - t, 1.0)); }
+      jetWall(m, P, d, lag, 1.0, v.screen.w * (gone + t));
     }
-    let h = min(hs.x, end - t);
-    let tm = t + 0.5 * h; let Pm = o + tm * d;
-    var lag = base + tm;
-    // light passing the hole is held up a little (Shapiro 1964): by ln((r1 + r2 + R) / (r1 + r2 - R)) Rs / c between two
-    // places r1 and r2 from the hole and R apart
-    if (r0 > 0.0) { let rp = length(Pm); lag += log((r0 + rp + tm) / max(r0 + rp - tm, 1.0)); }
-    jetAdd(m, jetAt(Pm, -d, lag, 1.0, v.screen.w * (gone + tm)), h);
-    t += h;
+    // the spine: where the ray passes nearest the axis, all of its way through at once (a tube's worth); or, for a ray
+    // that runs nearly along the axis, in a few steps each a share of the distance from the hole
+    let sn = length(dd.xy);
+    if (sn > 0.1) {
+      let t = -dot(oo.xy, dd.xy) / (sn * sn);
+      if (t > a && t < b) {
+        let P = o + t * d;
+        var lag = base + t;
+        if (r0 > 0.0) { let rp = length(P); lag += log((r0 + rp + t) / max(r0 + rp - t, 1.0)); }
+        let w = v.beam.w + abs(P.z) * v.beam.z;
+        let x = length(P.xy) / (SPINE * w);
+        if (x < 2.6) { jetAdd(m, jetGlow(P, -d, 1.0, jetLook(P, lag, v.screen.w * (gone + t), 1.0, false), 0.0, exp(-x * x) * 1.7725 * SPINE * w / sn)); }
+      }
+    } else {
+      var t = a;
+      for (var i = 0; i < 28; i++) {
+        if (!(t < b)) { break; }
+        let h = min(0.25 * max(abs(oo.z + t * dd.z), 2.0), b - t);
+        let tm = t + 0.5 * h; let P = o + tm * d;
+        var lag = base + tm;
+        if (r0 > 0.0) { let rp = length(P); lag += log((r0 + rp + tm) / max(r0 + rp - tm, 1.0)); }
+        jetSpine(m, P, d, lag, 1.0, v.screen.w * (gone + tm), h);
+        t += h;
+      }
+    }
   }
 }
-// The jets along the bent part of a ray, read from the table: between the angles p0 and p1 from the camera
+// a place on a bent ray, as the table has it: where, which way the ray runs there, the table's spot, how far along the
+// ray one radian of the angle is, and the most the angle may step
+struct Here { P: vec3f, d: vec3f, at: Spot, per: f32, most: f32 };
+fn jetHere(L: Lane, phi: f32, e1: vec3f, e2: vec3f) -> Here {
+  let s = spot(L, phi);
+  let u = max(s.u, 1e-7); let r = 1.0 / u;
+  let away = cos(phi) * e1 + sin(phi) * e2; let about = cos(phi) * e2 - sin(phi) * e1;
+  let wu = slope(L, u);
+  // the way the ray runs there, for someone standing still beside it: across by b u sqrt(1 - u), the rest in or out
+  let sa = min(L.b * u * sqrt(max(1.0 - u, 0.0)), 1.0);
+  return Here(r * away, s.side * sqrt(1.0 - sa * sa) * away + sa * about, s, r * sqrt(wu * wu / (u * u) + 1.0), 0.25 * u / (wu + 1e-9));
+}
+fn jetX(P: vec3f) -> f32 { return length(P.xy) / (v.beam.w + abs(P.z) * v.beam.z); }
+// The jets along the bent part of a ray, read from the table: between the angles p0 and p1 from the camera. The ray is
+// followed only to find where it goes in and out of a jet; the sheath's light is read at those places, the spine's
+// along the way between them
 fn jetBent(m: ptr<function, March>, L: Lane, tc: f32, p0: f32, p1: f32, e1: vec3f, e2: vec3f) {
   var phi = p0;
   let lift = 1.0 / sqrt(1.0 - 1.0 / v.cam.w);
-  for (var i = 0; i < 112; i++) {
+  var H = jetHere(L, phi, e1, e2);
+  var x = jetX(H.P);
+  for (var i = 0; i < 96; i++) {
     if (phi >= p1 - 1e-6 || (*m).through < 0.01) { break; }
-    let s = spot(L, phi);
-    let u = max(s.u, 1e-7); let r = 1.0 / u;
-    let away = cos(phi) * e1 + sin(phi) * e2; let about = cos(phi) * e2 - sin(phi) * e1;
-    let wu = slope(L, u);
-    // the way the ray runs there, for someone standing still beside it: across by b u sqrt(1 - u), the rest in or out
-    let sa = min(L.b * u * sqrt(max(1.0 - u, 0.0)), 1.0);
-    let d = s.side * sqrt(1.0 - sa * sa) * away + sa * about;
-    let hs = jetStep(r * away, d);
-    // one radian of the angle is this far along the ray; and no step takes it more than a quarter nearer or farther
-    let per = r * sqrt(wu * wu / (u * u) + 1.0);
-    let h = min(min(min(hs.x / per, 0.25 * u / (wu + 1e-9)), 0.2), p1 - phi);
-    let pm = phi + 0.5 * h;
-    let sm = spot(L, pm);
-    let um = max(sm.u, 1e-7); let rm = 1.0 / um;
-    let om = cos(pm) * e1 + sin(pm) * e2;
-    let Pm = rm * om;
-    if (length(Pm.xy) < EDGE * (v.beam.w + abs(Pm.z) * v.beam.z)) {
-      let wm = slope(L, um);
-      let sm_ = min(L.b * um * sqrt(max(1.0 - um, 0.0)), 1.0);
-      let dm = sm.side * sqrt(1.0 - sm_ * sm_) * om + sm_ * (cos(pm) * e2 - sin(pm) * e1);
-      let ds = rm * sqrt(wm * wm / (um * um) + 1.0) * h;
-      jetAdd(m, jetAt(Pm, -dm, late(sm, tc), sqrt(max(1.0 - um, 0.02)) * lift, v.screen.w * length(Pm - eye)), ds);
+    let hs = jetStep(H.P, H.d);
+    let h = min(min(min(hs.x / H.per, H.most), 0.2), p1 - phi);
+    let H2 = jetHere(L, phi + h, e1, e2);
+    let x2 = jetX(H2.P);
+    if ((x - 1.0) * (x2 - 1.0) < 0.0) {
+      // through the edge between here and there: found by two straight guesses
+      var pa = phi; var xa = x; var pb = phi + h; var xb = x2;
+      var pc = pa + (1.0 - xa) / (xb - xa) * (pb - pa);
+      var C = jetHere(L, pc, e1, e2);
+      let xc = jetX(C.P);
+      if ((xa - 1.0) * (xc - 1.0) < 0.0) { pb = pc; xb = xc; } else { pa = pc; xa = xc; }
+      pc = pa + (1.0 - xa) / (xb - xa + 1e-12) * (pb - pa);
+      C = jetHere(L, pc, e1, e2);
+      jetWall(m, C.P, C.d, late(C.at, tc), sqrt(max(1.0 - max(C.at.u, 1e-7), 0.02)) * lift, v.screen.w * length(C.P - eye));
     }
-    phi += h;
+    if (min(x, x2) < 2.6 * SPINE) {
+      let M = jetHere(L, phi + 0.5 * h, e1, e2);
+      jetSpine(m, M.P, M.d, late(M.at, tc), sqrt(max(1.0 - max(M.at.u, 1e-7), 0.02)) * lift, v.screen.w * length(M.P - eye), h * M.per);
+    }
+    phi += h; H = H2; x = x2;
   }
 }
 
 @fragment fn fs(in: VOut) -> Out {
   let at = vec2f(in.pos.x / v.screen.x * 2.0 - 1.0, 1.0 - in.pos.y / v.screen.y * 2.0);
   let q = length((at - v.region.xy) * vec2f(v.region.w, 1.0)) / v.region.z;
-  eye = disc(v.cam.xyz); jetLit = 0.0; jetClear = 1.0;
+  eye = disc(v.cam.xyz); jetLit = 0.0;
   if (q >= 1.0) {
     // out here the hole bends nothing that a pixel could show, and the stars are left as they were drawn. A jet reaches
     // far beyond: it is gathered along the pixel's straight ray
@@ -877,7 +1012,7 @@ fn jetBent(m: ptr<function, March>, L: Lane, tc: f32, p0: f32, p1: f32, e1: vec3
         jetStraight(&m, there, cos(J.end) * e1 + sin(J.end) * e2, 0.0, 1e30, length(there - eye), late(left, tJ), 0.0);
       }
       // bursts move: where they are in the pixel, a frame stands alone and is not laid over the last ones
-      if (v.beam.y > 0.0) { calm *= 1.0 - smoothstep(0.0, 0.03, jetLit); }
+      calm *= 1.0 - smoothstep(0.0, 0.03, jetLit);
     }
   }
   var back = vec3f(0.0);
@@ -1030,6 +1165,8 @@ export function createBlackHoles(ctx: Ctx) {
   type Take = typeof TAKES[number];
   const asked = (new URLSearchParams(location.search).get("jets") ?? "A").toUpperCase();
   let take: Take = TAKES.find((t) => t.toUpperCase() === asked) ?? "A";
+  // the jets' colouring: by where the spectrum peaks (as the gas's is) or by its slope; ?tint=peak|slope
+  let tint = new URLSearchParams(location.search).get("tint") === "slope" ? "slope" : "peak";
   const jetOf = (h: Hole | null) => h && h.jet && take !== "off" ? h.jet : null;
   // The jets' clock, in Rs / c. Beside the hole it runs with the gas's: one Rs / c of light's travel is SLOW.thin seconds
   // of the picture. A jet is millions to billions of times longer than the hole is wide, and at that pace nothing along
@@ -1156,7 +1293,7 @@ export function createBlackHoles(ctx: Ctx) {
     return {
       N, levels, around, faces, lit, light, frame, sprites, rows, ...m,
       smallerBG: lit.map((ls) => ls.slice(0, -1).map((view) => device.createBindGroup({ layout: m.smaller.getBindGroupLayout(0), entries: [{ binding: 0, resource: view }] }))),
-      view: device.createBuffer({ size: 496, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
+      view: device.createBuffer({ size: 752, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       keep: device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       clamp: device.createSampler({ magFilter: "linear", minFilter: "linear" }),
       wrap: device.createSampler({ magFilter: "linear", minFilter: "linear", mipmapFilter: "linear", addressModeU: "repeat", addressModeV: "repeat" }),
@@ -1274,18 +1411,34 @@ export function createBlackHoles(ctx: Ctx) {
     pose = [...rel, ...f, ...u, cam.fov];
     quiet = drew && posed === s && pose.every((x, k) => x === was[k]) ? quiet + 1 : 0;
     drew = true; posed = s;
-    const data = new Float32Array(124);
+    const data = new Float32Array(188);
     const gas = near.gas;
     data.set(discAxes(near.axis).flatMap((a) => [...a, 0]), 36);
     if (jet) {
       const rsc = near.mass * RS_KM / C_KM, au = AU_PC / near.rs;   // one Rs / c in seconds, one AU in Rs
       if (!jetHeld) jetClock += Math.min(Math.max(since / 1000, 0), 0.1) * Math.max(d, JET_PACE) / JET_PACE / SLOW.thin;
-      // each kind of burst: its period in Rs / c and how far it is followed in Rs
-      const kinds: [number, number][] = take === "B" ? [[jet.small.every / rsc, jet.beta * jet.small.lasts / rsc], [jet.large.every / rsc, jet.large.to * au]]
-        : take === "C" ? Array.from({ length: 16 }, (_, k): [number, number] => { const P = JET.first * 4 ** k; return [P, Math.min(P * jet.beta * jet.large.to * au / (jet.beta * jet.large.every / rsc), jet.large.to * au)]; }) : [];
-      const farthest = Math.max(take === "C" ? 0 : jet.steady * au, ...kinds.map((k) => k[1]));
+      // A ladder of thirty-two periods, each twice the last (2.03 times). Two rungs are measured: the bursts every half hour or so
+      // (Mirabel et al. 1998) and those every 25 days (Mirabel & Rodríguez 1994). The rungs between and below are
+      // ASSUMED: the X-rays of the gas round the hole flicker on every timescale down to fractions of a second (Morgan,
+      // Remillard & Greiner 1997, ApJ 482, 993), but no telescope has followed ejecta smaller than the half-hourly
+      // ones. Each rung: its period in Rs / c and how far its bursts are followed in Rs. Every take uses the ladder for
+      // the jets' grain; B and C also for their bursts
+      const Ps = jet.small.every / rsc, Pl = jet.large.every / rsc, ratio = (Pl / Ps) ** 0.1, far = jet.large.to * au / (jet.beta * Pl);
+      const kinds = Array.from({ length: 32 }, (_, k): [number, number] => { const P = Ps * ratio ** (k - 21); return [P, k === 21 ? jet.beta * jet.small.lasts / rsc : far * jet.beta * P]; });
+      // drawn no farther than where the thinning has left nothing to see
+      const farthest = Math.min(20 * Math.max(d, 8), 4 * jet.large.to * au);
+      // The camera stops down for the jets where it stands nearly in their beam. Beaming and the long way through a jet
+      // seen end on make it hundreds of times brighter there than from the side, which would be a white screen. Only
+      // the jets' light is turned down, and less than in full, so the jet coming at the camera still brightens and the
+      // one going away fades as the camera nears the axis. cosA: of the angle between the camera and the nearer jet
+      const cosA = Math.abs(dot3(norm3(rel), near.axis)), sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+      const bright = (1 - jet.beta ** 2) / (1 - jet.beta * cosA) ** 2 / Math.max(sinA, 0.02) / 1.12;
+      // and a little more where the camera is inside a jet, its wall all round it
+      const up = Math.abs(dot3(rel, near.axis)) / near.rs, out = Math.sqrt(Math.max(0, d * d - up * up));
+      const within = 1 - smooth(0.8, 1.6, out / (jet.foot + up * Math.tan(jet.open / 2 * Math.PI / 180)));
+      const stop = Math.min(1, bright ** -JET.stop) * (1 - 0.6 * within);
       data.set([take === "C" ? 0 : JET.steady, take === "B" ? JET.burst : take === "C" ? JET.stream : 0, Math.tan(jet.open / 2 * Math.PI / 180), jet.foot,
-        jet.beta, jet.steady * au, kinds.length, shows * JET.all, farthest, jet.slope, 0, 0], 48);
+        jet.beta, jet.steady * au, kinds.length, shows * JET.all, farthest, jet.slope, stop, tint === "peak" ? 1 : 0], 48);
       kinds.forEach(([P, to], k) => { const n = jetClock / P; data.set([Math.floor(n) % 1024, n - Math.floor(n), P, to], 60 + k * 4); });
     }
     data.set([...mul3(rel, 1 / near.rs), d, ...r, th * aspect, ...u, th, ...f, 0], 0);
@@ -1386,12 +1539,7 @@ export function createBlackHoles(ctx: Ctx) {
       const jet = jetOf(near);
       if (!near || (ringPx() < 6 && !(jet && jetShows(len3(rel)) > 0))) return null;
       const km = len3(rel) / KM_PC, au = len3(rel) / AU_PC;
-      // and, where bursts are drawn, how fast those in the jet on the camera's side seem to cross the sky from here.
-      // Light from a burst coming nearer has less far to go each moment, so its picture runs ahead of it: past 1 it
-      // seems to outrun light (Rees 1966, Nature 211, 468)
-      // (a phone's line has no room for it)
-      const seems = jet && take !== "A" && !phone ? this.jets.seems() : null;
-      const from = `from ${near.name}` + (seems ? `. From here the bursts in its nearer jet seem to move at ${seems[0].toFixed(2)} times light's speed` : "");
+      const from = `from ${near.name}`;
       return km < 1e6 ? [Number(km.toPrecision(4)).toLocaleString("en"), `km ${from}`] : au < 0.1 ? [(km / 1e6).toPrecision(3), `million km ${from}`]
         : [au < 1000 ? au.toPrecision(3) : Number(au.toPrecision(3)).toLocaleString("en"), `AU ${from}`];
     },
@@ -1413,6 +1561,7 @@ export function createBlackHoles(ctx: Ctx) {
       set(t: string) { const k = TAKES.find((x) => x.toUpperCase() === t.toUpperCase()); if (k) take = k; return take; },
       next() { take = TAKES[(TAKES.indexOf(take) + 1) % TAKES.length]; return take; },
       clock: (at?: number, hold?: boolean) => { if (at !== undefined) jetClock = at; if (hold !== undefined) jetHeld = hold; return jetClock; },
+      tint(t?: string) { if (t === "slope" || t === "peak") tint = t; return tint; },
       // whether a hole with jets is near enough for them to be drawn, whichever take is on: the takes' buttons show then
       shown: () => holes.some((h) => !!h.jet && (h === near ? len3(rel) : len3(sub3(cam.pos, h.c))) < FAR_PC),
       // how fast a burst seems to cross the sky from where the camera is, over light's speed: the one coming and the one going
@@ -1429,5 +1578,5 @@ const GAS = { thin: 1.7, thick: 4.5, Ts: 3900, T: 6200, spread: 1.7 };
 (window as any).mwGas = GAS;
 // #101: how bright the jets are drawn beside the gas (nothing measures that: their light is radio and infrared, the
 // gas's is X-rays), and the shortest time between bursts in take C, in Rs / c
-const JET = { steady: 0.55, burst: 50, stream: 8, all: 1, first: 30 };
+const JET = { steady: 2.4, burst: 30, stream: 34, all: 1, stop: 1 };
 (window as any).mwJet = JET;
