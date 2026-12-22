@@ -498,7 +498,7 @@ export function createBlackHoles(ctx: Ctx) {
     const N = phone ? 1536 : 2048;
     const around = device.createTexture({ size: [N, N, 6], format: ctx.format, usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT });
     const light = device.createBuffer({ size: N * N * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    const frame = device.createBuffer({ size: 272, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 64
+    const frame = device.createBuffer({ size: 368, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });   // #80 prototype: main.ts's frame, 208 bytes and the look's 160
     const sprites = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     const b = (binding: number, buffer: GPUBuffer) => ({ binding, resource: { buffer } });
     return {
@@ -559,6 +559,7 @@ export function createBlackHoles(ctx: Ctx) {
     o[20] = o[21] = g.N; o[35] = 1; new Uint32Array(out)[51] = 0xffffffff;   // [51]: the star star.ts draws, in the frame itself only
     // these pictures are coarser than the screen, so each of their pixels gathers more sky: evened out, or a seam shows
     o[19] = f[19] * (g.N / (2 * f[21] / 2 * f[35])) ** 2;
+    o[66] = f[66] * o[19] / f[19];   // #80 prototype: the star-field mode's cut-off is a brightness at this exposure, so the same stars pass
     o.set([...F.r, low[0], ...F.u, low[1], ...F.f, low[2]], 36);
     device.queue.writeBuffer(g.frame, 0, out);
     enc.clearBuffer(g.light); enc.clearBuffer(g.sprites);

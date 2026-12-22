@@ -268,6 +268,74 @@ fn splatLook(s: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
   }
 }
 
+// #80 prototype, the star-field mode: one star as a long-exposure photograph shows it. Its size carries its
+// brightness; its middle is white and its colour sits in the rim; the brightest have a halo and four spikes.
+// b: display units; keep: the share of the star drawn here
+fn splatPhoto(s: vec3f, b: f32, keep: f32, rgb0: vec3f, salt: u32) {
+  let d = 1.0857362 * log(b / frame.eyeCut);   // magnitudes above the cut-off
+  if (d <= 0.0) { return; }
+  let dpr = frame.eyePx;   // the screen's pixels to one of the picture's
+  let lum = dot(rgb0, vec3f(0.2126, 0.7152, 0.0722));
+  var rgb = max(vec3f(lum) + (rgb0 - vec3f(lum)) * frame.eyeSat, vec3f(0.0));
+  rgb = rgb / max(dot(rgb, vec3f(0.2126, 0.7152, 0.0722)), 1e-6);
+  let peak = eyePeak(d);
+  let R = eyeRadius(d);
+  // the edge is never so narrow in the screen's own pixels that the star flickers as it moves across them
+  let edge = max((frame.eyeEdge + frame.eyeSoft * R) * dpr, 0.9);
+  let flat = max(R * dpr - edge, 0.0);                                   // the flat middle
+  // the halo: a soft disc of the star's colour round the white middle. It is as wide as the disc at first,
+  // (1 + eyeHaloR) times as wide two magnitudes on, and wider still for the very brightest, which keeps the order of
+  // brightness readable at the top. One star's loop over many pixels holds the whole pass up, so the halo is never
+  // wider than 44 of the screen's pixels (which only the very brightest reach, on a large screen with a high pixel
+  // ratio), and a faint glow several times wider, as the brightest star in a photograph has, was tried and left
+  // out: it cost 20 ms a frame.
+  let hd = d - frame.eyeHalo0;
+  let h = smoothstep(0.0, 2.5, hd);   // faint at first: only the top handful have it in full
+  let haloR = min(min(R * (1.0 + frame.eyeHaloR * smoothstep(0.0, 2.0, hd) + frame.eyeHaloMore * max(hd - 2.0, 0.0)), frame.eyeHaloMax) * dpr, 44.0);
+  let disc = flat + 2.5 * edge;
+  let reach = max(disc, select(0.0, haloR, h > 0.0));
+  let lo = vec2i(ceil(s.xy - reach)); let hi = vec2i(floor(s.xy + reach));
+  for (var y = lo.y; y <= hi.y; y++) {
+    for (var x = lo.x; x <= hi.x; x++) {
+      let r = length(vec2f(f32(x), f32(y)) - s.xy);
+      if (r >= reach) { continue; }
+      var c = vec3f(0.0);
+      if (r < disc) {
+        let q = max(r - flat, 0.0) / edge;
+        let part = exp2(-q * q);
+        c = eyeTint(rgb, part, peak) * eyeLight(peak * part);
+      }
+      if (h > 0.0) {
+        let u = r / haloR;
+        let dome = max(1.0 - u * u, 0.0);   // brightest at the star, down to nothing at the halo's edge
+        c += rgb * eyeLight(frame.eyeHaloV * h * dome * sqrt(dome));
+      }
+      addPx(x, y, c * keep, salt + u32((y - lo.y) * 131 + (x - lo.x)) * 3u);
+    }
+  }
+  // four spikes along the screen's axes, as the vanes in a telescope give
+  let sd = d - frame.eyeSpike0;
+  if (sd <= 0.0) { return; }
+  let len = min(R + frame.eyeSpikeL * pow(sd, 1.3), frame.eyeSpikeMax) * dpr;
+  let hw = max(frame.eyeSpikeW * dpr, 0.75);
+  let sv = frame.eyeSpikeV * smoothstep(0.0, 1.0, sd);
+  let n = i32(ceil(len)); let m = i32(ceil(hw * 2.5));
+  let cx = i32(round(s.x)); let cy = i32(round(s.y));
+  for (var a = -n; a <= n; a++) {
+    for (var t = -m; t <= m; t++) {
+      // along x, then along y
+      let px = vec2f(f32(cx + a), f32(cy + t)) - s.xy;
+      let fx = max(1.0 - abs(px.x) / len, 0.0); let wx = px.y / hw;
+      let ax = fx * sqrt(fx) * exp2(-wx * wx);
+      if (sv * ax > 0.004) { addPx(cx + a, cy + t, eyeTint(rgb, ax, 1.0) * (eyeLight(sv * ax) * keep), salt + u32((a + 512) * 67 + t + 9) * 5u); }
+      let py = vec2f(f32(cx + t), f32(cy + a)) - s.xy;
+      let fy = max(1.0 - abs(py.y) / len, 0.0); let wy = py.x / hw;
+      let ay = fy * sqrt(fy) * exp2(-wy * wy);
+      if (sv * ay > 0.004) { addPx(cx + t, cy + a, eyeTint(rgb, ay, 1.0) * (eyeLight(sv * ay) * keep), salt + u32((a + 512) * 71 + t + 29) * 7u); }
+    }
+  }
+}
+
 // one star's light at one place; b in display units. keep: see splatLook
 fn splat(p: vec3f, b0: f32, keep: f32, rgb: vec3f, glow: bool, salt: u32) {
   let s = project(p);
@@ -313,7 +381,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (i == NO_ROW) { return; }
   let st = stars[i];
   let q = st.packed >> 24u;
-  let eye = frame.eyeOn != 0u;   // #80 prototype: the naked-eye mode
+  let eye = frame.eyeOn != 0u;   // #80 prototype: the star-field mode
   if (q > frame.maxQ && !eye) { return; }
   let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
   let ci = (st.packed >> 16u) & 0xffu;
@@ -325,18 +393,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   /*map:star*/
   let salt = pcg(i ^ frame.seed) ;
   var keep = 1.0;   // the share of a close star's light still drawn as a dot
-  var seen = 1.0;   // #80 prototype, naked eye: the share of the star the eye sees from here
+  // #80 prototype, the star-field mode: the star's share drawn as a photograph's star, and take B's share of it
+  var photo = 0.0; var rest = 1.0; var bE = 0.0;
+  var seenE = 1.0;   // the photograph's star goes as the star's own disc comes into view (the sprite pass draws that)
   if (eye) {
-    // only the stars brighter than magnitude 6.5 from where the camera is, fading in over the half magnitude above it
     let rcE = fromCam(st.pos);
-    seen = 1.0 - smoothstep(frame.eyeFull, frame.eyeLimit, eyeMag(pow(10.0, -0.4 * M) * 100.0 / max(dot(rcE, rcE), 1e-12)));
+    // at its own place, not smeared. Frozen where the sprite pass freezes a close star, or a star flown up to would flood the view
+    bE = min(pow(10.0, -0.4 * M) * 100.0 / max(dot(rcE, rcE), 1e-12), SPRITE_FLUX) * frame.exposure;
+    photo = select(0.0, frame.eyeShare, bE > frame.eyeCut);
+    rest = 1.0 - frame.eyeShare;
     // a star the slider hides for its unsure distance is drawn all the same while the camera is so near the Sun that
-    // its place on the sky is right: what is unsure is how far it is, not where it is seen
+    // its place on the sky is right: what is unsure is how far it is, not where it is seen. Take B does not draw it
     if (q > frame.maxQ) {
       let off = rel * length(frame.camHigh + vec3f(frame.camRight.w, frame.camUp.w, frame.camFwd.w)) / d;   // radians, about
-      seen *= 1.0 - smoothstep(0.5 * frame.eyeSure, frame.eyeSure, off);
+      photo *= 1.0 - smoothstep(0.5 * frame.eyeSure, frame.eyeSure, off);
+      rest = 0.0;
     }
-    if (seen <= 0.0) { return; }
+    if (photo <= 0.0 && rest <= 0.0) { return; }
   }
 
   if (frame.pad0 != 0u) {
@@ -362,12 +435,22 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let b0 = min(flux0, SPRITE_FLUX) * frame.exposure;   // frozen once the dot is gone, or the glare would swallow the view
         let gr = select(1.0, min(frame.glowSize * log2(1.0 + (b0 - frame.glowStart) / frame.glowStart) + 1.0, 240.0), b0 > frame.glowStart && frame.lookId == 0u);
         sprites.items[k] = Sprite(s.xy, flux0, rpx, rgb, sqrt(r2), w, i, gr, 0.0);
-        if (w >= 0.999) { return; }
+        seenE = 1.0 - smoothstep(0.7, 6.0, rpx);
+        if (w >= 0.999 && photo <= 0.0) { return; }
         keep = 1.0 - w;
       }
     }
   }
-  keep *= seen;
+  if (eye) {
+    if (photo > 0.0) {
+      let sE = project(st.pos);
+      let far = (frame.eyeSpikeMax + 8.0) * frame.eyePx;
+      // in full however near the star is: the sprite pass adds take B's share only (see its base)
+      if (seenE > 0.0 && sE.z > 0.0 && sE.x > -far && sE.y > -far && sE.x < frame.screen.x + far && sE.y < frame.screen.y + far) { splatPhoto(sE, bE, photo * seenE, rgb, salt); }
+    }
+    if (rest <= 0.0 || keep <= 0.001) { return; }
+    keep *= rest;
+  }
   if (frame.certainty == 0u && rel > 0.002) {
     // light spread over the distance range, uniform in parallax: d' = d / (1 + t rel), t in [-1, 1]
     let dn = d / (1.0 + rel);
@@ -547,6 +630,8 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   if (lit) {
     let Lr = lookAt(sp.flux * frame.exposure, r);
     base = (lookShow(sp.rgb * Lr) - lookShow(sp.rgb * (Lr * (1.0 - sp.w)))) * fade * (1.0 - resolved);
+    // the star-field mode draws its own star in the splat pass, however near: only take B's share of it is added here
+    if (frame.eyeOn != 0u) { base *= 1.0 - frame.eyeShare; }
   }
   var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
   if (frame.pad0 == 1u) {
@@ -1677,7 +1762,7 @@ async function main() {
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
-    starLook.write(ff, fu, 52, window.devicePixelRatio || 1);
+    starLook.write(ff, fu, 52, window.devicePixelRatio || 1, H, Math.tan(cam.fov / 2), len3(cam.pos));
     device.queue.writeBuffer(frameBuf, 0, fdata);
 
     star!.update(ff[28]); solar!.update();
