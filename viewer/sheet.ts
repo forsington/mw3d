@@ -273,12 +273,47 @@ export function createSheet(ctx: SheetCtx) {
   const PW = 204, PH = 126;
   // a film plays silently in a loop; with reduced motion asked for, its last frame stands still
   const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // The Sun has several pictures, one in each kind of light. They share the one slot: the line under it names the
+  // light, and its two arrows, or a tap on the picture, step to the next. The one that shows is kept while the sheet
+  // is redrawn.
+  let stepped: Picture | null = null, view = 0;
+  const arrow = (d: string) => `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
   function pictured(discs: string, p: Picture) {
+    const v = p.views?.[view % p.views.length];
+    if (v) stepped = p;
     const media = p.film && !still()
       ? `<video src="${p.film}" poster="${p.still}" aria-label="${esc(p.alt)}" autoplay loop muted playsinline disablepictureinpicture></video>`
-      : `<img src="${p.still}" alt="${esc(p.alt)}" decoding="async">`;
-    return `<div class="sh-top">${discs}<div class="sh-pic">${media}</div></div>
+      : `<img src="${v ? v.still : p.still}" alt="${esc(v ? `${p.alt}. ${v.light}` : p.alt)}" decoding="async">`;
+    const step = v ? `<div class="sh-step"><span aria-live="polite">${esc(v.light)}</span>
+      <button class="prev" title="Previous picture">${arrow("M10 3 5 8l5 5")}</button><button class="next" title="Next picture">${arrow("M6 3l5 5-5 5")}</button></div>` : "";
+    return `<div class="sh-top">${discs}<div class="sh-pic${v ? " steps" : ""}">${media}</div></div>${step}
       <div class="sh-credit"><a href="${p.page}" target="_blank" rel="noopener">${esc(p.credit)}</a></div>`;
+  }
+  // after the sheet's markup is in the page: the arrows, the picture and the arrow keys step through the pictures
+  function wire(root: HTMLElement) {
+    const step = root.querySelector<HTMLElement>(".sh-step"), img = root.querySelector<HTMLImageElement>(".sh-pic.steps img");
+    const p = stepped, views = p?.views;
+    if (!step || !img || !p || !views) return;
+    const label = step.querySelector("span")!;
+    const load = (i: number) => { const im = new Image(); im.src = views[(i + views.length) % views.length].still; return im; };
+    const go = (d: number) => {
+      view = (view + d + views.length) % views.length;
+      const v = views[view];
+      // the picture and its line change together, once the next picture has arrived: the slot is never empty
+      load(view).decode().catch(() => {}).then(() => {
+        if (views[view] !== v) return;
+        img.src = v.still; img.alt = `${p.alt}. ${v.light}`; label.textContent = v.light;
+        load(view + d);   // the one after it, ready for the next step
+      });
+    };
+    step.querySelector(".prev")!.addEventListener("click", () => go(-1));
+    step.querySelector(".next")!.addEventListener("click", () => go(1));
+    img.parentElement!.addEventListener("click", () => go(1));
+    step.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); go(e.key === "ArrowLeft" ? -1 : 1);
+    });
+    img.addEventListener("load", () => load(view + 1), { once: true });
   }
   function nextToSun(k: Read, pic: Picture | null) {
     // the two discs to scale, the bigger one D across; no star disc when its size is not known
@@ -365,5 +400,5 @@ export function createSheet(ctx: SheetCtx) {
       ${row("Brightness at 10 pc", "V 4.83", "")}
       ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true))}`;
   }
-  return { html, sunHtml };
+  return { html, sunHtml, wire };
 }
