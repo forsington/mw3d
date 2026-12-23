@@ -44,4 +44,4 @@ await b.close();
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libx264 -preset slow -b:v 2600k -pass 2 -pix_fmt yuv420p -movflags +faststart -an data/look/atlas.mp4
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libvpx-vp9 -b:v 2200k -pass 1 -an -f webm /dev/null
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libvpx-vp9 -b:v 2200k -pass 2 -pix_fmt yuv420p -an data/look/atlas.webm
-//   ffmpeg -y -i frames/0000.png -q:v 2 data/look/atlas-poster.jpg      (the first frame: the film starts on it)
+//   ffmpeg -y -i frames/0000.png -q:v 6 data/look/atlas-poster.jpg      (the first frame, about 250 kB)
