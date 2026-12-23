@@ -18,7 +18,9 @@ const LAYER_TIP = "Measured: stars placed by their own parallax. Estimated: star
 const CARD_TIP = {
   m: "Measured: placed by its own parallax. The band is the range its distance lies in with about two chances in three.",
   e: "Estimated: its parallax alone is too unsure, so its distance is Bailer-Jones et al. 2021's estimate. The band is the range it lies in with about two chances in three.",
+  u: "Uncertain: placed by its own parallax, which misses the atlas's bar of ten times its allowed error. The band is the range its distance lies in with about two chances in three.",
 };
+const KIND_TIP = { Measured: CARD_TIP.m, Estimated: CARD_TIP.e, Uncertain: CARD_TIP.u };
 import { createSolar } from "./solar";
 import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
@@ -28,7 +30,7 @@ import { dataUrl } from "./data";
 import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
-import { rangeOf, rangeSvg } from "./range";
+import { kindOf, rangeOf, rangeSvg } from "./range";
 import { startNetlog } from "./netlog";
 
 type Meta = {
@@ -2138,12 +2140,14 @@ async function main() {
       ? `Stated error ${num(r.parallax_error ?? r.gaia_parallax_error, 4)} mas × ${r.ruwe > 1.4 ? "2.6 (poor fit, RUWE above 1.4)" : "1.3"}, plus 0.007 mas for the uncertainty of the bias.`
       : `Twice the stated Hipparcos error.`]);
     const g = rangeOf(r);
+    const kind = kindOf(r, g);
     out.push(["Distance", `${lyOf(f.d)} ly (${sig(f.d, 4)} pc)`, g?.estimated
       ? `${r.estimate_from === "bailer_jones" ? "Bailer-Jones et al. 2021, photogeometric" : "The catalogue's"} estimate: the parallax alone is not sure enough to place it.`
+      : kind === "Uncertain" ? `1000 ÷ ${num(f.plx, 4)} mas. Uncertain: the parallax misses the atlas's bar of ten times its allowed error.`
       : `1000 ÷ ${num(f.plx, 4)} mas.`]);
     // GLOSSARY.md, Distance range: one meaning, two routes
     const span = (a: number, b: number) => Number.isFinite(b) ? `${lyOf(a)} to ${lyOf(b)} ly` : `${lyOf(a)} ly, no far limit`;
-    if (g) out.push([g.estimated ? "Distance range" : "Distance range the atlas vouches for", span(g.near, g.far), g.estimated
+    if (g) out.push([g.estimated || kind === "Uncertain" ? "Distance range" : "Distance range the atlas vouches for", span(g.near, g.far), g.estimated
       ? `The estimate's bounds, its 16th and 84th percentiles: the distance lies within them with about two chances in three.`
       : `1000 ÷ (parallax ± allowed error): the distance lies within it with about two chances in three, as well as the atlas knows. Lopsided: the far end grows faster.${Number.isFinite(g.far) ? "" : " The parallax minus its allowed error is not positive, so nothing bounds it."}`]);
     if (!g?.estimated && r.distance_near_pc) out.push(["Range from the stated error alone", span(r.distance_near_pc, r.distance_far_pc ?? Infinity), `1000 ÷ (parallax ± stated error), one standard deviation.`]);
@@ -2228,12 +2232,12 @@ async function main() {
   // the fly-to button: one markup for the small card, the Sun's card and the star sheet (#84)
   const FLY_BTN = `<button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button>`;
   function tagD(r: Rec) {
-    const f = facts(r), g = rangeOf(r);
+    const f = facts(r), g = rangeOf(r), kind = kindOf(r, g);
     const L = starSize(r, T_of, f.rel).L;
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2 kind${g?.estimated ? " est" : ""}"${TILES ? tip(g?.estimated ? CARD_TIP.e : CARD_TIP.m) : ""}>${g?.estimated ? "Estimated" : "Measured"}</div>
+      <div class="t2 kind${kind === "Measured" ? "" : " est"}"${tip(KIND_TIP[kind])}>${kind}</div>
       <div class="t2">${lyOf(f.d)} ly</div>${g ? rangeSvg(g, lyOf) : ""}
       <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
       <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
