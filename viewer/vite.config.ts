@@ -11,7 +11,7 @@ const data = process.env.ATLAS_DATA ? resolve(process.env.ATLAS_DATA) : fileURLT
 const structures = resolve(process.env.ATLAS_STRUCTURES ?? resolve(data, "structures/look_structures.json"));
 // #100: the tiles (?stars=tiles) from ATLAS_TILES, by default <data>/tiles: tiles.json and the build it names
 const tiles = resolve(process.env.ATLAS_TILES ?? resolve(data, "tiles"));
-const TILE_FILE = /^\/(tiles\.json|stars-[0-9a-f]{16}\/([a-z]\/(index\.bin|r[0-7]*\.(bin|t))|rows\.json))$/;   // a tree's folder: v, e (#99)
+const TILE_FILE = /^\/(tiles\.json|stars-[0-9a-f]{16}\/([a-z]\/(index\.bin|r[0-7]*\.(bin|t|c))|rows\.json))$/;   // a tree's folder: v, e; .c the short cards (#99)
 // the card and search server /api goes to: ATLAS_API, by default cards.py on its port
 const api = process.env.ATLAS_API ?? "http://127.0.0.1:5178";
 const here = fileURLToPath(new URL(".", import.meta.url));

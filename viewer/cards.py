@@ -235,22 +235,56 @@ def build_names():
 
 # ---------- #100: rows in tile order ----------
 class RowMap:
-    """The row maps of the tiles' current build (pipeline/build_tiles.py): uint32 a star, read from the files as
-    they are, not into memory."""
+    """The row maps of the tiles' current build, uint32 a star, read from the files as they are, not into memory.
+    to-tile.bin takes a row of stars.bin to tile order (0xffffffff: not drawn). The other way, a build of today's
+    stars alone (pipeline/build_tiles.py) has to-file.bin, a row for each; a build of 1.4's two layers
+    (pipeline/build_layers.py) has tile-file.bin, sorted pairs (row in tile order, row of stars.bin) for today's stars
+    only, and every other star in it is new, with a short card and no row here (#99)."""
 
     def __init__(self, folder: pathlib.Path, count: int):
-        self.build = json.loads((folder / "tiles.json").read_text())["build"]
+        pointer = json.loads((folder / "tiles.json").read_text())
+        self.build = pointer["build"]
         if not re.fullmatch(r"stars-[0-9a-f]{16}", self.build):
             raise ValueError("tiles.json names no build")
-        self._files, maps = [], []
-        for name in ("to-tile.bin", "to-file.bin"):
-            f = open(folder / self.build / "rows" / name, "rb")
-            self._files.append(f)
-            m = memoryview(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)).cast("I")
-            if len(m) != count:
-                raise ValueError(f"{name} of {self.build} is for {len(m):,} stars, the cards for {count:,}")
-            maps.append(m)
-        self.to_tile, self.to_file = maps
+        rows = folder / self.build / "rows"
+        self._files = []
+        self.to_tile = self._map(rows / "to-tile.bin")
+        if len(self.to_tile) != count:
+            raise ValueError(f"to-tile.bin of {self.build} is for {len(self.to_tile):,} stars, the cards for {count:,}")
+        if (rows / "tile-file.bin").exists():
+            self._pairs = self._map(rows / "tile-file.bin")
+            self.to_file = None
+            self.rows = sum(t["stars"] for t in pointer.get("layers", {}).values()) or pointer["stars"]
+        else:
+            self.to_file = self._map(rows / "to-file.bin")
+            if len(self.to_file) != count:
+                raise ValueError(f"to-file.bin of {self.build} is for {len(self.to_file):,} stars, the cards for {count:,}")
+            self.rows = count
+
+    def _map(self, path):
+        f = open(path, "rb")
+        self._files.append(f)
+        return memoryview(mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)).cast("I")
+
+    def file_of(self, row: int):
+        """The row of stars.bin of a row in tile order; None for a star that has none (new in 1.4)."""
+        if not 0 <= row < self.rows:
+            raise ValueError("row outside the atlas")
+        if self.to_file is not None:
+            return self.to_file[row]
+        lo, hi = 0, len(self._pairs) // 2
+        while lo < hi:
+            m = (lo + hi) // 2
+            if self._pairs[2 * m] < row:
+                lo = m + 1
+            else:
+                hi = m
+        return self._pairs[2 * lo + 1] if lo < len(self._pairs) // 2 and self._pairs[2 * lo] == row else None
+
+    def tile_of(self, row: int):
+        """The row in tile order of a row of stars.bin; None when it is not drawn."""
+        t = self.to_tile[row]
+        return None if t == 0xFFFFFFFF else t
 
 
 class NoTiles(Exception):
@@ -347,13 +381,14 @@ def open_atlas(memory_limit="6GB", threads=None):
     def card(row, tiles=False):
         """The card of a row of stars.bin, or with tiles of a row in tile order (it says so in its row)."""
         row = int(row)
-        if not 0 <= row < count:
-            raise ValueError("row outside the atlas")
         if tiles:
-            rec = card(tiled().to_file[row])
+            f = tiled().file_of(row)
+            rec = card(f) if f is not None else None
             if rec:
                 rec["row"] = row
             return rec
+        if not 0 <= row < count:
+            raise ValueError("row outside the atlas")
         rows, cols = q("select * from cards where row = ?", row)
         if not rows:
             return None
@@ -388,7 +423,13 @@ def open_atlas(memory_limit="6GB", threads=None):
         if not tiles:
             return find(text)
         m = tiled()
-        return [{**h, "row": m.to_tile[h["row"]]} if h.get("row") is not None else h for h in find(text)]
+        out = []
+        for h in find(text):
+            if h.get("row") is not None:
+                t = m.tile_of(h["row"])
+                h = {**h, "row": t} if t is not None else {**h, "row": None, "unplaced": True, "why": "Not drawn in this build"}
+            out.append(h)
+        return out
 
     def find(text):
         if len(text) > QUERY_MAX:

@@ -100,6 +100,7 @@ def test_tiles():
         (b / "v" / "index.bin").write_bytes(b"MWTI")
         (b / "e").mkdir()
         (b / "e" / "r3.t").write_bytes(bytes(8))             # a second tree's files (#99)
+        (b / "e" / "r3.c").write_bytes(bytes(range(36)))     # its short cards, 12 bytes a star
         to_file = [3, 0, 4, 1, 2]                           # tile order -> stars.bin
         to_tile = [to_file.index(r) for r in range(5)]
         (b / "rows" / "to-file.bin").write_bytes(struct.pack("<5I", *to_file))
@@ -112,6 +113,23 @@ def test_tiles():
             raise AssertionError("row maps for other stars were taken")
         except ValueError:
             pass
+        # a build of the two layers (#99): today's 5 stars among 9 rows in tile order, the other 4 new, with no row of stars.bin
+        two = d / "two"
+        (two / b.name / "rows").mkdir(parents=True)
+        (two / "tiles.json").write_text(json.dumps({"build": b.name, "trees": ["v", "e"], "layers": {"v": {"stars": 6}, "e": {"stars": 3}}}))
+        tile_of = [0, 7, 2, 0xFFFFFFFF, 5]                  # stars.bin -> tile order; row 3 is not drawn
+        (two / b.name / "rows" / "to-tile.bin").write_bytes(struct.pack("<5I", *tile_of))
+        pairs = sorted((t, f) for f, t in enumerate(tile_of) if t != 0xFFFFFFFF)
+        (two / b.name / "rows" / "tile-file.bin").write_bytes(b"".join(struct.pack("<2I", *x) for x in pairs))
+        m2 = cards.open_rows(two, 5)
+        assert [m2.file_of(r) for r in range(9)] == [0, None, 2, None, None, 4, None, 1, None]
+        assert [m2.tile_of(r) for r in range(5)] == [0, 7, 2, None, 5]
+        for r in (-1, 9):
+            try:
+                m2.file_of(r)
+                raise AssertionError(f"row {r} was taken")
+            except ValueError:
+                pass
 
         asked = []
         def card(row, tiles=False):
@@ -136,6 +154,8 @@ def test_tiles():
             assert (r.status, body, r.headers["Cache-Control"]) == (206, bytes(range(16, 32)), "public, max-age=31536000, immutable")
             assert get(f"/tiles/{b.name}/v/index.bin")[0].status == 200
             assert get(f"/tiles/{b.name}/e/r3.t")[0].status == 200
+            r, body = get(f"/tiles/{b.name}/e/r3.c", Range="bytes=12-23")             # one star's short card
+            assert (r.status, body) == (206, bytes(range(12, 24))), (r.status, body)
             for bad in (f"/tiles/{b.name}/rows/to-file.bin", f"/tiles/{b.name}/v/../rows/to-file.bin", f"/tiles/{b.name}/build.json",
                         "/tiles/stars-x/v/r.bin", f"/tiles/{b.name}/v/r8.bin", f"/tiles/{b.name}/v/r9.bin"):
                 assert get(bad)[0].status == 404, bad

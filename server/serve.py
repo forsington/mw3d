@@ -17,7 +17,7 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 Routes: /healthz, /api/card?row=N, /api/search?q=... (both with &rows=tiles: rows in tile order), /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
 /atlas.mp4 /atlas.webm /atlas-poster.jpg /star-types.json /star-types.bin /placement.bin /bounds.bin /sample.json),
-/tiles.json and /tiles/<build>/{v/index.bin,v/<tile>.bin,v/<tile>.t,rows.json} from the tiles, everything else from
+/tiles.json and /tiles/<build>/{<tree>/index.bin,<tree>/<tile>.bin,<tree>/<tile>.t,<tree>/<tile>.c,rows.json} from the tiles, everything else from
 the built viewer (/credits serves credits.html).
 """
 import base64
@@ -64,7 +64,7 @@ TILES = pathlib.Path(os.environ.get("ATLAS_TILES") or DATA / "tiles").resolve()
 os.environ.setdefault("ATLAS_TILES", str(TILES))  # before cards reads it
 # a build's files are named by their content (its folder is a hash of them): cached for good. tiles.json, which names the
 # current build, is revalidated. The row maps beside them are the server's own and are not served
-TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:[a-z]/(?:index\.bin|r[0-7]*\.(?:bin|t))|rows\.json))")   # a tree's folder: v, e (#99)
+TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:[a-z]/(?:index\.bin|r[0-7]*\.(?:bin|t|c))|rows\.json))")   # a tree's folder: v, e; .c the short cards (#99)
 
 DATA_FILES = {
     "/stars.bin": DATA / "look" / "stars.bin",

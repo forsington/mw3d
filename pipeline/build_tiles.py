@@ -219,24 +219,33 @@ def maps(stars, tiles, grid=GRID, bins=BINS):
             found[t] = (cu[cut_t[j]:e] % g3, u[cut_b[j]:eb], by_bin[cut_b[j]:eb], mean[cut_t[j]:e])
     for i, t in enumerate(tiles):
         cells, keys, values, mean = found[i]
-        b = keys % bins
-        mask = np.zeros(len(cells), np.int64)
-        np.bitwise_or.at(mask, np.searchsorted(cells, keys // bins % g3), 1 << b)
-        ijk = np.stack([cells // (grid * grid), cells // grid % grid, cells % grid], axis=1)
-        frac = (mean - (lo[i] + ijk * cell_side[i])) / cell_side[i]
-        place = np.clip(np.round(frac * 255), 0, 255).astype(np.uint8)
-        scale = float(values.max() / 32768) if len(values) else 1.0
-        half = (values / scale).astype("<f2")
-        if not np.isfinite(half.astype(np.float64)).all():
-            raise ValueError(f"tile {t['path']}: a map's light does not fit a half float")
-        head = cells.astype("<u2").tobytes() + mask.astype(np.uint8).tobytes() + place.tobytes()
-        head += bytes(len(head) % 2)
-        out = head + half.tobytes()
-        out += bytes(-len(out) % 16)
-        t["map"], t["map_cells"], t["map_scale"], t["map_grid"] = out, len(cells), scale, grid
-        t["map_light"] = half.astype(np.float64).sum() * scale
-        t["map_keys"], t["map_values"] = keys % (g3 * bins), half.astype(np.float64) * scale   # as the viewer reads them
+        t.update(encode_map(cells, keys, values, mean, lo[i], cell_side[i], grid, bins, t["path"]))
     return tiles
+
+
+def encode_map(cells, keys, values, mean, lo, cell_side, grid=GRID, bins=BINS, path="?"):
+    """One tile's map (MAP) from its sums: the cells that hold light, rising; the keys cell * bins + bin that hold
+    light, rising (anything above the cell number is ignored); the light of each key; the light-weighted mean place of
+    each cell. Returns the bytes (map), map_cells, map_scale, map_grid; and map_light, map_keys and map_values, the map
+    as the viewer reads it, for the checks. pipeline/build_layers.py builds its maps with it too."""
+    g3 = grid ** 3
+    b = keys % bins
+    mask = np.zeros(len(cells), np.int64)
+    np.bitwise_or.at(mask, np.searchsorted(cells, keys // bins % g3), 1 << b)
+    ijk = np.stack([cells // (grid * grid), cells // grid % grid, cells % grid], axis=1)
+    frac = (mean - (lo + ijk * cell_side)) / cell_side
+    place = np.clip(np.round(frac * 255), 0, 255).astype(np.uint8)
+    scale = float(values.max() / 32768) if len(values) else 1.0
+    half = (values / scale).astype("<f2")
+    if not np.isfinite(half.astype(np.float64)).all():
+        raise ValueError(f"tile {path}: a map's light does not fit a half float")
+    head = cells.astype("<u2").tobytes() + mask.astype(np.uint8).tobytes() + place.tobytes()
+    head += bytes(len(head) % 2)
+    out = head + half.tobytes()
+    out += bytes(-len(out) % 16)
+    return dict(map=out, map_cells=len(cells), map_scale=scale, map_grid=grid,
+                map_light=half.astype(np.float64).sum() * scale,
+                map_keys=keys % (g3 * bins), map_values=half.astype(np.float64) * scale)   # as the viewer reads them
 
 
 def leftover(stars, t, kids, bins=BINS):
@@ -280,9 +289,11 @@ def pack_index(tiles, n_stars, page_stars=PAGE_STARS, tile_stars=TILE_STARS, cub
                        first_row, *cube_min, cube_side, tile_stars, 0, grid or (tiles[0].get("map_grid", GRID) if tiles else GRID), bins)
     out = [head + bytes(header_bytes - HEADER.size)]
     first = 0
-    for t in tiles:
-        rec = TILE.pack(t["parent"] & 0xFFFFFFFF, t["octant"], t["level"], t["children"], 0, len(t["rows"]), first,
-                        *t["own"], *t["below"], t.get("map_cells", 0), len(t.get("map", b"")), t.get("map_scale", 1.0))
+    for t in tiles:   # a tile gives its stars as rows, or only how many (count) and its map's length (map_len)
+        count = t["count"] if "count" in t else len(t["rows"])
+        map_len = t["map_len"] if "map_len" in t else len(t.get("map", b""))
+        rec = TILE.pack(t["parent"] & 0xFFFFFFFF, t["octant"], t["level"], t["children"], 0, count, first,
+                        *t["own"], *t["below"], t.get("map_cells", 0), map_len, t.get("map_scale", 1.0))
         out.append(rec + bytes(tile_bytes - TILE.size))
         first += len(t["pages"])
     for t in tiles:

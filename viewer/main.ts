@@ -18,7 +18,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
+import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
 import { rangeOf, rangeSvg } from "./range";
@@ -728,7 +728,8 @@ async function main() {
   meta = await (await fetch("/meta.json")).json();
   // #100: ?stars=tiles reads the tiles of the current build, as the cut wants them (tiles.ts)
   const tileBuild = TILES ? await openBuild().catch((e) => { console.error(e); return null; }) : null;
-  if (TILES && tileBuild?.trees[0].index.stars !== meta.count) { loading.textContent = "The tiles could not be read, or are for other stars."; return; }
+  // the tiles are for today's stars.bin: a build of today's stars has the same count; one of 1.4's two layers says it (#99)
+  if (TILES && (tileBuild?.todayStars ?? tileBuild?.trees[0].index.stars) !== meta.count) { loading.textContent = "The tiles could not be read, or are for other stars."; return; }
   // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones). The tiles'
   // slabs are 128 MiB at most, so every device binds them
   const IN_FILE = meta.count, N = tileBuild ? IN_FILE : starsThatFit(device.limits, IN_FILE);
@@ -2330,7 +2331,19 @@ async function main() {
       if (!got.error && (then === "jump" || flyWhenReady)) flyToSelected(); else if (!got.error && !flight?.move) faceSelected();
       return;
     }
-    try { res = await fetch(`/api/card?row=${row}${ROWS}`); rec = await res.json(); if (TILES && res.ok) rec.tree = TREE_NAMES.v; }
+    try {
+      res = await fetch(`/api/card?row=${row}${ROWS}`); rec = await res.json(); if (TILES && res.ok) rec.tree = TREE_NAMES.v;
+      // a Measured star new in 1.4 has no card on the server: its short card, as an Estimated star's (#99)
+      if (TILES && res.status === 404 && tileBuild?.todayStars) {
+        const got = await treeCard(row, "v");
+        if (selected?.row !== row) return;
+        selected.rec = got;
+        if (!got.error) selected.pos = [got.x, got.y, got.z];
+        renderCard();
+        if (!got.error && (then === "jump" || flyWhenReady)) flyToSelected(); else if (!got.error && !flight?.move) faceSelected();
+        return;
+      }
+    }
     catch (e) {
       // a record that cannot be read must say so, not hang on "Reading the record"
       if (selected?.row !== row) return;
@@ -2347,28 +2360,24 @@ async function main() {
     else if (res.ok && !flight?.move) faceSelected();
   }
 
-  /** A star's short card from its record on the GPU, where the build gives no card for it yet: its tree, place,
-   *  distance and absolute magnitude. #99's short-card records will add its Gaia id, range and archive link. */
+  /** The short card of a star new in 1.4 (#99), read from its tile's files: its layer, place, distance and its range,
+   *  absolute magnitude, and its Gaia id with a link to its record in the archive. */
   async function treeCard(row: number, tree: string): Promise<Rec> {
-    const at = pool!.locate(row);
-    if (!at) return { catalogue: "?", tree: TREE_NAMES[tree] ?? tree, error: `This ${(TREE_NAMES[tree] ?? tree).toLowerCase()} star's record is not here now.` };
-    const rd = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
-    const enc = device.createCommandEncoder();
-    enc.copyBufferToBuffer(at[0], at[1], rd, 0, 16);
-    device.queue.submit([enc.finish()]);
-    await rd.mapAsync(GPUMapMode.READ);
-    const v = new DataView(rd.getMappedRange().slice(0));
-    rd.unmap(); rd.destroy();
-    const x = v.getFloat32(0, true), y = v.getFloat32(4, true), z = v.getFloat32(8, true), p = v.getUint32(12, true);
-    return { treeOnly: true, tree: TREE_NAMES[tree] ?? tree, x, y, z, dist: Math.hypot(x, y, z), abs_mag: (p & 0xffff) / 1000 - 15,
-      colour_byte: (p >>> 16) & 255, catalogue: `Tree ${tree}` };
+    const name = TREE_NAMES[tree] ?? tree;
+    const c = await starCard(tileBuild!, row).catch(() => null);
+    if (!c) return { catalogue: "?", tree: name, error: `This ${name.toLowerCase()} star's card could not be read.` };
+    const dist = Math.hypot(c.x, c.y, c.z);
+    return { treeOnly: true, tree: name, x: c.x, y: c.y, z: c.z, dist, abs_mag: (c.p & 0xffff) / 1000 - 15, colour_byte: (c.p >>> 16) & 255,
+      source_id: c.id, hip: c.hip, range: c.near > 0 ? { near: c.near, d: dist, far: c.far, estimated: tree !== "v" } : null };
   }
   function treeTag(r: Rec) {
-    return `<button class="x" title="Close">×</button><div class="t1"><b>A star of the ${esc(r.tree)} layer</b></div>
-      <div class="t2 kind est">${esc(r.tree)}</div>
-      <div class="t2">${lyOf(r.dist)} ly</div>
+    const id = r.source_id ? `Gaia DR4 ${esc(r.source_id)}` : r.hip ? `HIP ${r.hip}` : "";
+    const link = r.source_id ? `https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(`SELECT * FROM gaiadr4.gaia_source WHERE source_id = ${r.source_id}`)}` : "";
+    return `<button class="x" title="Close">×</button><div class="t1"><b>${id || "A star"}</b></div>
+      <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}">${esc(r.tree)}</div>
+      <div class="t2">${lyOf(r.dist)} ly</div>${r.range ? rangeSvg(r.range, lyOf) : ""}
       <div class="t2">absolute magnitude ${num(r.abs_mag, 1)}</div>
-      <div class="t2 dimmer">${esc(r.catalogue)}, no card yet</div>
+      ${link ? `<div class="t2 dimmer"><a href="${link}" target="_blank" rel="noopener">Gaia DR4 record (ESA archive)</a></div>` : ""}
       <div class="tagbtns">${FLY_BTN}</div>`;
   }
 

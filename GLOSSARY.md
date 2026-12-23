@@ -39,12 +39,16 @@ An object's position in three-dimensional space, worked out from its direction o
 _Avoid_: Location, coordinates
 
 **Measured placement**:
-A placement whose distance comes from a measurement good enough to trust by itself.
-_Avoid_: Good star, clean star, high quality
+A placement whose distance comes from a measurement good enough to trust by itself: a parallax at least ten times its allowed error.
+_Avoid_: Good star, clean star, high quality, verified
 
 **Uncertain placement**:
-A placement whose distance comes from a measurement alone, like a measured placement, but whose error is too large to trust by itself. Always shown with how uncertain it is.
+A placement from a parallax alone whose error is too large to trust by itself. The atlas does not draw it as such: a naked-eye star placed this way (Betelgeuse, Rigel) stays in the Measured layer, its range showing how wide it is; any other star is drawn at its estimated placement in the Estimated layer, or not at all.
 _Avoid_: Estimated, approximate, guessed
+
+**Layer**:
+The stars of one kind of placement, switched on and off as a whole. **Measured** holds the measured placements and the naked-eye stars of uncertain placement, and is what the atlas opens on; **Estimated** holds the estimated placements, and the visitor adds it. Each is its own tree of tiles.
+_Avoid_: Tier, level, dataset, Verified
 
 **Estimated placement**:
 A placement whose distance leans on a model of the galaxy because the measurement alone is too uncertain. The object is real; its distance is partly inferred. Always labelled as estimated.
@@ -67,6 +71,10 @@ _Avoid_: Chunk, block, cell
 **Page**:
 The 8,192 stars of a tile that are read and drawn together; a tile is one or more pages from its start.
 _Avoid_: Batch
+
+**Short card**:
+What is kept for a star new in 1.4, beside its tile: its Gaia id and its distance range, 12 bytes. With its record (place, brightness, colour) and its layer it makes the star's card. A star of the atlas before 1.4 keeps its full card.
+_Avoid_: Mini card, stub
 
 **Tile order**:
 The stars of every tile laid end to end, tiles in the order of their index. A star's row in tile order is what the viewer knows it by when it reads tiles; it changes with every build, as a row of `stars.bin` does.
