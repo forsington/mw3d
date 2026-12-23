@@ -27,7 +27,7 @@
 /* the GitHub mark at the far right, in Credits' line and size (.ghico in index.html) */
 #landing .gh { position: absolute; z-index: 1; right: 18px; bottom: 14px; font-size: 12px; color: #7c8594; filter: drop-shadow(0 0 3px #000); }
 #landing .gh:hover { color: #c9d0db; }
-#landing .credits { right: 42px; }
+#landing .credits { right: 46px; }
 #landing .version { position: absolute; z-index: 1; left: 18px; bottom: 14px; font-size: 12px; color: #7c8594;
   text-decoration: none; text-shadow: 0 0 4px #000; }
 #landing .version:hover { color: #c9d0db; }
