@@ -97,6 +97,8 @@ function hook(code: string, parts: Record<string, string>) {
 const TONE_TYPES = SET + /* wgsl */`
 @group(0) @binding(1) var<storage, read> light: array<u32>;
 @group(0) @binding(2) var<uniform> mapSet: MapSet;
+// #100: the atlas's own light buffer, which with the tiles holds the light maps' light (lightmap.ts): drawn neutral
+@group(0) @binding(3) var<storage, read> atlas: array<u32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
   return vec4f(p[i], 0.0, 1.0);
@@ -113,8 +115,13 @@ fn total(v: vec4f) -> f32 { return dot(v, vec4f(1.0)); }
 @fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
   let at = vec2i(pos.xy);
   let here = sums(at);
+  let ka = (u32(at.y) * u32(frame.screen.x) + u32(at.x)) * 3u;
+  let grey = dot(vec3f(f32(atlas[ka]), f32(atlas[ka + 1u]), f32(atlas[ka + 2u])), vec3f(0.2126, 0.7152, 0.0722)) / 4096.0 * mapSet.gain;
   let L = total(here);
-  if (L <= 0.0) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+  if (L <= 0.0) {
+    let g = log2(1.0 + 25.0 * grey) / log2(26.0);
+    return vec4f(srgb(clamp(vec3f(g), vec3f(0.0), vec3f(1.0))), 1.0);
+  }
   // the light around, each pixel counting about the same however bright, so one star does not speak for a region
   let px = max(1.0, frame.screen.y / 1000.0) * mapSet.reach;
   var near = vec4f(0.0);
@@ -131,8 +138,9 @@ fn total(v: vec4f) -> f32 { return dot(v, vec4f(1.0)); }
   var c = mapSet.hues[0].rgb * share.x + mapSet.hues[1].rgb * share.y + mapSet.hues[2].rgb * share.z + mapSet.hues[3].rgb * share.w;
   c -= vec3f(0.75 * min(c.r, min(c.g, c.b)));          // where two types are even their mix would be grey: keep it a colour
   c /= max(c.r, max(c.g, c.b));                        // full strength whatever the mix
-  let b = log2(1.0 + 25.0 * L) / log2(26.0);           // the atlas's own tone curve
-  let o = mix(c * min(b, 1.0), vec3f(1.0), 0.35 * smoothstep(1.0, 1.8, b));   // only the brightest lean to white
+  let b = log2(1.0 + 25.0 * (L + grey)) / log2(26.0);  // the atlas's own tone curve
+  var o = mix(c * min(b, 1.0), vec3f(1.0), 0.35 * smoothstep(1.0, 1.8, b));   // only the brightest lean to white
+  o = mix(o, vec3f(min(b, 1.0)), grey / (L + grey));    // the maps' share of the light, without colour
   return vec4f(srgb(clamp(o, vec3f(0.0), vec3f(1.0))), 1.0);
 }
 `;
@@ -363,7 +371,7 @@ export function createMaps(h: Host) {
         if (light?.size !== w * hh * 16) {
           light?.destroy();
           light = device.createBuffer({ size: w * hh * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-          typeBG = splatGroup(typeSplat, light); toneBG = group(typeTone, { 0: h.frame, 1: light, 2: setBuf });
+          typeBG = splatGroup(typeSplat, light); toneBG = group(typeTone, { 0: h.frame, 1: light, 2: setBuf, 3: atlas });
         }
         enc.clearBuffer(light);
       } else {
@@ -394,7 +402,7 @@ export function createMaps(h: Host) {
       if (side?.by !== by) {
         side?.light?.destroy();
         const light = on ? device.createBuffer({ size: to.N * to.N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }) : null;
-        side = { light, by, splat: splatGroup(by, light ?? to.light, to.frame, to.sprites), tone: light ? group(typeTone!, { 0: to.frame, 1: light, 2: setBuf }) : null };
+        side = { light, by, splat: splatGroup(by, light ?? to.light, to.frame, to.sprites), tone: light ? group(typeTone!, { 0: to.frame, 1: light, 2: setBuf, 3: to.light }) : null };
       }
       const S = side!;
       if (S.light) enc.clearBuffer(S.light);

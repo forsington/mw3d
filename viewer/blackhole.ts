@@ -50,6 +50,8 @@ type Ctx = {
   splat: GPUComputePipeline; tone: GPURenderPipeline; sprite: GPURenderPipeline;
   stars: GPUBuffer; colours: GPUBuffer; hues: GPUBuffer; pool: Pool | null;
   timed: boolean;
+  // #100: the light maps' light (lightmap.ts), added to a face's light buffer after its stars, of every tile in
+  lightMap: null | ((enc: GPUCommandEncoder, to: { frame: GPUBuffer; light: GPUBuffer; N: number }) => void);
   // Star type or some stars singled out: what draws the sky then, and a word for what it shows
   map: () => null | { shows(): string; round(enc: GPUCommandEncoder, to: { N: number; frame: GPUBuffer; light: GPUBuffer; sprites: GPUBuffer }):
     null | { splat(cp: GPUComputePassEncoder): void; tone(rp: GPURenderPassEncoder): boolean } };
@@ -949,6 +951,7 @@ export function createBlackHoles(ctx: Ctx) {
     }
     else { if (map) map.splat(cp); else { cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG!); } cp.dispatchWorkgroups(gx, gy); }
     cp.end();
+    ctx.lightMap?.(enc, { frame: g.frame, light: g.light, N: g.N });
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: g.faces[face], loadOp: "clear", storeOp: "store" }] });
     if (!map?.tone(rp)) { rp.setPipeline(ctx.tone); rp.setBindGroup(0, g.toneBG); rp.draw(3); }
     if (i[31]) { rp.setPipeline(ctx.sprite); rp.setBindGroup(0, g.spriteBG); rp.draw(6, 64); }
