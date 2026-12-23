@@ -7,7 +7,7 @@
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
 import { createSheet, drawnSize, pubReady, starSize, SIZE_T } from "./sheet";
-import { FIRST_VIEW_STARS, loadStars, starsThatFit, tilesBar } from "./loading";
+import { loadStars, starsThatFit, tilesBar } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
@@ -18,7 +18,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { TILES, ROWS, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
+import { TILES, ROWS, LIGHT_EXTRA, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
 import { rangeOf, rangeSvg } from "./range";
 
 type Meta = {
@@ -689,13 +689,16 @@ async function main() {
   ctx.configure({ device, format, alphaMode: "opaque" });
 
   meta = await (await fetch("/meta.json")).json();
-  // #100: ?stars=tiles reads the tiles of the current build, every one of them for now (tiles.ts)
+  // #100: ?stars=tiles reads the tiles of the current build, as the cut wants them (tiles.ts)
   const tileBuild = TILES ? await openBuild().catch((e) => { console.error(e); return null; }) : null;
-  if (TILES && tileBuild?.index.stars !== meta.count) { loading.textContent = "The tiles could not be read, or are for other stars."; return; }
+  if (TILES && tileBuild?.trees[0].index.stars !== meta.count) { loading.textContent = "The tiles could not be read, or are for other stars."; return; }
   // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones). The tiles'
   // slabs are 128 MiB at most, so every device binds them
   const IN_FILE = meta.count, N = tileBuild ? IN_FILE : starsThatFit(device.limits, IN_FILE);
-  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined);
+  // #100: with the tiles the budget steers the cut; without a GPU clock, frames that come at the screen's own pace
+  // (30 a second on some) are not taken for late ones (see budget.ts). ?cap=<stars> caps it, for the checks
+  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined, { screen: !!tileBuild });
+  let starCap = tileBuild && Number(params.get("cap")) > 0 ? Number(params.get("cap")) : Infinity;
   const starBuf = device.createBuffer({ size: tileBuild ? 16 : (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
   const SUN_ROW = N;
@@ -750,7 +753,7 @@ async function main() {
     if (w === W && h === H && lightBuf) return;
     W = w; H = h; canvas.width = w; canvas.height = h;
     lightBuf?.destroy();
-    lightBuf = device.createBuffer({ size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
+    lightBuf = device.createBuffer({ size: w * h * 12 + (pool ? LIGHT_EXTRA : 0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
@@ -795,6 +798,7 @@ async function main() {
   }
 
   // ---------- load the stars, brightest first, drawn as they arrive ----------
+  let openedWith: { ms: number; bytes: number; requests: number } | null = null;   // #100: what the tiles took to open
   const qArr = new Uint8Array(N);
   // #44: the info panel's charts come from the stars themselves, counted as they arrive: a top-down map
   // (MAP_R pc each way from the Sun) and stars by distance (log10 of light-years, DIST_STEP wide bins)
@@ -814,15 +818,13 @@ async function main() {
     }
   }
   if (pool) {
-    // #100: every tile, parents first; the atlas opens once the first view's count is in, as it does from the file
-    const bar = tilesBar(N);
-    void pool.loadAll((i, rec) => {
-      took(rec, pool.index.tiles[i].row);
-      loaded += rec.length / 16;
-      bar.progress(loaded);
-      if (loaded >= Math.min(N, FIRST_VIEW_STARS)) bar.open();
-      updateCertaintyCount();
-    }, bar.ask);
+    // #100: the pages come as the cut wants them (pool.update, each frame); the atlas opens once the first 4 million
+    // stars of the cut are in
+    const bar = tilesBar();
+    pool.hooks({ took: (rec, row) => took(rec, row), progress: bar.progress, ask: bar.ask, open: () => {
+      openedWith = { ms: Math.round(performance.now()), bytes: pool.stats.bytes, requests: pool.stats.requests };
+      bar.open(); updateCertaintyCount();
+    } });
   } else loadStars("stars.bin", dataUrl("stars.bin"), N * 16, (rec, off) => {
     device.queue.writeBuffer(starBuf, off, rec);
     took(rec, off / 16);
@@ -1574,9 +1576,57 @@ async function main() {
     return () => read.mapAsync(GPUMapMode.READ).then(() => {
       const v = new Uint32Array(read.getMappedRange()), light = [0, 0, 0];
       let lit = 0;
-      for (let k = 0; k < v.length; k += 3) { light[0] += v[k]; light[1] += v[k + 1]; light[2] += v[k + 2]; if (v[k] || v[k + 1] || v[k + 2]) lit++; }
+      for (let k = 0; k + 2 < v.length - (pool ? LIGHT_EXTRA / 4 : 0); k += 3) { light[0] += v[k]; light[1] += v[k + 1]; light[2] += v[k + 2]; if (v[k] || v[k + 1] || v[k + 2]) lit++; }
       read.unmap(); read.destroy();
       done({ light: light.map((x) => x / SCALE), lit, drawn });
+    });
+  }
+  // #100: where the camera is going, for the cut the pages are fetched for: a flight's end, the end of a move to a
+  // view, a selected star (a flight to it may follow), or where flying by hand takes it in 1.5 s
+  let lastPos: V3 = [...cam.pos], vel: V3 = [0, 0, 0];
+  function aheadOf(dt: number): V3 | null {
+    const v = mul3(sub3(cam.pos, lastPos), 1 / Math.max(dt, 1e-3));
+    vel = add3(mul3(vel, 0.8), mul3(v, 0.2)); lastPos = [...cam.pos];
+    if (flight?.move) return flight.toPos;
+    if (anim) return anim.to;
+    if (len3(vel) * 1.5 > 0.5) return add3(cam.pos, mul3(vel, 1.5));
+    return selected && selected.row !== SUN_ROW && Number.isFinite(selected.pos[0]) ? selected.pos : null;
+  }
+  // #100: the picture check. The light buffer read back: its sum, the mean shown value (0 to 255, as the tone pass
+  // shows it) of each 16-pixel block, and the largest gains the splat noted (tiles.ts, liftSeen)
+  let pictureAsked: ((p: unknown) => void) | null = null;
+  function picture(enc: GPUCommandEncoder) {
+    const done = pictureAsked!, size = lightBuf!.size, read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const w = W, h = H, tone = look.tone, bg = look.background, drawn = pool ? pool.drawn : Math.min(loaded, budget.limit);
+    pictureAsked = null;
+    enc.copyBufferToBuffer(lightBuf!, 0, read, 0, size);
+    return () => read.mapAsync(GPUMapMode.READ).then(() => {
+      const v = new Uint32Array(read.getMappedRange()), f = new Float32Array(v.buffer);
+      const bw = Math.floor(w / 16), bh = Math.floor(h / 16), blocks = new Float64Array(bw * bh);
+      const srgb = (c: number) => c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+      let light = 0;
+      const o = [0, 0, 0];
+      for (let y = 0; y < bh * 16; y++) for (let x = 0; x < bw * 16; x++) {
+        const k = (y * w + x) * 3, c = [v[k] / SCALE, v[k + 1] / SCALE, v[k + 2] / SCALE];
+        light += c[0] + c[1] + c[2];
+        const L = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        o[0] = o[1] = o[2] = 0;
+        if (tone === 0) { if (L > 0) for (let j = 0; j < 3; j++) o[j] = c[j] / (1 + L); }
+        else if (tone === 1) for (let j = 0; j < 3; j++) { const e = c[j] * 1.4; o[j] = Math.pow(Math.max(0, (e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14)), 0.85); }
+        else if (L > 0) { const Ld = Math.min(Math.log2(1 + 25 * L) / Math.log2(26), 1.4); for (let j = 0; j < 3; j++) o[j] = c[j] * Ld / L; }
+        const m = Math.max(o[0], o[1], o[2]);
+        let sum = 0;
+        for (let j = 0; j < 3; j++) {
+          let q = m > 1 ? o[j] / m + (1 - o[j] / m) * Math.min(1, Math.max(0, (m - 1) * 0.5)) : o[j];
+          q = Math.min(1, Math.max(0, q + bg[j] * (1 - Math.min(L * 4, 1))));
+          sum += 255 * srgb(q);
+        }
+        blocks[(y >> 4) * bw + (x >> 4)] += sum / 3 / 256;
+      }
+      const n = v.length;
+      const out = { light, blocks: Array.from(blocks), bw, bh, drawn, gainSeen: pool ? f[n - 2] : 1, gainAny: pool ? f[n - 1] : 1, kept: pool?.kept ?? 1, lim: pool?.lim ?? 0 };
+      read.unmap(); read.destroy();
+      done(out);
     });
   }
   const t0 = performance.now();
@@ -1628,19 +1678,25 @@ async function main() {
     if (look.exposureMode === "camera+slider") { exposure = overrideExposure ?? cameraExposureD() * bh!.lift(); syncExposureSlider(); }
     ff[19] = (params.get('exp') ? Number(params.get('exp')) : exposure) * Math.pow(2, look.ev);
     ff[20] = W; ff[21] = H;
-    // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun
-    // #100: with the tiles, what is drawn is what is in the page lists: every tile that is in, for now (the cut and
-    // the budget's say in it come with step 4)
+    // issue #28: the drawn run of the file, a selected star past it (so search can still fly to one), and the Sun.
+    // #100: with the tiles, what is drawn is what is in the page lists: the cut for the budget from where the camera
+    // is, its pages fetched as it wants them (tiles.ts)
     const shown = pool ? pool.drawn : Math.min(loaded, budget.limit);
     const extra = selected && selected.row >= shown && selected.row < loaded ? selected.row : 0xffffffff;
-    if (!pool && budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
+    const certainty = look.key === "D" ? (certaintyColour ? 2 : 3) : look.certainty;
+    if (pool) {
+      budget.frame(now, intervals[intervals.length - 1], shown, !pool.opened);
+      pool.update({ pos: cam.pos, f, r, u, tanY: Math.tan(cam.fov / 2), W, H, exposure: ff[19], tone: look.tone, dt, limit: Math.min(budget.limit, starCap),
+        ahead: aheadOf(dt), flying: !!(flight?.move || anim), smear: certainty === 0 || certainty === 1 });
+      loaded = pool.resident;
+    } else if (budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
     const drawN = shown + 2;
     fu[22] = drawN; fu[48] = shown; fu[49] = extra; fu[50] = SUN_ROW;
     const groups = Math.ceil(drawN / 256);
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
-    fu[24] = qFromRel(relFromSlider(sliderPos));
-    fu[25] = look.key === "D" ? (certaintyColour ? 2 : 3) : look.certainty;
+    fu[24] = pool ? 255 : qFromRel(relFromSlider(sliderPos));   // #100: the tiles' gains count every star, so none is hidden
+    fu[25] = certainty;
     ff[26] = look.glowStart; ff[27] = look.glowSize;
     ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1 / Math.tan(cam.fov / 2);
@@ -1678,6 +1734,7 @@ async function main() {
     rp.end();
     if (aside) bh!.finish(enc, ctx.getCurrentTexture().createView());
     const summing = sumAsked ? sumLight(enc) : null;
+    const viewing = pictureAsked ? picture(enc) : null;
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
@@ -1686,6 +1743,7 @@ async function main() {
     device.queue.submit([enc.finish()]);
     if (picked) readPick();
     if (summing) summing();
+    if (viewing) viewing();
     if (aside) bh!.after();
     star!.after(dt);
 
@@ -2573,7 +2631,46 @@ async function main() {
   setTimeout(buildPlaces, 1500);
 
   (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get pool() { return pool; }, device, get loaded() { return loaded; },
-    lightSum: () => new Promise((r) => { sumAsked = r; }), off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: () => new Promise((r) => { pictureAsked = r; }), get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  // #100: ?flight=check, the scripted flight (with ?stars=tiles): open at the Sun and wait for its cut, then fly to a
+  // star about 1,000 pc off, to the Galaxy view, and back. Per leg: late (when the flight ends, how bright the
+  // brightest star of a page the cut wants and has not got should show, of 255), fading (the most a star of a page
+  // that is in but still fading in lacks), the bytes, requests and time until the cut is in, and pop (the largest
+  // change of one star's shown value in 1/60 s caused by weights and gains). pop above 8, over the whole run, fails;
+  // late is reported and fails nothing yet. The result is in mw.check and the console. ?line=5 paces the fetches at
+  // 5 MiB/s, ?cap= caps the star budget, ?timing=frames steers it by the time between frames
+  async function flightCheck() {
+    const p = pool!, wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const until = async (f: () => boolean, ms = 600000) => { const t = performance.now(); while (!f() && performance.now() - t < ms) await wait(50); return f(); };
+    await until(() => p.opened);
+    const out: Record<string, unknown> = { line: Number(params.get("line")) || null, cap: Number.isFinite(starCap) ? starCap : null,
+      clock: hasTs && params.get("timing") !== "frames" ? "GPU" : "frames", open: openedWith };
+    const s0 = { ...p.stats }, t0 = performance.now();
+    out.sun = { settled: await until(() => p.settled), ms: Math.round(performance.now() - t0), bytes: p.stats.bytes - s0.bytes, requests: p.stats.requests - s0.requests, stars: p.drawn };
+    const legs: unknown[] = [];
+    const leg = async (name: string, start: () => void) => {
+      const b0 = p.stats.bytes, r0 = p.stats.requests, t1 = performance.now();
+      p.resetPop(); start();
+      await until(() => !flight && !anim);
+      const ms = performance.now() - t1, L = p.late(cam.pos, ff[19]), budgetAt = Math.min(budget.limit, starCap);
+      const settled = await until(() => p.settled, 300000);
+      legs.push({ name, flightMs: Math.round(ms), late: +L.late.toFixed(1), lateAt: L.at, fading: +L.fading.toFixed(1), latePages: L.pages, lateMB: +(L.bytes / 1048576).toFixed(1), budget: budgetAt,
+        settled, fillMs: Math.round(performance.now() - t1), MB: +((p.stats.bytes - b0) / 1048576).toFixed(1), requests: p.stats.requests - r0,
+        pop: +p.pop.pop.toFixed(2), popAt: p.pop.at });
+    };
+    const star = p.starNear(1000);
+    if (star) await leg(`a star ${len3(star).toFixed(0)} pc off`, () => jumpTo(star));
+    await leg("the Galaxy view", () => go("out"));
+    await leg("back to the Sun", () => go("sun"));
+    out.legs = legs;
+    out.pop = +p.pop.ever.toFixed(2);   // from the opening on
+    out.ok = p.pop.ever <= 8;
+    out.late = Math.max(...legs.map((l) => (l as { late: number }).late));
+    out.cpuMs = +p.stats.cpuMs.toFixed(2);
+    (window as any).mw.check = out;
+    console.log("flight check " + JSON.stringify(out));
+  }
+  if (pool && params.get("flight") === "check") void flightCheck();
   setLook(look);
   setCardLook(cardLook);
   setClose(closeMode);

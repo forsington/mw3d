@@ -41,7 +41,9 @@ without touching a tile's star file.
            u32 TILE_STARS, u32 0
   tile     u32 parent (0xffffffff: the root), u8 octant, u8 level, u8 which children exist, u8 0, u32 stars,
            u32 its first page, f32 x8 its own stars' light by octant, f32 x8 the light of everything below it by octant
-  page     u32 the magnitude code of its brightest star (as in a star's record), f32 x8 its light by octant
+  page     u32 the magnitude code of its brightest star (as in a star's record), f32 x8 its light by octant,
+           f32 x3 where its brightest star is (version 2: how bright the page can look from the camera, and when a
+           page still to come would show)
 A tile's first row is the tree's first row and the stars of the tiles before it. Light is 10^(-0.4 M) from the
 magnitude in the star's record, the number the viewer draws with.
 """
@@ -58,7 +60,7 @@ import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-VERSION = 1
+VERSION = 2
 MAGIC = b"MWTI"
 TILE_STARS = 65536
 PAGE_STARS = 8192
@@ -69,7 +71,7 @@ CUBE_SIDE = 131072.0
 MAX_LEVEL = 20                   # a cube of an eighth of a parsec: nothing is cut finer
 HEADER = struct.Struct("<4s7IQQ4f2I")
 TILE = struct.Struct("<I4B2I16f")
-PAGE = struct.Struct("<I8f")
+PAGE = struct.Struct("<I8f3f")
 STAR = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("p", "<u4")])
 BUILD = re.compile(r"stars-[0-9a-f]{16}")
 
@@ -127,7 +129,8 @@ def build(stars, tile_stars=TILE_STARS, fold=FOLD, cube_min=CUBE_MIN, cube_side=
 
 def sums(stars, tiles, page_stars=PAGE_STARS):
     """Adds to each tile: own (its stars' light by octant), below (the light of every tile under it, by the octant the
-    child is in), pages (per page: the brightest magnitude code and the light by octant), and row (its first row in
+    child is in), pages (per page: the brightest magnitude code, the light by octant and where its brightest star is),
+    and row (its first row in
     tile order)."""
     code = (stars["p"] & 0xFFFF).astype(np.int64)
     row = 0
@@ -138,7 +141,9 @@ def sums(stars, tiles, page_stars=PAGE_STARS):
         page = np.arange(len(rows)) // page_stars
         n_pages = -(-len(rows) // page_stars)
         by = np.bincount(page * 8 + o, weights=light, minlength=n_pages * 8).reshape(n_pages, 8)
-        t["pages"] = [(int(code[rows[k * page_stars]]), by[k]) for k in range(n_pages)]
+        first = rows[::page_stars]
+        at = np.stack([stars["x"][first], stars["y"][first], stars["z"][first]], axis=1).astype(np.float64)
+        t["pages"] = [(int(code[first[k]]), by[k], at[k]) for k in range(n_pages)]
         t["own"] = by.sum(axis=0) if n_pages else np.zeros(8)
         t["below"] = np.zeros(8)
         t["row"] = row
@@ -164,8 +169,8 @@ def pack_index(tiles, n_stars, page_stars=PAGE_STARS, tile_stars=TILE_STARS, cub
         out.append(rec + bytes(tile_bytes - TILE.size))
         first += len(t["pages"])
     for t in tiles:
-        for brightest, by in t["pages"]:
-            out.append(PAGE.pack(brightest, *by) + bytes(page_bytes - PAGE.size))
+        for brightest, by, at in t["pages"]:
+            out.append(PAGE.pack(brightest, *by, *at) + bytes(page_bytes - PAGE.size))
     return b"".join(out)
 
 
@@ -197,7 +202,7 @@ def read_index(data):
         pages = []
         for k in range(-(-f[5] // page_stars)):
             g = PAGE.unpack_from(data, at_pages + (f[6] + k) * page_bytes)
-            pages.append((g[0], np.array(g[1:9])))
+            pages.append((g[0], np.array(g[1:9]), np.array(g[9:12])))
         tiles.append(dict(parent=parent, octant=f[1], level=f[2], children=f[3], count=f[5], first_page=f[6], path=path,
                           centre=centre, half=half, own=np.array(f[7:15]), below=np.array(f[15:23]), pages=pages, row=row))
         row += f[5]
@@ -225,8 +230,8 @@ def check(stars, tiles, tile_stars=TILE_STARS, fold=FOLD, page_stars=PAGE_STARS)
         for a, c in zip("xyz", t["centre"]):
             assert (np.abs(stars[a][rows].astype(np.float64) - c) <= t["half"]).all(), f"tile {t['path']} holds a star outside its cube"
         assert len(t["pages"]) == -(-len(rows) // page_stars)
-        assert np.allclose(sum(by for _, by in t["pages"]), t["own"], rtol=1e-9), f"tile {t['path']}: its pages' light is not its own"
-        assert [b for b, _ in t["pages"]] == [int(code[rows[k]]) for k in range(0, len(rows), page_stars)]
+        assert np.allclose(sum(by for _, by, _ in t["pages"]), t["own"], rtol=1e-9), f"tile {t['path']}: its pages' light is not its own"
+        assert [b for b, _, _ in t["pages"]] == [int(code[rows[k]]) for k in range(0, len(rows), page_stars)]
         if t["parent"] >= 0:
             p = tiles[t["parent"]]
             assert p["children"] >> t["octant"] & 1 and t["parent"] < i

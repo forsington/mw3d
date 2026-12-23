@@ -31,6 +31,16 @@ export default defineConfig(({ command }) => ({
       let size: number;
       try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
       res.setHeader("content-type", file.endsWith(".json") ? "application/json" : "application/octet-stream");
+      res.setHeader("accept-ranges", "bytes");
+      // the pages of a tile are fetched as one byte range (bytes=a-b), as server/serve.py and the bucket serve them
+      const r = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
+      if (r && Number(r[1]) < size) {
+        const start = Number(r[1]), end = Math.min(size - 1, r[2] ? Number(r[2]) : size - 1);
+        res.statusCode = 206;
+        res.setHeader("content-range", `bytes ${start}-${end}/${size}`);
+        res.setHeader("content-length", String(end - start + 1));
+        return createReadStream(file, { start, end }).pipe(res);
+      }
       res.setHeader("content-length", String(size));
       createReadStream(file).pipe(res);
     });
