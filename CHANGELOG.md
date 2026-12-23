@@ -2,7 +2,7 @@
 
 What changed in each release of the Milky Way Atlas, newest first. Plans for each release are in [`releases/`](releases/).
 
-## 1.3 (unreleased)
+## 1.3 (2026-12-23)
 
 ### New
 
