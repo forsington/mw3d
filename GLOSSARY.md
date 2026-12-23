@@ -79,3 +79,7 @@ _Avoid_: Level of detail, LOD
 **Light map**:
 The summed light of the catalogued stars in a tile's cube, its own and those of every tile below it, cell by cell of a grid over the cube, by colour, with where in each cell that light sits. It is the catalogue's light added up and nothing else: nothing is invented, guessed or filled in, and a cell with no catalogued star in it has no light. Where the stars of a tile are not all drawn, the light map's light less that of the stars drawn shows, in the cell it belongs to, as glow.
 _Avoid_: Background, haze, texture, impostor, fill
+
+**Kept picture**:
+While the camera rests, the stars past the cut that are in view, drawn brightest first, a share each frame with what the frame has left of its budget, into a picture the viewer keeps and adds to every frame. A star in the kept picture is taken out of its tile's light map, so it is counted once. The picture belongs to one place and one direction: turned, it is shown turned until one for the new direction is drawn; moved, or with another exposure, look or layers, it fades out and the light maps carry its light again.
+_Avoid_: Cache, accumulation buffer, still frame
