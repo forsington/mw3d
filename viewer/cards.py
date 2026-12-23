@@ -9,7 +9,8 @@ imports open_atlas() from here.
   /api/card?row=N     every published and derived value of the star at row N of data/look/stars.bin
   /api/search?q=...   up to 10 suggestions: names, Bayer and Flamsteed, HIP, HD, Gaia DR4 ids
   &rows=tiles         #100: the rows are in tile order, as the viewer knows them with ?stars=tiles: the cards are still
-                      kept by row of stars.bin, and the row maps of the tiles' current build translate both ways
+                      kept by row of stars.bin, and the row maps of the tiles' current build translate both ways. A Gaia
+                      DR4 id of a star new in 1.4 (no card here) is found in the build's short cards (#99)
 
 First run builds data/look/cards/ (the stars with a row column, small row groups, so one row
 reads fast) and data/look/names.json from the lists in data/look/sources (fetched if missing):
@@ -27,6 +28,7 @@ import mmap
 import os
 import pathlib
 import re
+import struct
 import sys
 import threading
 import types
@@ -249,6 +251,9 @@ class RowMap:
         if not re.fullmatch(r"stars-[0-9a-f]{16}", self.build):
             raise ValueError("tiles.json names no build")
         rows = folder / self.build / "rows"
+        self._folder, self._trees = folder, None
+        self.tree_names = pointer.get("trees") or ["v"]
+        self.layers = {k: v.get("layer", k) for k, v in pointer.get("layers", {}).items()}
         self._files = []
         self.to_tile = self._map(rows / "to-tile.bin")
         if len(self.to_tile) != count:
@@ -283,10 +288,110 @@ class RowMap:
                 hi = m
         return self._pairs[2 * lo + 1] if lo < len(self._pairs) // 2 and self._pairs[2 * lo] == row else None
 
+    def find_id(self, sid: int):
+        """(tree, row in tile order) of a Gaia DR4 id in this build's short cards; None when it is not there, or the
+        build has no short cards (#99)."""
+        if self._trees is None:
+            build = self._folder / self.build
+            names = [n for n in self.tree_names if (build / n / "index.bin").exists()]
+            self._trees = [(n, read_tree_index(build / n / "index.bin")) for n in names]
+            if not any((build / n / "r.c").exists() for n in names):
+                self._trees = []
+        return find_in_tiles(self._folder / self.build, self._trees, sid) if self._trees else None
+
     def tile_of(self, row: int):
         """The row in tile order of a row of stars.bin; None when it is not drawn."""
         t = self.to_tile[row]
         return None if t == 0xFFFFFFFF else t
+
+
+# ---------- #99: a star new in 1.4 found by its Gaia DR4 id in the tiles ----------
+# A Gaia DR4 id carries the star's HEALPix pixel (level 12, nested, ICRS) in its top bits, so its direction on the sky
+# is known to about an arcminute. Only the tiles whose cubes the line from the Sun in that direction passes through
+# are read: their short cards (<tree>/<tile>.c, 12 bytes a star in the tile's order, the id first) are searched for it.
+_JRLL = (2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4)
+_JPLL = (1, 3, 5, 7, 0, 2, 4, 6, 1, 3, 5, 7)
+# ICRS to galactic (the Hipparcos matrix): x toward the galactic centre, z toward the north galactic pole
+_GAL = ((-0.0548755604, -0.8734370902, -0.4838350155), (0.4941094279, -0.4448296300, 0.7469822445),
+        (-0.8676661490, -0.1980763734, 0.4559837762))
+
+
+def gaia_direction(sid: int):
+    """The unit vector, galactic, of the HEALPix level-12 pixel a Gaia DR4 id names."""
+    nside = 4096
+    ipix = sid >> 35
+    npface = nside * nside
+    face, ip = divmod(ipix, npface)
+    ix = iy = 0
+    for i in range(12):
+        ix |= ((ip >> (2 * i)) & 1) << i
+        iy |= ((ip >> (2 * i + 1)) & 1) << i
+    jr = _JRLL[face] * nside - ix - iy - 1
+    if jr < nside:
+        nr, z, kshift = jr, 1 - jr * jr / (3 * npface), 0
+    elif jr > 3 * nside:
+        nr = 4 * nside - jr
+        z, kshift = nr * nr / (3 * npface) - 1, 0
+    else:
+        nr, z, kshift = nside, (2 * nside - jr) * 2 / (3 * nside), (jr - nside) & 1
+    jp = (_JPLL[face] * nr + ix - iy + 1 + kshift) / 2
+    if jp > 4 * nside:
+        jp -= 4 * nside
+    if jp < 1:
+        jp += 4 * nside
+    phi = (jp - (kshift + 1) * 0.5) * (math.pi / 2 / nr)
+    s = math.sqrt(max(0.0, 1 - z * z))
+    e = (s * math.cos(phi), s * math.sin(phi), z)
+    return tuple(r[0] * e[0] + r[1] * e[1] + r[2] * e[2] for r in _GAL)
+
+
+def read_tree_index(path: pathlib.Path):
+    """A tree's tiles from its index.bin (pipeline/build_tiles.py): (path, first row, stars, centre, half) each."""
+    b = path.read_bytes()
+    if b[:4] != b"MWTI":
+        raise ValueError(f"{path} is not a tile index")
+    head, tb, _pb, nt = struct.unpack_from("<4I", b, 8)
+    first_row, = struct.unpack_from("<Q", b, 40)
+    lo, side = struct.unpack_from("<3f", b, 48), struct.unpack_from("<f", b, 60)[0]
+    tiles, row = [], first_row
+    for i in range(nt):
+        o = head + i * tb
+        parent, octant = struct.unpack_from("<IB", b, o)
+        count, = struct.unpack_from("<I", b, o + 8)
+        if parent == 0xFFFFFFFF:
+            half = side / 2
+            centre, name = tuple(v + half for v in lo), "r"
+        else:
+            p = tiles[parent]
+            half = p[4] / 2
+            centre = tuple(p[3][k] + (half if octant >> k & 1 else -half) for k in range(3))
+            name = p[0] + str(octant)
+        tiles.append((name, row, count, centre, half))
+        row += count
+    return tiles
+
+
+def find_in_tiles(build: pathlib.Path, trees, sid: int):
+    """(tree, row in tile order) of the star with this Gaia DR4 id in a build's short cards, or None.
+    trees: (name, tiles) as read_tree_index gives them."""
+    u = gaia_direction(sid)
+    key = struct.pack("<Q", sid)
+    for name, tiles in trees:
+        for path, row, count, c, half in tiles:
+            if not count:
+                continue
+            d = c[0] * u[0] + c[1] * u[1] + c[2] * u[2]
+            s = max(0.0, d)
+            off = math.dist(c, (s * u[0], s * u[1], s * u[2]))
+            if off > half * 1.7321 + 0.001 * abs(d) + 1:  # the line misses the cube, with an arcminute to spare
+                continue
+            data = (build / name / f"{path}.c").read_bytes()
+            at = data.find(key)
+            while at >= 0:
+                if at % 12 == 0:
+                    return name, row + at // 12
+                at = data.find(key, at + 1)
+    return None
 
 
 class NoTiles(Exception):
@@ -438,6 +543,14 @@ def open_atlas(memory_limit="6GB", threads=None):
                 t = m.tile_of(h["row"])
                 h = {**h, "row": t} if t is not None else {**h, "row": None, "unplaced": True, "why": "Not drawn in this build"}
             out.append(h)
+        # #99: a Gaia DR4 id with no row here may be a star new in 1.4, which only the tiles' short cards know
+        g = re.fullmatch(r"(?i)\s*(gaia\s*dr4\s*)?(\d{6,19})\s*", text)
+        if g and not any(h.get("row") is not None for h in out) and int(g.group(2)) < 2**63:
+            got = m.find_id(int(g.group(2)))
+            if got:
+                tree, row = got
+                return [{"label": f"Gaia DR4 {int(g.group(2))}", "source": "Gaia DR4 source id", "row": row,
+                         "long": m.layers.get(tree, tree), "also": []}]
         return out
 
     def find(text):

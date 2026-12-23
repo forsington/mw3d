@@ -73,6 +73,20 @@
     text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); cursor: default; }
   #count span { display: block; }
   #count .ct-all { color: #b4b4b4; }
+  /* #99: the Estimated layer's toggle, one pill under the counts (the owner's drawing, 2026-12-23). Off, Measured alone
+     is lit; on, the whole pill is */
+  #count .ct-layer { display: inline-flex; margin-top: 8px; padding: 0; overflow: hidden; font-size: 13px; line-height: 17px; white-space: nowrap;
+    color: #fff; background: rgba(6,6,6,0.55); border: 1px solid rgba(255,255,255,0.32); border-radius: 999px; }
+  #count .ct-layer span { display: block; }
+  #count .ct-layer .m { padding: 6px 4px 7px 17px; text-shadow: 0 0 7px rgba(255,255,255,0.55); }
+  /* the Measured fill ends at the centre of the + (--split, set by count.ts from the glyph) */
+  #count .ct-layer:not(.on) { background: linear-gradient(90deg, rgba(255,255,255,0.13) var(--split, 50%), rgba(6,6,6,0.55) var(--split, 50%)); }
+  #count .ct-layer .e { padding: 6px 17px 7px 0; color: var(--dim); }
+  #count .ct-layer:hover { border-color: rgba(255,255,255,0.6); }
+  #count .ct-layer:hover .e { color: #c8c8c8; }
+  #count .ct-layer.on { border-color: #fff; background: rgba(255,255,255,0.13); }
+  #count .ct-layer.on .e { color: #fff; text-shadow: 0 0 7px rgba(255,255,255,0.55); }
+  #tag a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
   body.sheet-open #count { right: 400px; }
   #dials { right: 14px; top: 50px; width: 240px; background: var(--panel); border: 1px solid var(--line);
     border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
@@ -371,6 +385,8 @@
     #dock { left: 0; right: 0; bottom: max(8px, env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
     #dock .sep { display: none; }
     #count { top: calc(max(18px, env(safe-area-inset-top)) + 48px); }   /* under the distance, which takes the screen's width */
+    #count .ct-layer { margin-top: 6px; font-size: 12px; }
+    #count .ct-layer .m { padding: 5px 4px 6px 14px; } #count .ct-layer .e { padding: 5px 14px 6px 0; }
     body.sheet-open #count { right: max(22px, env(safe-area-inset-right)); }   /* the sheet sits low on a phone */
     #search { order: 1; width: 100%; margin-bottom: 4px; }
     #search .list { width: 100%; box-sizing: border-box; }
