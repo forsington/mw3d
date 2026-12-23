@@ -29,6 +29,18 @@ export function createCount(tip = TIP, toggle?: LayerToggle) {
     box.append(btn);
   }
   document.body.append(box);
+  // while Estimated is off, the Measured fill ends at the centre of the + glyph (the owner, 2026-12-23): measured from
+  // the glyph itself, again whenever the pill's size changes (the font coming in, a phone's smaller text)
+  if (btn) {
+    const b = btn, plus = b.querySelector(".e")!.firstChild as Text;
+    const split = () => {
+      const r = document.createRange(); r.setStart(plus, 0); r.setEnd(plus, 1);
+      const g = r.getBoundingClientRect(), o = b.getBoundingClientRect();
+      if (g.width) b.style.setProperty("--split", `${((g.left + g.right) / 2 - o.left - b.clientLeft).toFixed(1)}px`);
+    };
+    new ResizeObserver(split).observe(b);
+    document.fonts?.ready.then(split);
+  }
   const put = (e: HTMLElement, t: string) => { if (e.textContent !== t) e.textContent = t; };
   const sync = () => { if (btn && toggle) { const on = toggle.on(); btn.classList.toggle("on", on); btn.setAttribute("aria-pressed", String(on)); } };
   sync();
