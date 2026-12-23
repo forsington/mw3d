@@ -166,7 +166,16 @@ export function openBuild(): Promise<Build> {
  *  for (#99: every star new in 1.4). The short card, <tree>/<tile>.c, is 12 bytes a star in the tile's order: its Gaia
  *  DR4 id (bit 63 set: a Hipparcos number instead) and the two ends of its distance range as shares of the distance
  *  its record gives (pipeline/build_layers.py). */
-export type StarCard = { x: number; y: number; z: number; p: number; id: string | null; hip: number | null; near: number; far: number };
+export type StarCard = { x: number; y: number; z: number; p: number; id: string | null; hip: number | null; near: number; far: number; values: StarValues | null };
+/** 1.4 (#99): a star's metallicity and age, from its tile's side file <tile>.p (pipeline/value_maps.py), 8 bytes a star:
+ *  u16 origin << 14 | (mh + 5) x 1000 (origin 0: none), u16 age, lower and upper bound in Myr (65535: none). Null
+ *  where the build has no side files. */
+export type StarValues = { mh: number | null; mhFrom: string | null; age: number | null; ageLo: number | null; ageHi: number | null };
+const MH_FROM = [null, "GSP-Phot", "GSP-Spec", "RR Lyrae"];
+export function starValues(v: DataView, at = 0): StarValues {
+  const m = v.getUint16(at, true), o = m >> 14, gyr = (k: number) => { const x = v.getUint16(at + k, true); return x === 65535 ? null : x / 1000; };
+  return { mh: o ? (m & 16383) / 1000 - 5 : null, mhFrom: MH_FROM[o], age: gyr(2), ageLo: gyr(4), ageHi: gyr(6) };
+}
 export async function starCard(b: Build, row: number): Promise<StarCard | null> {
   const tree = b.trees.find((t) => row >= t.index.firstRow && row < t.index.firstRow + t.index.stars);
   if (!tree) return null;
@@ -180,10 +189,11 @@ export async function starCard(b: Build, row: number): Promise<StarCard | null> 
     const got = await res.arrayBuffer();
     return new DataView(res.status === 206 ? got : got.slice(at, at + n));
   };
-  const [r, c] = await Promise.all([part(".bin", tree.index.mapBytes[lo] + k * 16, 16), part(".c", k * 12, 12)]);
+  const [r, c, v] = await Promise.all([part(".bin", tree.index.mapBytes[lo] + k * 16, 16), part(".c", k * 12, 12), part(".p", k * 8, 8).catch(() => null)]);
   const x = r.getFloat32(0, true), y = r.getFloat32(4, true), z = r.getFloat32(8, true), d = Math.hypot(x, y, z);
   const id = c.getBigUint64(0, true), n = c.getUint16(8, true), f = c.getUint16(10, true), hip = id >> 63n ? Number(id & 0x7fffffffffffffffn) : null;
-  return { x, y, z, p: r.getUint32(12, true), id: hip === null ? id.toString() : null, hip, near: n ? d * n / 65535 : NaN, far: f ? d * 65535 / f : Infinity };
+  return { x, y, z, p: r.getUint32(12, true), id: hip === null ? id.toString() : null, hip, near: n ? d * n / 65535 : NaN, far: f ? d * 65535 / f : Infinity,
+    values: v ? starValues(v) : null };
 }
 
 /** stars.bin's row -> the row in tile order, for the rows objects.json names (rows.json); undefined for any other. And
@@ -282,6 +292,7 @@ const cell = (u: number) => Math.max(0, Math.min(NU, Math.ceil((u - U0) / DU)));
 // ---------- the pool ----------
 export type Slab = {
   stars: GPUBuffer; list: GPUBuffer; types: GPUBuffer | null;
+  side: Record<string, GPUBuffer>;      // 1.4's value maps (#99): a tile's side file of a byte a star, by its extension (.m, .a)
   pages: number;                         // page slots
   entries: number;                       // entries in its list: every page drawn
   inView: number;                        // the first this many are the pages of tiles in view: what a frame draws
@@ -387,6 +398,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const slot = new Int32Array(nP).fill(-1), slotPage = new Int32Array(SLABS * SLAB_PAGES).fill(-1);
   const state = new Uint8Array(nP);        // 0 not here, 1 on its way, 2 in its slot
   let typesOn = false, typeBufs: GPUBuffer[] = [];
+  const sideBufs: Record<string, GPUBuffer[]> = {};   // the value maps' side files loaded, by extension: a buffer a slab
   const typeBuffer = () => device.createBuffer({ size: SLAB_PAGES * PAGE_STARS, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   function grow() {
     if (slabs.length >= SLABS) return false;
@@ -394,12 +406,13 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     const list = () => device.createBuffer({ size: SLAB_PAGES * ENTRY, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     slabs.push({
       stars: device.createBuffer({ size: SLAB_PAGES * PAGE_STARS * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
-      list: list(), types: null, pages: SLAB_PAGES, entries: 0, inView: 0,
+      list: list(), types: null, side: {}, pages: SLAB_PAGES, entries: 0, inView: 0,
       stage: list(), bake: list(), kept: list(), staged: 0, baking: 0, keptN: 0,
     });
     lists.push(new ArrayBuffer(SLAB_PAGES * ENTRY));
     for (const k of ["stage", "bake", "kept"] as const) more[k].push(new ArrayBuffer(SLAB_PAGES * ENTRY));
     if (typesOn) { typeBufs.push(typeBuffer()); slabs[s].types = typeBufs[s]; }
+    for (const [ext, bufs] of Object.entries(sideBufs)) { bufs.push(typeBuffer()); slabs[s].side[ext] = bufs[s]; }
     for (let k = SLAB_PAGES - 1; k >= (s ? 0 : 1); k--) free.push(s * SLAB_PAGES + k);
     return true;
   }
@@ -724,10 +737,10 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     }
     return free.pop()!;
   }
-  function writeTypes(p: number, ty: Uint8Array, at: number) {
+  function writeTypes(p: number, ty: Uint8Array, at: number, bufs = typeBufs) {
     const s = slot[p], n = pCount[p], part = new Uint8Array(Math.ceil(n / 4) * 4);   // a write is whole words: the slot has room
     part.set(ty.subarray(at, at + n));
-    device.queue.writeBuffer(typeBufs[s >> 10], (s & (SLAB_PAGES - 1)) * PAGE_STARS, part);
+    device.queue.writeBuffer(bufs[s >> 10], (s & (SLAB_PAGES - 1)) * PAGE_STARS, part);
   }
   type Request = { t: number; k0: number; k1: number; stop: AbortController };
   const requests = new Set<Request>();
@@ -746,6 +759,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       // the star types first, when a map wants them: a page is in once both are
       const ty = typesOn ? await stream(url + ".t", s0, s1, whole, r.stop.signal) : null;
       if (ty) stats.typeBytes += ty.length;
+      const sides = await Promise.all(Object.keys(sideBufs).map(async (ext) => [ext, await stream(url + ext, s0, s1, whole, r.stop.signal)] as const));
       await stream(url + ".bin", from, to, whole, r.stop.signal, (rec, n) => {
         if (head && !maps[t] && n >= head) readMap(t, rec.subarray(0, head));
         for (; k <= k1; k++) {
@@ -754,6 +768,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
           const recs = rec.subarray(b, b + pCount[p] * 16);
           device.queue.writeBuffer(slabs[s >> 10].stars, (s & (SLAB_PAGES - 1)) * PAGE_STARS * 16, recs);
           if (ty) writeTypes(p, ty, at);
+          for (const [ext, b] of sides) if (sideBufs[ext]) writeTypes(p, b, at, sideBufs[ext]);
           state[p] = 2; resident += pCount[p]; slotPage[s] = p; changes++;
           if (!counted[p]) { counted[p] = 1; took(recs, tRow[t] + k * PAGE_STARS); }
         }
@@ -1367,6 +1382,31 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (next < runs.length) await one(runs[next++]); }));
       } catch (e) { typesOn = false; typeBufs.forEach((x) => x.destroy()); typeBufs = []; throw e; }
       slabs.forEach((s, k) => { s.types = typeBufs[k]; });   // slot 0, the Sun: 0, main sequence without dust, as in the file
+    },
+    /** A value map's side file (#99, pipeline/value_maps.py), as loadTypes does the star types: ext is .m or .a. */
+    async loadSide(ext: string, progress: (share: number) => void) {
+      if (sideBufs[ext]) return;
+      const bufs = slabs.map(() => typeBuffer());
+      sideBufs[ext] = bufs;   // pages that come from now on bring theirs
+      const runs: [number, number, number][] = [];
+      for (let t = 0; t < nT; t++) {
+        for (let k = 0; k < tPages[t];) {
+          if (state[tFirst[t] + k] !== 2) { k++; continue; }
+          let e = k; while (e + 1 < tPages[t] && state[tFirst[t] + e + 1] === 2) e++;
+          runs.push([t, k, e]); k = e + 1;
+        }
+      }
+      let done = 0, next = 0;
+      try {
+        await Promise.all(Array.from({ length: AT_ONCE }, async () => { while (next < runs.length) {
+          const [t, k0, k1] = runs[next++];
+          const b = await stream(tPath[t] + ext, k0 * PAGE_STARS, Math.min(tCount[t], (k1 + 1) * PAGE_STARS) - 1, k0 === 0 && k1 === tPages[t] - 1);
+          stats.typeBytes += b.length;
+          for (let k = k0; k <= k1; k++) if (state[tFirst[t] + k] === 2) writeTypes(tFirst[t] + k, b, (k - k0) * PAGE_STARS, bufs);
+          progress(++done / Math.max(1, runs.length));
+        } }));
+      } catch (e) { delete sideBufs[ext]; bufs.forEach((x) => x.destroy()); throw e; }
+      slabs.forEach((s, k) => { s.side[ext] = bufs[k]; });   // slot 0, the Sun: 0, no value
     },
   };
 }

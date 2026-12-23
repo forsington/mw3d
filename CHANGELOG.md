@@ -4,6 +4,10 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 
 ## 1.4 (unreleased)
 
+### New
+
+- **Two new maps, Metallicity and Age,** from Gaia DR4. Each has its scale, with how many stars are where on it, and the colour and brightness chart in its colours. Drag along the scale, or a box on the chart, to single stars out. Stars without a value are dimmed. Star sheets show both, with the Sun marked; a star's age comes with the range it lies in.
+
 ### Changed
 
 - **Exposure keeps rising as you pull out,** to the top of its slider 100,000 light-years from the Sun. It used to stop rising about 50,000 light-years out, a little more than half as bright as it is there now.

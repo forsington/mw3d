@@ -6,6 +6,8 @@ In the image the paths come from the environment, see deploy/Dockerfile.
   ATLAS_DATA     data folder: look/{stars.bin,meta.json,names.json,cards/,sources/},
                 structures/look_structures.json, stars/{summary.json,naked_eye_unmeasured.parquet}
   ATLAS_TILES    #100: the tiles (pipeline/build_tiles.py), by default <data>/tiles; optional
+  ATLAS_VALUES   #99: today's value maps (pipeline/value_maps.py today), by default <data>/maps-1.4/today; optional
+  ATLAS_TILE_MAPS  #99: a tile build's value maps when they are not beside its tiles, by default <data>/maps-1.4/<tiles' name>
   ATLAS_STRUCTURES   the structures file, where the data folder has none: a depth of the thinned sample (#99)
                 draws today's, ATLAS_STRUCTURES=../data/structures/look_structures.json
   ATLAS_WWW      the built viewer (vite build output)
@@ -17,7 +19,8 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 Routes: /healthz, /api/card?row=N, /api/search?q=... (both with &rows=tiles: rows in tile order), /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
 /atlas.mp4 /atlas.webm /atlas-phone.mp4 /atlas-phone.webm /atlas-poster.jpg /star-types.json /star-types.bin /placement.bin /bounds.bin /sample.json),
-/tiles.json and /tiles/<build>/{<tree>/index.bin,<tree>/<tile>.bin,<tree>/<tile>.t,<tree>/<tile>.c,rows.json} from the tiles, everything else from
+/values/{values.json,mh.bin,age.bin} from ATLAS_VALUES,
+/tiles.json and /tiles/<build>/{<tree>/index.bin,<tree>/<tile>.{bin,t,c,m,a,p},rows.json,maps.json} from the tiles, everything else from
 the built viewer (/credits serves credits.html).
 """
 import base64
@@ -64,7 +67,9 @@ TILES = pathlib.Path(os.environ.get("ATLAS_TILES") or DATA / "tiles").resolve()
 os.environ.setdefault("ATLAS_TILES", str(TILES))  # before cards reads it
 # a build's files are named by their content (its folder is a hash of them): cached for good. tiles.json, which names the
 # current build, is revalidated. The row maps beside them are the server's own and are not served
-TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:[a-z]/(?:index\.bin|r[0-7]*\.(?:bin|t|c))|rows\.json))")   # a tree's folder: v, e; .c the short cards (#99)
+TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:[a-z]/(?:index\.bin|r[0-7]*\.(?:bin|t|c|m|a|p))|rows\.json|maps\.json))")   # a tree's folder: v, e; .c the short cards, .m .a .p the value maps' (#99)
+VALUES = pathlib.Path(os.environ.get("ATLAS_VALUES") or DATA / "maps-1.4" / "today").resolve()
+TILE_MAPS = pathlib.Path(os.environ.get("ATLAS_TILE_MAPS") or DATA / "maps-1.4" / TILES.name).resolve()
 
 DATA_FILES = {
     "/stars.bin": DATA / "look" / "stars.bin",
@@ -86,6 +91,10 @@ OPTIONAL_FILES = {
     "/placement.bin": DATA / "look" / "placement.bin",
     "/bounds.bin": DATA / "look" / "bounds.bin",
     "/sample.json": DATA / "look" / "sample.json",
+    # #99: 1.4's value maps, Metallicity and Age, for today's stars
+    "/values/values.json": VALUES / "values.json",
+    "/values/mh.bin": VALUES / "mh.bin",
+    "/values/age.bin": VALUES / "age.bin",
 }
 
 TYPES = {
@@ -496,7 +505,8 @@ def make_handler(atlas, password, access, visitors, api_slots):
                 return self.send_file(r) if r else self.error(404, "not found")
             m = TILE_FILE.fullmatch(path)
             if m:
-                r = rep_for(TILES / m.group(1), "public, max-age=31536000, immutable")
+                r = rep_for(TILES / m.group(1), "public, max-age=31536000, immutable") \
+                    or rep_for(TILE_MAPS / m.group(1), "public, max-age=31536000, immutable")   # the value maps' side files
                 return self.send_file(r) if r else self.error(404, "not found")
             try:
                 f = resolve_static(path)

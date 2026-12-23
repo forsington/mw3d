@@ -2413,7 +2413,16 @@ async function main() {
     if (!c) return { catalogue: "?", tree: name, error: `This ${name.toLowerCase()} star's card could not be read.` };
     const dist = Math.hypot(c.x, c.y, c.z);
     return { treeOnly: true, tree: name, x: c.x, y: c.y, z: c.z, dist, abs_mag: (c.p & 0xffff) / 1000 - 15, colour_byte: (c.p >>> 16) & 255,
-      source_id: c.id, hip: c.hip, range: c.near > 0 ? { near: c.near, d: dist, far: c.far, estimated: tree !== "v" } : null };
+      source_id: c.id, hip: c.hip, range: c.near > 0 ? { near: c.near, d: dist, far: c.far, estimated: tree !== "v" } : null,
+      ...(c.values ? { mh: c.values.mh, mh_from: c.values.mhFrom, age: c.values.age, age_lo: c.values.ageLo, age_hi: c.values.ageHi } : {}) };
+  }
+  // #99: its age and metallicity from Gaia DR4, where the build's side files have them
+  function treeValues(r: Rec) {
+    if (!("mh" in r)) return "";
+    const gyr = (v: number) => num(v, v < 1 ? 2 : 1), dex = (v: number) => `${v > 0 ? "+" : v < 0 ? "\u2212" : ""}${num(Math.abs(v), 2)}`;
+    const age = r.age === null ? "N/A" : `${gyr(r.age)} billion years${r.age_lo !== null && r.age_hi !== null ? ` (${gyr(r.age_lo)} to ${gyr(r.age_hi)})` : ""}`;
+    return `<div class="t2" title="Gaia DR4, FLAME; in brackets where it lies with two chances in three">age ${age}</div>
+      <div class="t2" title="[M/H] against the Sun's, Gaia DR4${r.mh_from ? `, ${esc(r.mh_from)}` : ""}">metallicity ${r.mh === null ? "N/A" : `${dex(r.mh)} dex`}</div>`;
   }
   function treeTag(r: Rec) {
     const id = r.source_id ? `Gaia DR4 ${esc(r.source_id)}` : r.hip ? `HIP ${r.hip}` : "";
@@ -2422,6 +2431,7 @@ async function main() {
       <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}">${esc(r.tree)}</div>
       <div class="t2">${lyOf(r.dist)} ly</div>${r.range ? rangeSvg(r.range, lyOf) : ""}
       <div class="t2">absolute magnitude ${num(r.abs_mag, 1)}</div>
+      ${treeValues(r)}
       ${link ? `<div class="t2 dimmer"><a href="${link}" target="_blank" rel="noopener">Gaia DR4 record (ESA archive)</a></div>` : ""}
       <div class="tagbtns">${FLY_BTN}</div>`;
   }
