@@ -91,6 +91,13 @@ const FADE = 1.17;                         // a page's shown light changes by at
 // the light that moves from the maps to its stars is spread over those seconds. A batch still goes at FADE when the
 // camera moves again: the picture is then out of date
 const KEEP_FADE = 1.025;
+// A weight eases at FADE, unless a cell's glow would then change by more than this many steps in 1/60 s: a map's by its
+// brightest cell or its parent's, a tile's pages by the sum of their brightest cells (update). A star cluster drawn
+// where it is (#99 far stars, clusters.py) puts the light of 100,000 stars in one cell, and at FADE its pages, going
+// out together, moved that cell by 10 steps in a frame on the flight check (pop above 8 fails). At 6 the pop was about
+// 5, and a cluster resolves from glow into stars over some seconds: the G 17 build's Galaxy view settled in 15 s, not 4
+// (5: 18 s, 7: 13 s)
+const MAP_POP_STEPS = 6;
 // the most cells the maps hold on the GPU (#100): 8.4 million, 1 GiB with their remainders; ?cells= sets fewer, to check
 // the budget. Past 60 % of it, maps leave
 const MAX_CELLS = Math.min(1 << 23, Number(params.get("cells")) || 1 << 23);
@@ -430,6 +437,12 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const tOct = new Uint8Array(nT), tMapBytes = new Uint32Array(nT), tMapCells = new Uint32Array(nT), tScale = new Float32Array(nT), tGrid = new Uint8Array(nT), tBins = new Uint8Array(nT);
   const pTile = new Int32Array(nP), pK = new Int32Array(nP), pCount = new Int32Array(nP), pL = new Float64Array(nP);
   const pAt = new Float64Array(nP * 3), pageLight = new Float32Array(nP * 8);   // where a page's brightest star is; its light by octant
+  // a page's light in its brightest cell of its tile's map, once its stars are here (cellOf): 0 until then
+  const pCell = new Float32Array(nP);
+  // a map's cell with the most light, and where it is (readMap)
+  const tMaxL = new Float32Array(nT), tMaxAt = new Float64Array(nT * 3);
+  // each frame: the brightest cells of a tile's pages that change, summed (the pages' fade)
+  const tileSum = new Float64Array(nT), sumHit: number[] = [];
   const roots: number[] = [];
   trees.forEach((tr, j) => {
     const ix = tr.index;
@@ -685,6 +698,10 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       ru[o + 8] = 0xffffffff; ru[o + 9] = t;
     }
     maps[t] = { n, cells, L, pos, base, rec, up: false };
+    // the cell with the most light, for the fade's cap (MAP_POP_STEPS): found once, not each frame
+    let mi = 0, ml = 0;
+    for (let i = 0; i < n; i++) { let l = 0; for (let k = 0; k < 8; k++) l += L[i * 8 + k]; if (l > ml) { ml = l; mi = i; } }
+    tMaxL[t] = ml; for (let a = 0; a < 3; a++) tMaxAt[t * 3 + a] = pos[mi * 3 + a];
     addChunks(t);
     let lo2 = 0, hi2 = mapped.length;
     while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (mapped[m] < t) lo2 = m + 1; else hi2 = m; }
@@ -916,6 +933,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
           if (ty) writeTypes(p, ty, at);
           for (const [ext, b] of sides) if (sideBufs[ext]) writeTypes(p, b, at, sideBufs[ext]);
           state[p] = 2; resident += pCount[p]; slotPage[s] = p; changes++;
+          if (!pCell[p]) pCell[p] = cellOf(t, recs, pCount[p]);
           if (!counted[p]) { counted[p] = 1; took(recs, tRow[t] + k * PAGE_STARS); }
         }
       });
@@ -1010,6 +1028,42 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const show = (u: number) => C.at[cell(u)];
   /** How bright, on one of its pixels, the brightest a batch's pages can make a cell of their tiles' maps from P: what
    *  shows as the batch's light goes from the maps to its stars. From the index (a page's light), so at most that. */
+  /** The light of a page's stars in the cell of its tile's map that holds the most of it. A page of a star cluster
+   *  (#99 far stars) holds nearly all of its light in one cell; a page of the field spreads it over hundreds. */
+  let cellSums = new Float64Array(0);
+  const cellHit: number[] = [];
+  function cellOf(t: number, recs: Uint8Array, n: number) {
+    const G = tGrid[t], cs = 2 * tHalf[t] / G, lo = [0, 1, 2].map((a) => tC[t * 3 + a] - tHalf[t]);
+    if (cellSums.length < G * G * G) cellSums = new Float64Array(G * G * G);
+    const v = new DataView(recs.buffer, recs.byteOffset, n * 16);   // the records need not start on a word
+    const cell = (i: number, a: number) => Math.min(G - 1, Math.max(0, Math.floor((v.getFloat32(i * 16 + a * 4, true) - lo[a]) / cs)));
+    let best = 0;
+    for (let i = 0; i < n; i++) {
+      const k = (cell(i, 0) * G + cell(i, 1)) * G + cell(i, 2);
+      if (!cellSums[k]) cellHit.push(k);
+      cellSums[k] += Math.pow(10, -0.4 * ((v.getUint32(i * 16 + 12, true) & 0xffff) / 1000 - 15));
+      if (cellSums[k] > best) best = cellSums[k];
+    }
+    for (const k of cellHit) cellSums[k] = 0;
+    cellHit.length = 0;
+    return best || 1e-30;
+  }
+  /** How bright, on one of its pixels, a map's cell with the most light shows from P; where the camera is in that cell,
+   *  which the maps' pass leaves out, the brightest of the others (mapBrightest: every cell, so only then). */
+  function mapCellBright(t: number, P: V3, exposure: number, fpx: number) {
+    if (!(tMaxL[t] > 0)) return 0;
+    const side = 2 * tHalf[t] / tGrid[t], x = tMaxAt[t * 3] - P[0], y = tMaxAt[t * 3 + 1] - P[1], z = tMaxAt[t * 3 + 2] - P[2];
+    const d2 = x * x + y * y + z * z;
+    if (d2 < 0.75 * side * side) return mapBrightest(t, P, exposure, fpx);
+    return tMaxL[t] * 100 / d2 * exposure / Math.max(2, side * fpx / Math.sqrt(d2)) ** 2;
+  }
+  /** How bright, on one of its pixels, a page's brightest cell shows from P, as batchBrightest. */
+  function cellBright(p: number, P: V3, exposure: number, fpx: number) {
+    if (!(pCell[p] > 0)) return 0;
+    const t = pTile[p], x = pAt[p * 3] - P[0], y = pAt[p * 3 + 1] - P[1], z = pAt[p * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
+    const px = Math.max(2, 2 * tHalf[t] / tGrid[t] * fpx / Math.sqrt(d2)) ** 2;
+    return pCell[p] * 100 / d2 * exposure / px;
+  }
   function batchBrightest(pages: number[], P: V3, exposure: number, fpx: number) {
     let b = 0;
     for (const p of pages) {
@@ -1059,7 +1113,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     if (C.tone !== v.tone) C = curve(v.tone);
     stamp++; evictable = null; spare = null;
     if (free.length < SLAB_PAGES / 4) grow();   // the next slab asked for before the slots run out: it comes once checked
-    const P = v.pos, rate = Math.pow(FADE, Math.min(v.dt, 0.1) * 60);
+    const frames = Math.min(v.dt, 0.1) * 60, P = v.pos, rate = Math.pow(FADE, frames);
     // the cut, made again only when the camera has moved, the budget changed or a tree was turned on or off
     const onKey = on.join();
     const moved = cutFrom ? Math.hypot(P[0] - cutFrom[0], P[1] - cutFrom[1], P[2] - cutFrom[2]) : Infinity;
@@ -1132,8 +1186,11 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       let fc = -1, fp = -1;
       const FC = () => fc < 0 ? (fc = floorOf(t)) : fc, FP = () => fp < 0 ? (fp = q >= 0 && maps[q] ? floorOf(q) : FC()) : fp;
       const w0 = mw[t];
-      if (comes) mw[t] = Math.min(up, ease(w0, true, rate, w0 > 0 ? 0 : FC(), w0 >= 0.5 ? FP() : 0));
-      else { mw[t] = Math.min(up, ease(w0, false, rate, w0 >= 1 ? FP() : 0, w0 <= 0.5 ? FC() * 0.999 : 0)); if (mw[t] < 1 / 64 && mw[t] < FC()) mw[t] = 0; }
+      // its cell with the most light, or its parent's, changes by MAP_POP_STEPS a frame at most
+      const mb = Math.max(mapCellBright(t, P, v.exposure, fpx0), q >= 0 ? mapCellBright(q, P, v.exposure, fpx0) : 0);
+      const r = mb > 0 ? Math.min(rate, Math.pow(1 + 2 * MAP_POP_STEPS * C.one / mb, frames)) : rate;
+      if (comes) mw[t] = Math.min(up, ease(w0, true, r, w0 > 0 ? 0 : FC(), w0 >= 0.5 ? FP() : 0));
+      else { mw[t] = Math.min(up, ease(w0, false, r, w0 >= 1 ? FP() : 0, w0 <= 0.5 ? FC() * 0.999 : 0)); if (mw[t] < 1 / 64 && mw[t] < FC()) mw[t] = 0; }
     }
     for (const t of mapped) if (mw[t] !== mwWas[t]) { changes++; break; }
     // the kept picture's weight: a baked page the cut lists is drawn at its weight times 1 - a
@@ -1149,23 +1206,48 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     // still show as glow together, comes and goes gradually too
     const next: number[] = [], left: number[] = [], fresh: number[] = [];   // next stays in page order, as drawnList is
     let popNow = 0, popWhy = "";
+    // the pages of a tile that change together, whose brightest cells hold many steps of light, change slower, so a
+    // cell's glow (the map's light less its pages') changes by MAP_POP_STEPS a frame at most, and they come and go
+    // where that shows one step. The pages of a star cluster's tile (#99 far stars) hold their light in one cell and
+    // all go at once: by their sum. Pages of the field put theirs in different cells, so the sum is a bound
+    const fpxP = v.H / (2 * v.tanY);
+    const cellB = (p: number) => cellBright(p, P, v.exposure, fpxP);
+    const rateOf = (cb: number) => cb > 0 ? Math.min(rate, Math.pow(1 + MAP_POP_STEPS * C.one / cb, frames)) : rate;
+    for (const t of sumHit) tileSum[t] = 0;
+    sumHit.length = 0;
+    for (const p of drawnList) {
+      const stays = wanted[p] === stamp && state[p] === 2 && on[tTree[pTile[p]]];
+      if (stays && w[p] >= 1) continue;
+      const t = pTile[p];
+      if (!tileSum[t]) sumHit.push(t);
+      tileSum[t] += cellB(p);
+    }
     for (const p of drawnList) {
       wWas[p] = w[p];
-      if (wanted[p] === stamp && state[p] === 2 && on[tTree[pTile[p]]]) { w[p] = Math.min(1, w[p] * rate); next.push(p); continue; }
-      w[p] /= rate;
+      const cb = tileSum[pTile[p]], r = rateOf(cb);
+      if (wanted[p] === stamp && state[p] === 2 && on[tTree[pTile[p]]]) { w[p] = Math.min(1, w[p] * r); next.push(p); continue; }
+      w[p] /= r;
       const b = bOf(p, P, v.exposure);
-      if (w[p] > Math.min(1 / 64, C.one / b) && w[p] > 1e-12) { next.push(p); continue; }
+      if (w[p] > Math.min(1 / 64, C.one / b, cb > 0 ? C.one / cb : 1) && w[p] > 1e-12) { next.push(p); continue; }
       listed[p] = 0; left.push(p);
       const v0 = show(Math.log(b * wWas[p] * (baked[p] ? 1 - keepA : 1)));
       if (v0 > popNow) { popNow = v0; popWhy = `page ${p} out`; }
     }
     // a page is drawn once its tile's map is in (no page is drawn brighter than its tile's map: the caps below); a page
     // in the picture's batch is the batch's until it is baked
+    for (const t of sumHit) tileSum[t] = 0;
+    sumHit.length = 0;
+    for (let k = 0; k < nCut; k++) {
+      const p = cutP[k], t = pTile[p];
+      if (listed[p] || staged[p] || state[p] !== 2 || !(mw[t] > 0)) continue;
+      if (!tileSum[t]) sumHit.push(t);
+      tileSum[t] += cellB(p);
+    }
     for (let k = 0; k < nCut; k++) {
       const p = cutP[k];
       if (listed[p] || staged[p] || state[p] !== 2 || !(mw[pTile[p]] > 0)) continue;
-      const b = bOf(p, P, v.exposure);
-      w[p] = Math.min(1 / 64, C.one / b, mw[pTile[p]]); wWas[p] = 0; listed[p] = 1; fresh.push(p);
+      const b = bOf(p, P, v.exposure), cb = tileSum[pTile[p]];
+      w[p] = Math.min(1 / 64, C.one / b, cb > 0 ? C.one / cb : 1, mw[pTile[p]]); wWas[p] = 0; listed[p] = 1; fresh.push(p);
       const v0 = show(Math.log(b * ew(p)));
       if (v0 > popNow) { popNow = v0; popWhy = `page ${p} in`; }
     }
