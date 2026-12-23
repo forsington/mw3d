@@ -8,6 +8,7 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 
 - **Real pictures of stars.** The star sheets of Betelgeuse, Antares, π¹ Gruis and R Doradus show the star's surface as telescopes have seen it, with its credit. R Doradus's is a film from ALMA. Two words at the top of the sheet switch between the picture and the star drawn beside the Sun.
 - **A sheet for the Sun,** with five pictures from NASA's Solar Dynamics Observatory, each in a different light. Step through them with the arrows beside the picture, a tap on it or the arrow keys.
+- **Jets from black holes.** GRS 1915+105, Cygnus X-1, V404 Cygni and MAXI J1820+070 throw out jets, a steady beam with knots travelling out along it, pointing the way radio telescopes have seen them.
 - **Fly to a star from its sheet,** with the same button as on the small card.
 - **Variable stars by name.** Search finds R Doradus, RR Lyrae and some 6,000 more by their names as variable stars, and their sheets are titled by them.
 - **A logo:** the Sun as a white dot in a black circle with 33 rays. It stands beside the title, in browser tabs and on phone home screens.
