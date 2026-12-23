@@ -1,5 +1,7 @@
 // The front door (#26): the landing page in front of the atlas. Nothing heavy loads until Enter.
 // The atlas waits on enter(); ?enter skips the page on a browser that can run the atlas (for tests and development).
+// ?film acts as a browser without WebGPU: the landing page shows the film and the message, and the atlas never starts,
+// so the film can be seen on a machine that could run the atlas.
 import { beginLoading, starsThatFit, STARS_IN_FILE } from "./loading";
 import { dataUrl } from "./data";
 
@@ -18,7 +20,7 @@ function phoneOrTablet(): boolean {
 // #42: phones and tablets with WebGPU can enter too (iPhone and iPad on iOS 26, Android 12+ in Chrome); the answer is
 // how many stars this device holds, 0 when it cannot run the atlas
 async function canRun(): Promise<number> {
-  if (!navigator.gpu) return 0;
+  if (!navigator.gpu || new URLSearchParams(location.search).has("film")) return 0;
   try {
     const adapter = await Promise.race([
       navigator.gpu.requestAdapter({ powerPreference: "high-performance" }),
@@ -29,7 +31,9 @@ async function canRun(): Promise<number> {
 }
 
 // #71: a browser that cannot run the atlas sees a short film of it in place of the still picture. With reduced motion
-// asked for, or if the film is not on the server, the still stays.
+// asked for, or if the film is not on the server, the still stays. A narrow screen gets the film at 1280 x 720, a third
+// of the size, which a phone's screen does not tell apart and mobile data notices; a browser too old to read a source's
+// media takes it too. (#90)
 function showVideo(landing: HTMLElement) {
   const still = landing.querySelector<HTMLImageElement>("img.sky");
   if (!still || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -39,9 +43,12 @@ function showVideo(landing: HTMLElement) {
   v.setAttribute("muted", ""); v.setAttribute("playsinline", ""); // iOS reads the attributes
   v.poster = dataUrl("atlas-poster.jpg");
   v.setAttribute("aria-label", "A flight through the atlas: the sky from the Sun, the stars around it, the galaxy");
-  for (const [src, type] of [[dataUrl("atlas.webm"), "video/webm"], [dataUrl("atlas.mp4"), "video/mp4"]]) {
+  const narrow = "(max-width: 960px)";
+  for (const [src, type, media] of [[dataUrl("atlas-phone.webm"), "video/webm", narrow], [dataUrl("atlas-phone.mp4"), "video/mp4", narrow],
+    [dataUrl("atlas.webm"), "video/webm", ""], [dataUrl("atlas.mp4"), "video/mp4", ""]]) {
     const s = document.createElement("source");
     s.src = src; s.type = type;
+    if (media) s.media = media;
     v.append(s);
   }
   v.lastElementChild!.addEventListener("error", () => v.replaceWith(still)); // neither file there
