@@ -20,6 +20,7 @@ import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
 import { TILES, ROWS, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
+import { createStill, type Rest } from "./still";
 import { rangeOf, rangeSvg } from "./range";
 
 type Meta = {
@@ -751,9 +752,9 @@ async function main() {
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
   if (hasTs) {
-    tsQuery = device.createQuerySet({ type: "timestamp", count: 4 });   // the frame; the maps' pass by itself (#100)
-    tsResolve = device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-    tsRead = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    tsQuery = device.createQuerySet({ type: "timestamp", count: 6 });   // the frame; the maps' pass; the kept picture's pass (#100)
+    tsResolve = device.createBuffer({ size: 48, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    tsRead = device.createBuffer({ size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   }
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
@@ -761,6 +762,11 @@ async function main() {
   const SPLAT_T = pool ? pagedSplat(SPLAT) : "", PICK_T = pool ? pagedPick(PICK) : "";
   const splatPipeT = pool ? device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT_T }), entryPoint: "main" } }) : null;
   let splatGroupT: (s: Slab) => GPUBindGroup = () => { throw new Error("no tiles"); };
+  // #100: the kept picture (still.ts): the staged pages drawn into the frame's light, the baked ones into a picture
+  const still = pool && params.get("keep") !== "0" ? createStill(device, pool, hasTs && params.get("timing") !== "frames") : null;
+  let stageGroupT: (s: Slab) => GPUBindGroup = splatGroupT;
+  const bakeGroups = new Map<GPUBuffer, (s: Slab) => GPUBindGroup>();
+  const keptTimes: number[] = [];   // the kept picture's pass of recent frames
   const meterPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: METER }), entryPoint: "main" } });
   const toneMod = device.createShaderModule({ code: TONE });
   const tonePipe = device.createRenderPipeline({
@@ -801,10 +807,15 @@ async function main() {
       { binding: 2, resource: { buffer: histBuf } }] });
     toneBG = device.createBindGroup({ layout: tonePipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: lightBuf } }] });
-    if (splatPipeT) splatGroupT = perSlab((s) => device.createBindGroup({ layout: splatPipeT.getBindGroupLayout(0), entries: [
-      { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: s.stars } },
-      { binding: 2, resource: { buffer: lightBuf! } }, { binding: 3, resource: { buffer: colourBuf } },
-      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }, { binding: 8, resource: { buffer: s.list } }] }));
+    const paged = (frame: GPUBuffer, light: GPUBuffer, list: (s: Slab) => GPUBuffer) => perSlab((s) => device.createBindGroup({ layout: splatPipeT!.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: { buffer: frame } }, { binding: 1, resource: { buffer: s.stars } },
+      { binding: 2, resource: { buffer: light } }, { binding: 3, resource: { buffer: colourBuf } },
+      { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }, { binding: 8, resource: { buffer: list(s) } }] }));
+    if (splatPipeT) {
+      splatGroupT = paged(frameBuf, lightBuf, (s) => s.list);
+      stageGroupT = paged(frameBuf, lightBuf, (s) => s.stage);
+      bakeGroups.clear();
+    }
   }
 
   function uploadColours() {
@@ -1613,7 +1624,8 @@ async function main() {
   // for headless checks (#100): the GPU time of recent frames, and the light the star pass added up in one frame
   let mapNeutral = false;   // #100: the maps' light is drawn without colour (lightmap.ts)
   let mapsOn = params.get("maps") !== "0";   // ?maps=0: the stars alone, to compare
-  const gpuTimes: number[] = [], mapTimes: number[] = [];   // mapTimes: the maps' pass of those frames (lightmap.ts)
+  const gpuTimes: number[] = [], mapTimes: number[] = [];
+  let gpuSeen = 0;   // frames timed since the page opened   // mapTimes: the maps' pass of those frames (lightmap.ts)
   let sumAsked: ((s: { light: number[]; lit: number; drawn: number }) => void) | null = null;
   function sumLight(enc: GPUCommandEncoder) {
     const done = sumAsked!, size = lightBuf!.size, read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
@@ -1642,6 +1654,7 @@ async function main() {
   // #100: the picture check. The light buffer read back: its sum, and the mean shown value (0 to 255, as the tone pass
   // shows it) of each 16-pixel block and of each 4-pixel block
   let pictureAsked: ((p: unknown) => void) | null = null;
+  let pictureCrops: number[][] = [], pictureOnly = false;   // [x, y, size]: those squares of the picture as shown, RGB, for the eye; only them
   function picture(enc: GPUCommandEncoder) {
     const done = pictureAsked!, size = lightBuf!.size, read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
     const w = W, h = H, tone = look.tone, bg = look.background, drawn = pool ? pool.drawn : Math.min(loaded, budget.limit);
@@ -1653,7 +1666,7 @@ async function main() {
       const srgb = (c: number) => c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
       let light = 0;
       const o = [0, 0, 0];
-      for (let y = 0; y < bh * 16; y++) for (let x = 0; x < bw * 16; x++) {
+      for (let y = 0; y < (pictureOnly ? 0 : bh * 16); y++) for (let x = 0; x < bw * 16; x++) {
         const k = (y * w + x) * 3, c = [v[k] / SCALE, v[k + 1] / SCALE, v[k + 2] / SCALE];
         light += c[0] + c[1] + c[2];
         const L = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -1671,7 +1684,22 @@ async function main() {
         blocks[(y >> 4) * bw + (x >> 4)] += sum / 3 / 256;
         fine[(y >> 2) * bw * 4 + (x >> 2)] += sum / 3 / 16;
       }
-      const out = { light, blocks: Array.from(blocks), fine: Array.from(fine), bw, bh, drawn, mapCells: pool?.mapCells ?? 0, path: pool?.path ?? null };
+      const crops = pictureCrops.map(([cx, cy, cs]) => {
+        const rgb = new Array(cs * cs * 3).fill(0);
+        for (let y = 0; y < cs; y++) for (let x = 0; x < cs; x++) {
+          const k = ((cy + y) * w + cx + x) * 3, c = [v[k] / SCALE, v[k + 1] / SCALE, v[k + 2] / SCALE];
+          const L = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+          for (let j = 0; j < 3; j++) {
+            let o = 0;
+            if (tone === 0) o = L > 0 ? c[j] / (1 + L) : 0;
+            else if (tone === 1) { const e = c[j] * 1.4; o = Math.pow(Math.max(0, (e * (2.51 * e + 0.03)) / (e * (2.43 * e + 0.59) + 0.14)), 0.85); }
+            else if (L > 0) o = c[j] * Math.min(Math.log2(1 + 25 * L) / Math.log2(26), 1.4) / L;
+            rgb[(y * cs + x) * 3 + j] = Math.round(255 * srgb(Math.min(1, Math.max(0, o + bg[j] * (1 - Math.min(L * 4, 1))))));
+          }
+        }
+        return rgb;
+      });
+      const out = { light, blocks: Array.from(blocks), fine: Array.from(fine), bw, bh, drawn, mapCells: pool?.mapCells ?? 0, path: pool?.path ?? null, crops };
       read.unmap(); read.destroy();
       done(out);
     });
@@ -1729,12 +1757,19 @@ async function main() {
     // #100: with the tiles, what is drawn is what is in the page lists: the cut for the budget from where the camera
     // is, its pages fetched as it wants them (tiles.ts)
     const shown = pool ? pool.drawn : Math.min(loaded, budget.limit);
+    let rest: Rest | null = null;
     const extra = selected && selected.row >= shown && selected.row < loaded ? selected.row : 0xffffffff;
     const certainty = look.key === "D" ? (certaintyColour ? 2 : 3) : look.certainty;
     if (pool) {
       budget.frame(now, intervals[intervals.length - 1], shown, !pool.opened);
+      rest = { pos: [...cam.pos], r: [...r], u: [...u], f: [...f], tanY: Math.tan(cam.fov / 2), W, H, exposure: ff[19], dt, limit: Math.min(budget.limit, starCap), budgetMs: budget.budget,
+        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box}`,
+        // no kept picture near a black hole (its own pictures of the sky sharpen at rest), with a star-type map on, or
+        // in a look whose stars move every frame
+        allowed: !bh!.near() && !maps!.state.on && maps!.state.box === null && certainty !== 1 };
+      const keep = still ? still.step(rest) : { fill: false, rebake: false, a: 0, allowance: 0, drop: false };
       pool.update({ pos: cam.pos, f, r, u, tanY: Math.tan(cam.fov / 2), W, H, exposure: ff[19], tone: look.tone, dt, limit: Math.min(budget.limit, starCap),
-        ahead: aheadOf(dt), flying: !!(flight?.move || anim), smear: certainty === 0 || certainty === 1 });
+        ahead: aheadOf(dt), flying: !!(flight?.move || anim), smear: certainty === 0 || certainty === 1, keep });
       loaded = pool.resident;
     } else if (budget.frame(now, intervals[intervals.length - 1], shown, loaded < N)) updateCertaintyCount();
     const drawN = shown + 2;
@@ -1775,14 +1810,28 @@ async function main() {
     // which then holds the maps' light alone: it is read first
     const typed = maps!.state.on && maps!.state.ready;
     const mapping = !!lightMap && mapsOn;
-    if (!mapping || typed) { cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8); }
+    const keeping = !!still && !!rest;
+    if ((!mapping && !keeping) || typed) { cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8); }
     cp.end();
+    // #100: the kept picture: its staged pages, its baked ones, and the picture itself, into the frame's light
+    if (keeping) {
+      const bakeTo = (s: Slab, to: GPUBuffer) => {
+        let g = bakeGroups.get(to);
+        if (!g) bakeGroups.set(to, g = perSlab((sl) => device.createBindGroup({ layout: splatPipeT!.getBindGroupLayout(0), entries: [
+          { binding: 0, resource: { buffer: still!.bakeFrame } }, { binding: 1, resource: { buffer: sl.stars } },
+          { binding: 2, resource: { buffer: to } }, { binding: 3, resource: { buffer: colourBuf } },
+          { binding: 4, resource: { buffer: hueBuf } }, { binding: 5, resource: { buffer: spriteBuf } }, { binding: 8, resource: { buffer: sl.bake } }] })));
+        return g(s);
+      };
+      still!.encode(enc, lightBuf!, fdata, ff[19], 31, 19, { pipe: splatPipeT!, stage: stageGroupT, bake: bakeTo }, rest!,
+        tsQuery ? { querySet: tsQuery, beginningOfPassWriteIndex: 4, endOfPassWriteIndex: 5 } : undefined);
+    }
     if (mapping) {
       mapNeutral = certainty === 2 || ((maps!.state.on || maps!.state.box !== null) && maps!.state.ready);
       lightMap.encode(enc, { frame: frameBuf, light: lightBuf!, w: W, h: H, fpx: H / (2 * Math.tan(cam.fov / 2)) }, false, mapNeutral,
-        tsQuery ? { querySet: tsQuery, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined);
-      if (!typed) { const mp = enc.beginComputePass(); mp.setPipeline(meterPipe); mp.setBindGroup(0, meterBG); mp.dispatchWorkgroups(12, 8); mp.end(); }
+        tsQuery ? { querySet: tsQuery, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined, still?.view);
     }
+    if ((mapping || keeping) && !typed) { const mp = enc.beginComputePass(); mp.setPipeline(meterPipe); mp.setBindGroup(0, meterBG); mp.dispatchWorkgroups(12, 8); mp.end(); }
     star!.encode(enc);
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: aside ?? ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -1799,7 +1848,7 @@ async function main() {
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
     const doTs = tsQuery && !tsBusy;
-    if (doTs) { enc.resolveQuerySet(tsQuery!, 0, mapping ? 4 : 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 32); }
+    if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 6, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 48); }
     device.queue.submit([enc.finish()]);
     if (picked) readPick();
     if (summing) summing();
@@ -1821,7 +1870,12 @@ async function main() {
         const t = new BigUint64Array(tsRead!.getMappedRange().slice(0));
         tsRead!.unmap(); tsBusy = false;
         const ms = Number(t[1] - t[0]) / 1e6;
-        if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); gpuTimes.push(ms); if (gpuTimes.length > 1000) gpuTimes.shift(); }
+        // the kept picture's pass is timed apart: the budget sees the frame without it, as it would draw at no rest
+        const km = keeping && t[5] > t[4] ? Number(t[5] - t[4]) / 1e6 : 0;
+        if (ms > 0 && ms < 1000) {
+          gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms - km); gpuTimes.push(ms); gpuSeen++; if (gpuTimes.length > 1000) gpuTimes.shift();
+          if (keeping) { still!.timing(km, ms - km); keptTimes.push(km); if (keptTimes.length > 1000) keptTimes.shift(); }
+        }
         const mm = Number(t[3] - t[2]) / 1e6;
         if (mapping && mm > 0 && mm < 1000) { mapTimes.push(mm); if (mapTimes.length > 1000) mapTimes.shift(); }
       });
@@ -2394,7 +2448,7 @@ async function main() {
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
     { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }] });
   // #100: the same two passes through the tiles' page lists, a bind group a slab
-  let pickT: null | { best: GPUComputePipeline; which: GPUComputePipeline; group: (s: Slab) => GPUBindGroup } = null;
+  let pickT: null | { best: GPUComputePipeline; which: GPUComputePipeline; group: (s: Slab) => GPUBindGroup; stage: (s: Slab) => GPUBindGroup; kept: (s: Slab) => GPUBindGroup } = null;
   if (pool) {
     const bgl = device.createBindGroupLayout({ entries: [
       { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
@@ -2409,6 +2463,13 @@ async function main() {
       group: perSlab((s) => device.createBindGroup({ layout: bgl, entries: [
         { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: s.stars } },
         { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }, { binding: 8, resource: { buffer: s.list } }] })),
+      // the kept picture's stars can be picked while their pages are here: those fading in, and those in it
+      stage: perSlab((s) => device.createBindGroup({ layout: bgl, entries: [
+        { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: s.stars } },
+        { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }, { binding: 8, resource: { buffer: s.stage } }] })),
+      kept: perSlab((s) => device.createBindGroup({ layout: bgl, entries: [
+        { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: s.stars } },
+        { binding: 2, resource: { buffer: pickUni } }, { binding: 3, resource: { buffer: pickRes } }, { binding: 8, resource: { buffer: s.kept } }] })),
     };
   }
   // 1.2 (#67): Star type and the colour-brightness chart
@@ -2430,7 +2491,13 @@ async function main() {
     device.queue.writeBuffer(pickUni, 0, new Float32Array([pendingPick.x * dpr, pendingPick.y * dpr, (pendingPick.r ?? 12) * dpr, 0]));
     device.queue.writeBuffer(pickRes, 0, new Uint32Array([0, 0xffffffff]));
     const cp = enc.beginComputePass();
-    if (pickT && pool) { if (!maps!.pick(cp, gx, gy)) { pool.dispatch(cp, pickT.best, pickT.group); pool.dispatch(cp, pickT.which, pickT.group); } }
+    if (pickT && pool) {
+      if (!maps!.pick(cp, gx, gy)) {
+        for (const p of [pickT.best, pickT.which]) {
+          pool.dispatch(cp, p, pickT.group); pool.dispatch(cp, p, pickT.stage, "stage"); pool.dispatch(cp, p, pickT.kept, "kept");
+        }
+      }
+    }
     else if (!maps!.pick(cp, gx, gy)) {
       cp.setBindGroup(0, pickBG);
       cp.setPipeline(pickBest); cp.dispatchWorkgroups(gx, gy);
@@ -2698,8 +2765,8 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
-    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: () => new Promise((r) => { pictureAsked = r; }), get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+  (window as any).mw = { get still() { return still; }, get keptTimes() { return keptTimes; }, get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
+    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: (crops?: number[][], cropsOnly = false) => new Promise((r) => { pictureCrops = crops ?? []; pictureOnly = cropsOnly; pictureAsked = r; }), get gpuSeen() { return gpuSeen; }, get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   // #100: ?flight=check, the scripted flight (with ?stars=tiles): open at the Sun and wait for its cut, then fly to a
   // star about 1,000 pc off, to the Galaxy view, and back. Per leg: late (when the flight ends, how bright the
   // brightest star of a page the cut wants and has not got should show, of 255), fading (the most a star of a page

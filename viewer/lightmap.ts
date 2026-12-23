@@ -13,7 +13,13 @@
 // its light's mean place, which errs, on today's stars from the Sun, by 0.2 % of the cell's light in cells 10 to 20
 // degrees wide (at most 1.4 %), and 0.6 % in cells 20 to 40 degrees wide (at most 5 %). A cell wider than about 14
 // degrees, past what the coarsest buffer draws as a point, is spread over the angle it covers in that buffer. The cell
-// the camera is in is left out: seen from inside, its light has no place (tiles.ts counts it as late).
+// the camera is in is left out: seen from inside, its light has no place (tiles.ts counts it as late). A cell is drawn
+// over two pixels a side at least, so on a small window a cell that shrinks to a pixel does not light that one pixel
+// alone (the pop of a map's light is counted in light a pixel).
+//
+// The kept picture (still.ts): each cell also carries its baked pages' light, by bin. Where the picture covers the
+// cell (its direction within the picture's view and margin), that light is taken off at the picture's weight; outside,
+// as when the head has turned past the picture's edge, the map shows it.
 //
 // Colour: a cell's light comes in bins of colour index; each bin is drawn in the colour of the middle of its bin by the
 // look's own table, so a look's colours apply. Where the stars are coloured by something other than their colour (the
@@ -25,7 +31,9 @@ const COARSEST = Math.tan(10 * Math.PI / 180);   // the coarsest buffer's pixel:
 const WIDE = 64;                         // a wide cell's reach in the coarsest buffer's pixels, at most
 
 const SHARED = /* wgsl */`
-struct Pyr { levels: u32, neutral: u32, fpx: f32, bins: u32, chunks: u32, p0: u32, p1: u32, p2: u32, size: array<vec4u, ${LEVELS + 1}> };
+struct Pyr { levels: u32, neutral: u32, fpx: f32, bins: u32, chunks: u32, p0: u32, p1: u32, p2: u32,
+  kr: vec4f, ku: vec4f, kf: vec4f, kg: vec4f,   // the kept picture: its camera's axes (.w: tan of the half-view across and up, margin in); kg.x weight where it covers, kg.y everywhere, kg.z its batch's
+  size: array<vec4u, ${LEVELS + 1}> };
 fn pcg(v: u32) -> u32 {
   let s = v * 747796405u + 2891336453u;
   let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
@@ -36,7 +44,7 @@ fn rnd(v: u32) -> f32 { return f32(pcg(v)) / 4294967296.0; }
 
 const CELLS = SHARED + /* wgsl */`
 struct Chunk { start: u32, count: u32, side: f32, grid: u32, lo: vec4f };
-struct Cell { pos: vec3f, id: u32, a: vec4f, b: vec4f };
+struct Cell { pos: vec3f, id: u32, a: vec4f, b: vec4f, k: vec4u, s: vec4u };
 @group(0) @binding(1) var<storage, read> chunks: array<Chunk>;
 @group(0) @binding(2) var<storage, read> cells: array<Cell>;
 @group(0) @binding(3) var<storage, read> colours: array<vec4f, 256>;
@@ -75,7 +83,25 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
   if (li >= c.count) { return; }
   let slot = c.start + li;
   let cell = cells[slot];
-  let total = dot(cell.a, vec4f(1.0)) + dot(cell.b, vec4f(1.0));
+  var a = cell.a; var b = cell.b;
+  // the kept picture's part, taken off where the picture covers the cell
+  var g = P.kg.y;
+  if (P.kg.x > 0.0) {
+    let rk = fromCam(cell.pos); let z = dot(rk, P.kf.xyz);
+    if (z > 0.0 && abs(dot(rk, P.kr.xyz)) <= z * P.kr.w && abs(dot(rk, P.ku.xyz)) <= z * P.ku.w) { g += P.kg.x; }
+  }
+  if (g > 0.0 && any(cell.k != vec4u(0u))) {
+    let s = c.lo.w * g;
+    let k0 = unpack2x16float(cell.k.x); let k1 = unpack2x16float(cell.k.y); let k2 = unpack2x16float(cell.k.z); let k3 = unpack2x16float(cell.k.w);
+    a = max(a - vec4f(k0, k1) * s, vec4f(0.0)); b = max(b - vec4f(k2, k3) * s, vec4f(0.0));
+  }
+  // and the part of the batch fading in toward the picture, at the batch's weight
+  if (P.kg.z > 0.0 && any(cell.s != vec4u(0u))) {
+    let s = c.lo.w * P.kg.z;
+    let s0 = unpack2x16float(cell.s.x); let s1 = unpack2x16float(cell.s.y); let s2 = unpack2x16float(cell.s.z); let s3 = unpack2x16float(cell.s.w);
+    a = max(a - vec4f(s0, s1) * s, vec4f(0.0)); b = max(b - vec4f(s2, s3) * s, vec4f(0.0));
+  }
+  let total = dot(a, vec4f(1.0)) + dot(b, vec4f(1.0));
   if (total <= 0.0) { return; }
   // the cell the camera is in: left out
   let G = c.grid;
@@ -89,7 +115,7 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     rgb = vec3f(0.0);
     let B = P.bins;
     for (var k = 0u; k < B; k++) {
-      let L = select(cell.b[k & 3u], cell.a[k & 3u], k < 4u);
+      let L = select(b[k & 3u], a[k & 3u], k < 4u);
       rgb += L * colours[(k * 256u + 128u) / B].rgb;
     }
     rgb /= total;
@@ -106,21 +132,21 @@ fn main(@builtin(workgroup_id) wg: vec3u, @builtin(local_invocation_index) li: u
     let sc = 1.0 / f32(1u << K);
     let q = (s.xy + 0.5) * sc - 0.5;
     let R = min(0.6 * spx * sc, ${WIDE}.0);
-    let a = vec2i(ceil(q - R)); let b = vec2i(floor(q + R));
+    let lo = vec2i(ceil(q - R)); let hi = vec2i(floor(q + R));
     var sum = 0.0;
-    for (var y = a.y; y <= b.y; y++) { for (var x = a.x; x <= b.x; x++) {
+    for (var y = lo.y; y <= hi.y; y++) { for (var x = lo.x; x <= hi.x; x++) {
       let t = 1.0 - dot(vec2f(f32(x), f32(y)) - q, vec2f(f32(x), f32(y)) - q) / (R * R);
       if (t > 0.0) { sum += t * t; }
     } }
     if (sum <= 0.0) { return; }
     let sz = P.size[K];
-    for (var y = max(a.y, 0); y <= min(b.y, i32(sz.y) - 1); y++) { for (var x = max(a.x, 0); x <= min(b.x, i32(sz.x) - 1); x++) {
+    for (var y = max(lo.y, 0); y <= min(hi.y, i32(sz.y) - 1); y++) { for (var x = max(lo.x, 0); x <= min(hi.x, i32(sz.x) - 1); x++) {
       let t = 1.0 - dot(vec2f(f32(x), f32(y)) - q, vec2f(f32(x), f32(y)) - q) / (R * R);
       if (t > 0.0) { add(K, x, y, col * (t * t / sum), salt + u32(y * 131 + x) * 3u); }
     } }
     return;
   }
-  let j = u32(max(lv, 0));
+  let j = u32(max(lv, 1));   // two pixels a side at least
   let q = (s.xy + 0.5) / f32(1u << j) - 0.5;
   let sz = P.size[j];
   if (q.x < -1.0 || q.y < -1.0 || q.x > f32(sz.x) || q.y > f32(sz.y)) { return; }
@@ -176,6 +202,9 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
 
 /** A picture the maps are drawn into: its frame uniform, its light buffer, its size and the focal length in pixels. */
 export type Target = { frame: GPUBuffer; light: GPUBuffer; w: number; h: number; fpx: number };
+/** The kept picture, for the maps: its camera's axes, the tangents of its half-view (margin in), and its weight where it
+ *  covers a cell and everywhere. */
+export type KeptView = { r: number[]; u: number[]; f: number[]; tanX: number; tanY: number; foot: number; all: number };
 
 export function createLightMap(device: GPUDevice, common: string, pool: Pool, colours: GPUBuffer) {
   const compute = (code: string, entryPoint: string) =>
@@ -209,7 +238,7 @@ export function createLightMap(device: GPUDevice, common: string, pool: Pool, co
         sizes.push([w, h, words]); words += w * h * 3;
       }
       const pyr = device.createBuffer({ size: words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      const uni = o?.uni ?? device.createBuffer({ size: 32 + (LEVELS + 1) * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const uni = o?.uni ?? device.createBuffer({ size: 96 + (LEVELS + 1) * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       o = { light: t.light, w: t.w, h: t.h, pyr, uni, sizes, version: -1 } as Own;
     }
     o.light = t.light; o.version = c.version;
@@ -224,16 +253,18 @@ export function createLightMap(device: GPUDevice, common: string, pool: Pool, co
     levels: (fpx: number) => Math.max(1, Math.min(LEVELS, Math.round(Math.log2(fpx * COARSEST)))),
     /** The maps' light into the target's light buffer, in a pass of its own: of the tiles in view, or of every tile
      *  (whole, the black holes' pictures of the sky all round). */
-    encode(enc: GPUCommandEncoder, t: Target, whole: boolean, neutral: boolean, timing?: GPUComputePassTimestampWrites) {
+    encode(enc: GPUCommandEncoder, t: Target, whole: boolean, neutral: boolean, timing?: GPUComputePassTimestampWrites, kept?: KeptView) {
       const c = pool.cells, n = whole ? c.all : c.inView;
       if (!n) {   // no light left to draw (every star drawn): nothing to add, but the timestamps still close
         if (timing) enc.beginComputePass({ timestampWrites: timing }).end();
         return;
       }
       const o = setUp(t), K = this.levels(t.fpx);
-      const u = new ArrayBuffer(32 + (LEVELS + 1) * 16), uu = new Uint32Array(u), uf = new Float32Array(u);
+      const u = new ArrayBuffer(96 + (LEVELS + 1) * 16), uu = new Uint32Array(u), uf = new Float32Array(u);
       uu[0] = K; uu[1] = neutral ? 1 : 0; uf[2] = t.fpx; uu[3] = pool.trees[0].index.bins; uu[4] = n;
-      o.sizes.forEach((s, j) => uu.set([s[0], s[1], s[2], 0], 8 + j * 4));
+      if (kept) { uf.set([...kept.r, kept.tanX, ...kept.u, kept.tanY, ...kept.f, 0, kept.foot, kept.all, 0, 0], 8); }
+      if (!whole) uf[22] = pool.stagedWeight;
+      o.sizes.forEach((s, j) => uu.set([s[0], s[1], s[2], 0], 24 + j * 4));
       device.queue.writeBuffer(o.uni, 0, u);
       const used = o.sizes[K][2] + o.sizes[K][0] * o.sizes[K][1] * 3;
       enc.clearBuffer(o.pyr, 0, used * 4);
