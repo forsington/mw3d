@@ -23,6 +23,7 @@ Rerun after export.py: stars are referred to by row of stars.bin.
 import csv
 import io
 import json
+import os
 import pathlib
 import urllib.parse
 import urllib.request
@@ -35,8 +36,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 import recipe  # noqa: E402
 
-SRC = ROOT / "data" / "look" / "sources"
-CARDS = ROOT / "data" / "look" / "cards"
+# ATLAS_DATA or ATLAS_LOOK: another look folder, as for export.py and cards.py (a rebuilt today's atlas, #99 far stars)
+LOOK = pathlib.Path(os.environ.get("ATLAS_LOOK") or pathlib.Path(os.environ.get("ATLAS_DATA") or ROOT / "data") / "look").resolve()
+SRC = LOOK / "sources"
+CARDS = LOOK / "cards"
 HAND_BH = ROOT / "viewer" / "black_holes.csv"
 OUT = ROOT / "viewer" / "objects.json"
 # CDS's own VizieR is sometimes down; its mirror at the CfA serves the same tables
