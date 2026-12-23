@@ -206,7 +206,13 @@ class Room:
 
 
 def footprint():
-    return F.footprint_bytes()
+    """This process's memory, compressed and swapped included: macOS's footprint; on Linux resident plus swapped."""
+    f = F.footprint_bytes()
+    if f or not Path("/proc/self/status").exists():
+        return f
+    kb = {line.split(":")[0]: int(line.split()[1]) for line in Path("/proc/self/status").read_text().splitlines()
+          if line.startswith(("VmRSS:", "VmSwap:"))}
+    return 1024 * sum(kb.values())
 
 
 # ------------------------------------------------------------------------------------------------ the short card
