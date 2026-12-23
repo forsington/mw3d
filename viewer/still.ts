@@ -157,7 +157,10 @@ export function createStill(device: GPUDevice, pool: Pool, timed: boolean) {
     // (only while it draws stars: what it times then is what they cost; a new picture starts at a million)
     if (timed) {
       const room = v.budgetMs * 0.85 - baseMs;
-      if (pool.stagedWeight > 0 || pool.keep.baking > 0) allow = allow * Math.max(0.5, Math.min(1.5, room / Math.max(fillMs, 0.05)));
+      // the stars that fit in the room at what the pass's stars cost now; a batch fades in for seconds (KEEP_FADE in
+      // tiles.ts), so one larger than that would hold every frame of its fade over the budget
+      const n = pool.keep.drawing;
+      if (n > 0) allow = Math.max(allow * 0.5, Math.min(allow * 1.5, n * room / Math.max(fillMs, 0.05)));
       allow = Math.max(65536, Math.min(64_000_000, allow));
     } else allow = Math.max(65536, v.limit / 4);
     keep = { fill: !!pic && !fading && facing && !next && a >= 1, rebake: !!next && rebaking, a, allowance: allow, drop };
