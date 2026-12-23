@@ -2,7 +2,7 @@
 // Build: no publicDir, so the 3.5 GB of data stays out of dist/; server/serve.py serves the data files.
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { createReadStream, readFileSync, readdirSync, statSync } from "node:fs";
 // ticket #19: structures.json is built by structures.py into data/structures/, outside data/look so a re-export keeps it
 // ATLAS_DATA names another data folder, as it does for cards.py and server/serve.py: a depth of data/sample-1.4 (ticket #99)
@@ -11,9 +11,13 @@ const data = process.env.ATLAS_DATA ? resolve(process.env.ATLAS_DATA) : fileURLT
 const structures = resolve(process.env.ATLAS_STRUCTURES ?? resolve(data, "structures/look_structures.json"));
 // #100: the tiles (?stars=tiles) from ATLAS_TILES, by default <data>/tiles: tiles.json and the build it names
 const tiles = resolve(process.env.ATLAS_TILES ?? resolve(data, "tiles"));
-const TILE_FILE = /^\/(tiles\.json|stars-[0-9a-f]{16}\/([a-z]\/(index\.bin|r[0-7]*\.(bin|t|c))|rows\.json))$/;   // a tree's folder: v, e; .c the short cards (#99)
-// prototype for 1.4's metallicity and age maps: pipeline/proto_maps14.py writes them to <data>/maps-1.4-proto/look
-const maps14 = resolve(data, "maps-1.4-proto/look");
+const TILE_FILE = /^\/(tiles\.json|stars-[0-9a-f]{16}\/([a-z]\/(index\.bin|r[0-7]*\.(bin|t|c|m|a|p))|rows\.json|maps\.json))$/;   // a tree's folder: v, e; .c the short cards, .m .a .p the value maps' (#99)
+// 1.4's value maps, Metallicity and Age (#99, pipeline/value_maps.py): today's stars' files (/values/) from ATLAS_VALUES, by
+// default <data>/maps-1.4/today; a tile build's side files from beside its tiles, else from ATLAS_TILE_MAPS, by default
+// <data>/maps-1.4/<the tiles' folder name>
+const values = resolve(process.env.ATLAS_VALUES ?? resolve(data, "maps-1.4/today"));
+const tileMaps = resolve(process.env.ATLAS_TILE_MAPS ?? resolve(data, "maps-1.4", basename(tiles)));
+const VALUE_FILE = /^\/(values\.json|mh\.bin|age\.bin)$/;
 // the card and search server /api goes to: ATLAS_API, by default cards.py on its port
 const api = process.env.ATLAS_API ?? "http://127.0.0.1:5178";
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -29,22 +33,24 @@ export default defineConfig(({ command }) => ({
   build: { rolldownOptions: { input: pages } },
   plugins: [{ name: "structures", configureServer(s) {
     s.middlewares.use("/structures.json", (_req, res) => { res.setHeader("content-type", "application/json"); res.end(readFileSync(structures)); });
-    s.middlewares.use("/maps14", (req, res) => {
-      const name = (req.url ?? "").split("?")[0].replace(/^\//, "");
-      if (!/^(maps14\.json|mh\.bin|age\.bin)$/.test(name)) { res.statusCode = 404; return res.end(); }
-      const file = resolve(maps14, name);
+    s.middlewares.use("/values", (req, res) => {
+      const path = (req.url ?? "").split("?")[0];
+      if (!VALUE_FILE.test(path)) { res.statusCode = 404; return res.end(); }
+      const file = resolve(values, path.slice(1));
       let size: number;
       try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
-      res.setHeader("content-type", name.endsWith(".json") ? "application/json" : "application/octet-stream");
+      res.setHeader("content-type", path.endsWith(".json") ? "application/json" : "application/octet-stream");
       res.setHeader("content-length", String(size));
       createReadStream(file).pipe(res);
     });
     s.middlewares.use((req, res, next) => {
       const path = (req.url ?? "").split("?")[0], m = path === "/tiles.json" ? ["", "tiles.json"] : path.startsWith("/tiles/") ? TILE_FILE.exec(path.slice(6)) : null;
       if (!m) return next();
-      const file = resolve(tiles, m[1]);
-      let size: number;
-      try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
+      let file = resolve(tiles, m[1]), size: number;
+      try { size = statSync(file).size; } catch {
+        file = resolve(tileMaps, m[1]);   // the value maps' side files, kept apart from the build
+        try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
+      }
       res.setHeader("content-type", file.endsWith(".json") ? "application/json" : "application/octet-stream");
       res.setHeader("accept-ranges", "bytes");
       // the pages of a tile are fetched as one byte range (bytes=a-b), as server/serve.py and the bucket serve them

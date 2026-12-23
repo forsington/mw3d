@@ -50,6 +50,8 @@ CARDS = LOOK / "cards"  # a folder of parquet files
 NAMES = LOOK / "names.json"
 PORT = int(os.environ.get("ATLAS_CARDS_PORT") or 5178)
 TILES = pathlib.Path(os.environ.get("ATLAS_TILES") or DATA / "tiles").resolve()
+# #99: 1.4's metallicity and age for the sheet, by row (pipeline/value_maps.py today); without the file cards have neither
+CARD_VALUES = pathlib.Path(os.environ.get("ATLAS_VALUES") or DATA / "maps-1.4" / "today").resolve() / "card-values.parquet"
 
 URLS = {
     "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
@@ -334,6 +336,9 @@ def open_atlas(memory_limit="6GB", threads=None):
     if not CARDS.exists():
         build_cards(con)
     con.execute(f"create view cards as select * from read_parquet('{CARDS}/*.parquet', union_by_name = true)")
+    values = CARD_VALUES.exists()
+    if values:
+        con.execute(f"create view card_values as select * from read_parquet('{CARD_VALUES}')")
     names = json.loads(NAMES.read_text())
 
     # which row each Hipparcos number lands on, and why the others are not drawn
@@ -393,6 +398,10 @@ def open_atlas(memory_limit="6GB", threads=None):
         if not rows:
             return None
         rec = {c: v for c, v in zip(cols, rows[0]) if v is not None}
+        if values:  # mh, mh_from, age, age_lo, age_hi, where Gaia DR4 has them
+            vr, vc = q("select * exclude (row) from card_values where row = ?", row)
+            if vr:
+                rec.update({c: v for c, v in zip(vc, vr[0]) if v is not None})
         if "source_id" in rec:
             rec["source_id"] = str(rec["source_id"])  # beyond 2^53: a JSON number would round it
         hip = rec.get("hip")

@@ -243,6 +243,29 @@ export function createSheet(ctx: SheetCtx) {
   const lumStrip = (k: Read) => strip({ lo: 1e-4, hi: 1e6, log: true, value: k.L, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
     ends: ["1/10,000", "1,000,000 × Sun"], tipText: k.how[k.size.total ? "Light it gives out" : "Brightness at 10 pc"] });
 
+  // 1.4 (#99): age and metallicity from Gaia DR4, on the scales the Sun's sheet uses, the Sun marked
+  const ageStrip = (age: number, band: [number, number] | undefined, dot: string, tipText: string, sun = true) => strip({ lo: 0, hi: SUN.UNIVERSE_GYR, value: age, band, dot,
+    refs: sun ? [{ v: SUN.AGE_MYR / 1000, label: "Sun", colour: sunCol }] : [], ends: ["0", `${SUN.UNIVERSE_GYR} billion years, the universe`], tipText });
+  const mhStrip = (mh: number, dot: string, tipText: string, sun = true) => strip({ lo: -2.5, hi: 0.6, value: mh, dot,
+    refs: sun ? [{ v: 0, label: "Sun", colour: sunCol }] : [], ends: ["\u22122.5 dex, poor in metals", "rich, +0.6"], tipText });
+  const dex = (v: number) => `${v > 0 ? "+" : v < 0 ? "\u2212" : ""}${num(Math.abs(v), 2)}`;
+  const gyr = (v: number) => num(v, v < 1 ? 2 : 1);
+  const MH_FROM: Record<string, string> = {
+    "GSP-Phot": "Gaia DR4, GSP-Phot: fitted to the star's BP/RP spectrum, with its parallax and brightness",
+    "GSP-Spec": "Gaia DR4, GSP-Spec: fitted to the star's RVS spectrum",
+    "RR Lyrae": "Gaia DR4: from the shape of the star's light curve, as an RR Lyrae variable",
+  };
+  function ageRow(r: Rec, k: Read) {
+    if (!Number.isFinite(r.age)) return row("Age", "N/A", "", "Gaia DR4 gives no age for this star. FLAME dates stars brighter than G 19 between the main sequence and the top of the red giant branch, and leaves out those under half the Sun's mass, which change too slowly for their age to show.");
+    const band: [number, number] | undefined = Number.isFinite(r.age_lo) && Number.isFinite(r.age_hi) ? [r.age_lo, r.age_hi] : undefined;
+    const how = `From Gaia DR4's FLAME: stellar models (BaSTI) fitted to the star's temperature, luminosity and metallicity.${band ? ` The band is where its age lies with two chances in three: ${gyr(band[0])} to ${gyr(band[1])} billion years.` : ""}`;
+    return row("Age", `${gyr(r.age)} billion years${band ? ` <i>${gyr(band[0])} to ${gyr(band[1])}</i>` : ""}`, ageStrip(r.age, band, k.col, how), how);
+  }
+  function mhRow(r: Rec, k: Read) {
+    if (!Number.isFinite(r.mh)) return row("Metallicity", "N/A", "", "Gaia DR4 gives no metallicity for this star that the atlas uses. Hot stars have none here: their spectra say too little about it.");
+    const how = `How much of the star is made of elements heavier than helium, against the Sun: [M/H] ${dex(r.mh)} dex, ${xSun(10 ** r.mh)} times the Sun's share. ${MH_FROM[r.mh_from] ?? "Gaia DR4"}. DR4 gives it no uncertainty in its main table.`;
+    return row("Metallicity", `${dex(r.mh)} dex <i>${xSun(10 ** r.mh)} × Sun</i>`, mhStrip(r.mh, k.col, how), how);
+  }
   function plxChart(r: Rec, k: Read) {
     const { f } = k;
     const pub = r.parallax ?? r.hip_plx ?? f.plx, perr = r.parallax_error ?? r.hip_e_plx ?? 0;
@@ -424,6 +447,8 @@ export function createSheet(ctx: SheetCtx) {
       ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(k.col, r.colour_index ?? 0.82, k.how["Temperature"]) : "")}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
+      ${ageRow(r, k)}
+      ${mhRow(r, k)}
       ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
       ${row("In the sky", `l ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, b ${num(k.b * 180 / Math.PI, 1)}°`, skyChart(k))}
       ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k.col, k.fromCentre))}
@@ -532,8 +557,7 @@ export function createSheet(ctx: SheetCtx) {
           tipText: `Where the Sun sits among stars: from about 0.08 Suns, the least that burns hydrogen, to over a hundred.` }),
         `GM, the nominal mass parameter of IAU 2015 Resolution B3, ${ten(SUN.GM)} m³/s², divided by G (CODATA 2018).`)}
       ${row("Age", `${num(SUN.AGE_MYR / 1000, 2)} billion years`,
-        strip({ lo: 0, hi: SUN.UNIVERSE_GYR, value: SUN.AGE_MYR / 1000, dot: sunCol, ends: ["0", `${SUN.UNIVERSE_GYR} billion years, the universe`],
-          tipText: `The universe is 13.8 billion years old (Planck Collaboration 2020).` }),
+        ageStrip(SUN.AGE_MYR / 1000, undefined, sunCol, `The universe is 13.8 billion years old (Planck Collaboration 2020).`, false),
         `The oldest solids in meteorites, the first to form round the young Sun, dated by their lead: 4,567.30 ± 0.16 million years (Connelly et al. 2012). The only star whose age is known from rock.`)}
       ${row("Turns once in", `${num(SUN.ROT_16, 1)} days <i>at 16° latitude</i>`,
         strip({ lo: 22, hi: 36, value: SUN.ROT_16, band: [rot(0), rot(90)], refs: [{ v: rot(0), label: "equator" }, { v: rot(90), label: "poles" }], ends: ["22 days", "36 days"],
@@ -543,6 +567,8 @@ export function createSheet(ctx: SheetCtx) {
         mixChart([["hydrogen", SUN.X], ["helium", SUN.Y], ["heavier", SUN.Z]],
           `By mass, at the surface today: hydrogen ${SUN.X}, helium ${SUN.Y}, everything heavier ${SUN.Z} (Asplund, Amarsi and Grevesse 2021).`),
         `Every other star's metallicity is measured against the Sun's: by definition the Sun's [Fe/H] is 0.`)}
+      ${row("Metallicity", `0 dex <i>the reference</i>`, mhStrip(0, sunCol, `Every star's metallicity on its sheet is measured against the Sun's: [M/H] 0 is the Sun's share of elements heavier than helium, ${num(SUN.Z * 100, 2)}% of its mass.`, false),
+        `By definition the Sun's [M/H] is 0: every other star's is measured against it.`)}
       ${row("Sunspot cycle", `about ${SUN.CYCLE_YR} years`, "",
         `Sunspots and flares come and go over about ${SUN.CYCLE_YR} years (Hathaway 2015).`)}
       ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true),
