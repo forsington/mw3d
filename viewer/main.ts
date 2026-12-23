@@ -12,7 +12,7 @@ import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
-import { createCount } from "./count";
+import { createCount, TILES_TIP } from "./count";
 import { createSolar } from "./solar";
 import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
@@ -1255,6 +1255,12 @@ async function main() {
     if (prefixHist?.n !== n) { const h = new Uint32Array(256); for (let i = 0; i < n; i++) h[qArr[i]]++; prefixHist = { n, h }; }
     return prefixHist.h;
   }
+  // #119 with the tiles: in all is every star of the layers shown, from the build's index (tiles.json and each tree's
+  // index.bin), not only the tiles loaded. The index keeps no count by distance error, so the slider does not change it
+  function layersShown() {
+    const on = pool!.treesOn;
+    return pool!.trees.reduce((n, t) => n + (on.includes(t.name) ? t.index.stars : 0), 0);
+  }
   function drawnCount() {
     const mq = qFromRel(relFromSlider(sliderPos)), h = drawnHist();
     let n = 0; for (let q = 0; q <= mq; q++) n += h[q];
@@ -1738,7 +1744,7 @@ async function main() {
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
   // #119: the stars in view, from the splat pass, read back four times a second without waiting on the GPU
-  const counter = createCount();
+  const counter = createCount(pool ? TILES_TIP : undefined);
   const countRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let countBusy = false, countAt = 0;
   let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
@@ -1912,7 +1918,7 @@ async function main() {
       countRead.mapAsync(GPUMapMode.READ).then(() => {
         const n = new Uint32Array(countRead.getMappedRange())[0];
         countRead.unmap(); countBusy = false;
-        counter.show(n, drawnCount());
+        counter.show(n, pool ? layersShown() : drawnCount());
       });
     }
     if (doTs) {
