@@ -181,6 +181,18 @@ export async function starCard(b: Build, row: number): Promise<StarCard | null> 
   return { x, y, z, p: r.getUint32(12, true), id: hip === null ? id.toString() : null, hip, near: n ? d * n / 65535 : NaN, far: f ? d * 65535 / f : Infinity };
 }
 
+/** PROTOTYPE (#99): each star's certainty byte from its short card's range, as half its width over the distance, on the
+ *  scale the byte has (10^(q / 255 * 3.5 - 3)). */
+function rangeQ(recs: Uint8Array, c: Uint8Array, at: number, n: number) {
+  const v = new DataView(c.buffer, c.byteOffset, c.byteLength);
+  for (let j = 0; j < n; j++) {
+    const o = (at + j) * 12, near = v.getUint16(o + 8, true) / 65535, f = v.getUint16(o + 10, true);
+    if (!near || !f) { recs[j * 16 + 15] = 255; continue; }
+    const rel = Math.max(1e-3, (65535 / f - near) / 2);
+    recs[j * 16 + 15] = Math.max(0, Math.min(255, Math.round((Math.log10(rel) + 3) / 3.5 * 255)));
+  }
+}
+
 /** stars.bin's row -> the row in tile order, for the rows objects.json names (rows.json); undefined for any other. And
  *  the rows the build left out on purpose (#99: a two-layer build lists them in left_out; a star the recipe leaves out
  *  is not drawn, which is no reason to rebuild). */
@@ -741,12 +753,17 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       // the star types first, when a map wants them: a page is in once both are
       const ty = typesOn ? await stream(url + ".t", s0, s1, whole, r.stop.signal) : null;
       if (ty) stats.typeBytes += ty.length;
+      // PROTOTYPE (#99, the selector): an Estimated star's certainty byte says how wide its range is, read from its short
+      // card (.c), not how well its parallax alone would place it: the slider, the distance-error colours and take C's
+      // look then go by the range its card shows
+      const rc = trees.length > 1 && t >= tile0[1] ? await stream(url + ".c", s0 * 12, (s1 + 1) * 12 - 1, whole, r.stop.signal) : null;
       await stream(url + ".bin", from, to, whole, r.stop.signal, (rec, n) => {
         if (head && !maps[t] && n >= head) readMap(t, rec.subarray(0, head));
         for (; k <= k1; k++) {
           const p = tFirst[t] + k, s = slot[p], at = (k - k0) * PAGE_STARS, b = head + at * 16;
           if (n < b + pCount[p] * 16) break;
           const recs = rec.subarray(b, b + pCount[p] * 16);
+          if (rc) rangeQ(recs, rc, at, pCount[p]);
           device.queue.writeBuffer(slabs[s >> 10].stars, (s & (SLAB_PAGES - 1)) * PAGE_STARS * 16, recs);
           if (ty) writeTypes(p, ty, at);
           state[p] = 2; resident += pCount[p]; slotPage[s] = p; changes++;

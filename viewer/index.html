@@ -360,13 +360,44 @@
   #sinfo .btns { margin-top: 14px; }
   #sinfo .fly { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; }
 
+  /* PROTOTYPE (#99): the selector's three takes (selector.ts) */
+  #toast { top: 64px; }
+  #tag a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
+  #selsky { left: 50%; top: max(16px, env(safe-area-inset-top)); transform: translateX(-50%); display: flex; align-items: baseline; gap: 10px;
+    white-space: nowrap; text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); }
+  #selsky button { padding: 2px 0; border: none; background: none; font-size: 15px; color: var(--dim); letter-spacing: 0.02em; }
+  #selsky button:hover { color: var(--ink); }
+  #selsky button.on { color: #fff; }
+  #selsky .plus { font-size: 15px; color: var(--dim); }
+  #selsky .plus.on { color: #fff; }
+  #selmenu { margin: 2px 0 6px; }
+  #selmenu .steps { position: relative; display: grid; grid-template-columns: repeat(var(--n), 1fr); }
+  #selmenu .track { position: absolute; top: 11px; left: calc(50% / var(--n)); right: calc(50% / var(--n)); height: 2px; border-radius: 1px; background: rgba(255,255,255,0.18); }
+  #selmenu .track i { display: block; height: 100%; border-radius: 1px; background: #fff; }
+  #selmenu .st { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 5px 0 2px; border: none; background: none; color: var(--dim); font-size: 13px; }
+  #selmenu .st:hover { background: none; color: var(--ink); }
+  #selmenu .st .dot { width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--dim); background: #060606; }
+  #selmenu .st.on { color: #fff; } #selmenu .st.on .dot { border-color: #fff; background: #fff; }
+  #selmenu .st.off { cursor: default; color: #5a5a5a; } #selmenu .st.off .dot { border-style: dashed; border-color: #5a5a5a; }
+  #selmenu .stcount { margin-top: 6px; text-align: right; color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  #layers { box-sizing: border-box; width: 320px; padding: 12px 16px; }
+  #layers h3 { margin: 0 0 4px; font-size: 12px; font-weight: 500; color: var(--dim); }
+  #layers h3.lslider { margin-top: 12px; }
+  #layers .lrow { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px 0; color: var(--dim); text-align: left; background: none; border: none; }
+  #layers .lrow:hover { color: var(--ink); background: none; }
+  #layers .lrow.on { color: #fff; }
+  #layers .ck { box-sizing: border-box; width: 14px; height: 14px; border-radius: 4px; border: 1.5px solid var(--dim); flex: none; }
+  #layers .lrow.on .ck { border-color: #fff; background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 11px no-repeat; }
+  #layers #certainty { margin-top: 2px; }
   /* ---------- phones: search on top, a tab bar under it, the panels above both ---------- */
   @media (max-width: 700px) {
     #info, #sinfo, .panel, #card { background: #060606; }   /* they cover the place line on a phone */
     /* #41: the tab bar sits on the bottom edge, above the home indicator (viewport-fit=cover) */
     #dock { left: 0; right: 0; bottom: max(8px, env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
     #dock .sep { display: none; }
-    #count { top: calc(max(18px, env(safe-area-inset-top)) + 48px); }   /* under the distance, which takes the screen's width */
+    #count { top: calc(max(18px, env(safe-area-inset-top)) + 48px); }
+    #selsky { left: max(22px, env(safe-area-inset-left)); transform: none; top: calc(max(18px, env(safe-area-inset-top)) + 98px); }   /* PROTOTYPE (#99): under the distance and the count */
+    #layersbtn { order: 3; }   /* under the distance, which takes the screen's width */
     body.sheet-open #count { right: max(22px, env(safe-area-inset-right)); }   /* the sheet sits low on a phone */
     #search { order: 1; width: 100%; margin-bottom: 4px; }
     #search .list { width: 100%; box-sizing: border-box; }
@@ -420,6 +451,7 @@
 </div>
 <div id="where" class="ui"></div>
 <div id="fade"></div>
+<div id="selsky" class="ui hidden"></div>
 <div id="dock" class="ui">
   <div id="search"><span class="sico"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></svg></span><input placeholder="Search /" spellcheck="false" autocomplete="off" aria-label="Search"><div class="list hidden"></div></div>
   <span class="sep"></span>
@@ -432,6 +464,7 @@
     <button data-view="side" title="Side (6)"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><ellipse cx="12" cy="12" rx="10" ry="1.6"/><ellipse cx="12" cy="12" rx="3.2" ry="2.6" fill="currentColor" stroke="none"/></svg><span class="vlab">Side</span><span class="vtiny">Side</span></button>
   </div>
   <span class="sep"></span>
+  <button id="layersbtn" class="dbtn hidden" title="Which stars are shown"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M12 4.5l8.5 4.5-8.5 4.5L3.5 9z"/><path d="M3.5 13l8.5 4.5 8.5-4.5"/></svg><span>Stars</span></button>
   <button id="placesbtn" class="dbtn" title="Places to look at"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M12 21s-6.5-5.8-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.2 12 21 12 21z"/><circle cx="12" cy="10.5" r="2.2"/></svg><span>Places</span></button>
   <button id="mapsbtn" class="dbtn hidden" title="Colour stars by type, and the colour and brightness chart"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M3.5 6.5l5.5-2 6 2 5.5-2v13l-5.5 2-6-2-5.5 2z"/><path d="M9 4.5v13M15 6.5v13"/></svg><span>Maps</span></button>
   <button id="menubtn" class="dbtn" title="Layers, stars, camera, about"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span></button>
@@ -444,7 +477,8 @@
   </section>
   <section>
     <h4>Stars</h4>
-    <div id="certainty"></div>
+    <div id="selmenu" class="hidden"><div class="body"></div></div>
+    <div id="certainty-home"><div id="certainty"></div></div>
     <button id="colourbtn" class="switch" title="Colour stars by distance error (C)"><span class="tg"></span>Colour stars by distance error</button>
     <div id="legend" class="hidden"></div>
   </section>
@@ -458,6 +492,7 @@
   </section>
 </div>
 <div id="places" class="ui panel hidden"></div>
+<div id="layers" class="ui panel hidden"></div>
 <div id="maps" class="ui panel hidden"></div>
 <div id="controls" class="ui panel hidden"></div>
 <div id="dials" class="ui hidden"></div>

@@ -4,6 +4,7 @@ import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
 import { createReadStream, readFileSync, readdirSync, statSync } from "node:fs";
+import { createIdSearch } from "./idsearch";
 // ticket #19: structures.json is built by structures.py into data/structures/, outside data/look so a re-export keeps it
 // ATLAS_DATA names another data folder, as it does for cards.py and server/serve.py: a depth of data/sample-1.4 (ticket #99)
 const data = process.env.ATLAS_DATA ? resolve(process.env.ATLAS_DATA) : fileURLToPath(new URL("../data", import.meta.url));
@@ -26,6 +27,19 @@ export default defineConfig(({ command }) => ({
   // rolldownOptions is Vite 8's name for rollupOptions
   build: { rolldownOptions: { input: pages } },
   plugins: [{ name: "structures", configureServer(s) {
+    // PROTOTYPE (#99, the selector): a star new in 1.4 found by its Gaia DR4 id in the tiles (idsearch.ts)
+    let idSearch: ReturnType<typeof createIdSearch> | null = null;
+    s.middlewares.use("/tiles-id", (req, res) => {
+      res.setHeader("content-type", "application/json");
+      try {
+        if (!idSearch) {
+          const t = JSON.parse(readFileSync(resolve(tiles, "tiles.json"), "utf8"));
+          idSearch = createIdSearch(resolve(tiles, t.build), Array.isArray(t.trees) ? t.trees : ["v"]);
+        }
+        const id = new URL(req.url ?? "", "http://x").searchParams.get("id") ?? "";
+        res.end(JSON.stringify(idSearch(id)));
+      } catch (e) { res.statusCode = 500; res.end(JSON.stringify({ error: String(e) })); }
+    });
     s.middlewares.use("/structures.json", (_req, res) => { res.setHeader("content-type", "application/json"); res.end(readFileSync(structures)); });
     s.middlewares.use((req, res, next) => {
       const path = (req.url ?? "").split("?")[0], m = path === "/tiles.json" ? ["", "tiles.json"] : path.startsWith("/tiles/") ? TILE_FILE.exec(path.slice(6)) : null;

@@ -18,6 +18,7 @@ import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
+import { createSelector, selectorSplat, selectorPick, cardWord, CARD_TIP } from "./selector";   // PROTOTYPE (#99)
 import { dataUrl } from "./data";
 import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
@@ -785,7 +786,10 @@ async function main() {
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
   // the same pass through the tiles' page lists
-  const SPLAT_T = pool ? pagedSplat(SPLAT) : "", PICK_T = pool ? pagedPick(PICK) : "";
+  // PROTOTYPE (#99): the selector's takes tell an Estimated star (a row of the second tree) from a Measured one
+  const E_ROW = tileBuild && tileBuild.trees.length > 1 ? tileBuild.trees[1].index.firstRow : 0xffffffff;
+  const SPLAT_T = pool ? pagedSplat(selectorSplat(SPLAT, E_ROW)) : "", PICK_T = pool ? pagedPick(selectorPick(PICK)) : "";
+  let sel: ReturnType<typeof createSelector> | null = null;
   const splatPipeT = pool ? device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT_T }), entryPoint: "main" } }) : null;
   let splatGroupT: (s: Slab) => GPUBindGroup = () => { throw new Error("no tiles"); };
   // #100: the kept picture (still.ts): the staged pages drawn into the frame's light, the baked ones into a picture
@@ -1270,7 +1274,7 @@ async function main() {
     const el = document.querySelector("#certainty .count");
     const lab = document.querySelector("#certainty .lab");
     if (lab) lab.textContent = certaintyLabel();
-    if (el) el.textContent = `${(drawnCount() / 1e6).toFixed(2)} million stars`;
+    if (el) el.textContent = pool ? "" : `${(drawnCount() / 1e6).toFixed(2)} million stars`;   // PROTOTYPE (#99): the tiles' index keeps no count by distance error
     const infoDrawn = document.getElementById("info-drawn");
     if (infoDrawn) infoDrawn.textContent = drawnCount().toLocaleString("en-US");
     const infoLimit = document.getElementById("info-limit");
@@ -1804,7 +1808,7 @@ async function main() {
     if (pool) {
       budget.frame(now, intervals[intervals.length - 1], shown, !pool.opened);
       rest = { pos: [...cam.pos], r: [...r], u: [...u], f: [...f], tanY: Math.tan(cam.fov / 2), W, H, exposure: ff[19], dt, limit: Math.min(budget.limit, starCap), budgetMs: budget.budget,
-        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box} ${pool.treesOn.join()}`,
+        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box} ${pool.treesOn.join()} ${sel?.lookBits()} ${sel?.sliderActs() ? sliderPos : 100}`,
         // no kept picture near a black hole (its own pictures of the sky sharpen at rest), with a star-type map on, or
         // in a look whose stars move every frame
         allowed: !bh!.near() && !maps!.state.on && maps!.state.box === null && certainty !== 1 };
@@ -1818,7 +1822,7 @@ async function main() {
     const groups = Math.ceil(drawN / 256);
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
-    fu[24] = pool ? 255 : qFromRel(relFromSlider(sliderPos));   // #100: the tiles' maps count every star, so none is hidden
+    fu[24] = pool ? (sel?.sliderActs() && sliderPos < 100 ? qFromRel(relFromSlider(sliderPos)) : 255) | (sel?.lookBits() ?? 0) : qFromRel(relFromSlider(sliderPos));   // PROTOTYPE (#99): the take's look in bits 8, 9   // #100: the tiles' maps count every star, so none is hidden
     fu[25] = certainty;
     // a star's point (STAR_LOOK): as wide in CSS pixels on every screen, and never so narrow in the screen's own pixels
     // that it flickers as it moves across them
@@ -2209,7 +2213,7 @@ async function main() {
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2 kind${g?.estimated ? " est" : ""}">${g?.estimated ? "Estimated" : "Measured"}</div>
+      <div class="t2 kind${g?.estimated ? " est" : ""}"${tip(g?.estimated ? CARD_TIP.e : CARD_TIP.m)}>${TILES ? cardWord(g?.estimated ? "Estimated" : "Measured") : g?.estimated ? "Estimated" : "Measured"}</div>
       <div class="t2">${lyOf(f.d)} ly</div>${g ? rangeSvg(g, lyOf) : ""}
       <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
       <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
@@ -2419,7 +2423,7 @@ async function main() {
     const id = r.source_id ? `Gaia DR4 ${esc(r.source_id)}` : r.hip ? `HIP ${r.hip}` : "";
     const link = r.source_id ? `https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(`SELECT * FROM gaiadr4.gaia_source WHERE source_id = ${r.source_id}`)}` : "";
     return `<button class="x" title="Close">×</button><div class="t1"><b>${id || "A star"}</b></div>
-      <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}">${esc(r.tree)}</div>
+      <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}"${tip(r.tree === TREE_NAMES.v ? CARD_TIP.m : CARD_TIP.e)}>${esc(cardWord(r.tree))}</div>
       <div class="t2">${lyOf(r.dist)} ly</div>${r.range ? rangeSvg(r.range, lyOf) : ""}
       <div class="t2">absolute magnitude ${num(r.abs_mag, 1)}</div>
       ${link ? `<div class="t2 dimmer"><a href="${link}" target="_blank" rel="noopener">Gaia DR4 record (ESA archive)</a></div>` : ""}
@@ -2699,7 +2703,16 @@ async function main() {
     const q = sInput.value, seq = ++sSeq;
     sTimer = window.setTimeout(async () => {
       if (!q.trim()) { hits = []; renderHits(); return; }
-      const r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}${ROWS}`)).json();
+      let r = await (await fetch(`/api/search?q=${encodeURIComponent(q)}${ROWS}`)).json();
+      // PROTOTYPE (#99): a Gaia DR4 id is looked up in the tiles, which hold every star of both layers (idsearch.ts)
+      const gid = pool ? /^\s*(?:gaia\s*(?:dr\d)?\s*)?(\d{6,20})\s*$/i.exec(q)?.[1] : undefined;
+      if (gid) {
+        const got = await (await fetch(`/tiles-id?id=${gid}`)).json().catch(() => null);
+        if (got?.row !== undefined) {
+          const label = `Gaia DR4 ${gid}`;
+          r = [{ label, row: got.row, long: cardWord(TREE_NAMES[got.tree] ?? got.tree) }, ...(Array.isArray(r) ? r.filter((h: Rec) => h.label !== label) : [])];
+        }
+      }
       if (seq !== sSeq) return;
       // structures are searchable too, listed first
       // structures whose name starts with the query come first, then stars, then looser structure matches
@@ -2736,9 +2749,10 @@ async function main() {
     }
     sInput.value = ""; hits = []; renderHits(); sInput.blur();
     // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
-    if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
-    const to = widenTarget(h.row);
-    if (to !== null) animateSlider(to);
+    if (!pool && h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
+    // PROTOTYPE (#99): an Estimated star searched for while only Measured is shown: the selector takes the next step
+    if (pool && sel && pool.treeOf(h.row) === "e" && !sel.step) sel.setStep(1);
+    else if (!pool) { const to = widenTarget(h.row); if (to !== null) animateSlider(to); }
     openRow(h.row, "jump");
   }
 
@@ -2759,8 +2773,9 @@ async function main() {
   const again = () => { if (!mapsEl.classList.contains("hidden")) anchor(mapsEl, mapsBtn); };
   { const o = new ResizeObserver(again); o.observe(document.getElementById("sinfo")!); o.observe(cardEl); o.observe(mapsEl); }
   // the controls card is not one of these: it stays until its X (owner, 2026-12-20)
+  const layersEl = document.getElementById("layers")!, layersBtn = document.getElementById("layersbtn")!;   // PROTOTYPE (#99): take C
   function closePanels() {
-    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn], [mapsEl, mapsBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
+    for (const [p, b] of [[menuEl, menuBtn], [placesEl, placesBtn], [mapsEl, mapsBtn], [layersEl, layersBtn]] as const) { p.classList.add("hidden"); b.classList.remove("on"); }
   }
   function togglePanel(panel: HTMLElement, btn: HTMLElement) {
     const open = panel.classList.contains("hidden");
@@ -2776,10 +2791,22 @@ async function main() {
     const t = e.target as Node;
     // the maps are the key to the colours in the view, so on a wide screen they stay open while you look around
     if (t === canvas && !mapsEl.classList.contains("hidden") && !matchMedia("(max-width: 700px)").matches) return;
-    if (![menuEl, placesEl, mapsEl, ctlEl, menuBtn, placesBtn, mapsBtn].some((x) => x.contains(t))) closePanels();
+    if (![menuEl, placesEl, mapsEl, ctlEl, menuBtn, placesBtn, mapsBtn, layersEl, layersBtn].some((x) => x.contains(t))) closePanels();
   });
   addEventListener("keydown", (e) => { if (e.key === "Escape") closePanels(); });
   document.getElementById("colourbtn")!.onclick = () => setErrorColours(!certaintyColour);
+  // PROTOTYPE (#99): the selector, in the take ?sel= names (selector.ts)
+  if (pool && pool.trees.length > 1) {
+    const p = pool;
+    sel = createSelector({
+      setEstimated: (on) => { p.setTree("e", on); updateCertaintyCount(); },
+      counts: () => ({ m: p.trees[0].index.stars, e: p.trees[1].index.stars }),
+      slider: () => document.getElementById("certainty")!,
+      setSliderOpen: () => { sliderPos = 100; buildCertainty(); },
+      certaintyChanged: () => updateCertaintyCount(),
+      toast, closePanels, togglePanel,
+    });
+  }
   // #46: the controls card, shown once on a first visit and again from ? in the menu (or the ? key).
   // Touch screens get the gestures, everything else the mouse and keys.
   const CTL_SEEN = "milkywayatlas-controls-seen";
