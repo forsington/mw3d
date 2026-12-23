@@ -880,7 +880,8 @@ fn farBox(p: vec3f) -> bool {
     ${far.nocentre ? `if (farBox(cell.pos)) { fk *= ${1 - FAR_SHARE.centre}; }` : ""}
     ${far.dim > 0 ? `fk *= ${1 - FAR_SHARE.prior * (1 - far.dim)};` : ""}
     total *= fk; for (var k = 0u; k < 8u; k++) { R[k] *= fk; }
-  }`);
+  }`).replace("  let col = rgb * (total", far.tint ? `  if (cell.tile >= FAR_VT && farBox(cell.pos)) { rgb = mix(rgb, vec3f(3.5, 0.0, 3.5), ${FAR_SHARE.centre}); }   // their share of the glow, magenta
+  let col = rgb * (total` : "  let col = rgb * (total");
   const lightMap = pool ? createLightMap(device, COMMON, pool, colourBuf, farCell) : null;
   const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
