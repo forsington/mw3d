@@ -857,6 +857,23 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     }
     return b;
   }
+  /** How bright, on one of its pixels, a map's brightest cell shows from P (a cell two pixels wide at least, as the
+   *  maps' pass draws it). The cell the camera is in is left out: the pass leaves it out too. */
+  function mapBrightest(t: number, P: V3, exposure: number, fpx: number) {
+    const M = maps[t];
+    if (!M) return 0;
+    const side = 2 * tHalf[t] / tGrid[t], in2 = 0.75 * side * side;
+    let b = 0;
+    for (let i = 0; i < M.n; i++) {
+      let l = 0; for (let k = 0; k < 8; k++) l += M.L[i * 8 + k];
+      if (!(l > 0)) continue;
+      const x = M.pos[i * 3] - P[0], y = M.pos[i * 3 + 1] - P[1], z = M.pos[i * 3 + 2] - P[2], d2 = x * x + y * y + z * z;
+      if (d2 < in2) continue;
+      const px = Math.max(2, side * fpx / Math.sqrt(d2)) ** 2;
+      b = Math.max(b, l * 100 / d2 * exposure / px);
+    }
+    return b;
+  }
   /** A weight moving toward 1 (up) or 0, so that neither what comes nor what goes changes by more than the fade's ratio
    *  in a frame: by that ratio from where what comes shows as one step (from, the floor of the side that comes in),
    *  to a half, and from there by that ratio toward where what goes shows as one step (to), and then all the way. */
@@ -915,12 +932,24 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     };
     const vis1 = (t: number) => { if (Math.abs(vis[t]) !== stamp) vis[t] = inView(t) ? stamp : -stamp; return vis[t] > 0; };
     // the maps' weights, in tile order, parents first: toward 1 once a map is here, its tree is on and its parent's is
-    // in, never more than its parent's. A map comes in from 1/64, as a page does
+    // in, never more than its parent's. A map's light moves between its own cells and its parent's, so its weight eases
+    // as a page's does (ease): what comes in starts where it shows as one step, on the cells it comes to, and what goes
+    // goes all at once only when it shows as less than one step. A map weight that fell by the fade's ratio from 1
+    // put 15 % of a child's light on its parent's cell in one frame: a parent cell that showed almost nothing grew by
+    // 10 steps in 1/60 s at the Galaxy view's flight (#100)
+    const fpx0 = v.H / (2 * v.tanY);
+    const floorOf = (t: number) => { const b = mapBrightest(t, P, v.exposure, fpx0); return Math.min(1 / 64, b > 0 ? C.one / b : 1); };
     for (const t of mapped) {
       mwWas[t] = mw[t];
-      const up = tParent[t] < 0 ? 1 : mw[tParent[t]];
-      if (on[tTree[t]] && up > 0) mw[t] = Math.min(up, mw[t] > 0 ? mw[t] * rate : 1 / 64, 1);
-      else if (mw[t] > 0) { mw[t] = Math.min(up, mw[t] / rate); if (mw[t] < 1 / 64) mw[t] = 0; }
+      const q = tParent[t], up = q < 0 ? 1 : mw[q];
+      const comes = on[tTree[t]] && up > 0;
+      if (comes ? mw[t] >= Math.min(up, 1) : !(mw[t] > 0)) { if (comes) mw[t] = Math.min(up, 1); continue; }
+      // the floors on the map's own cells (fc) and on its parent's (fp), worked out only when the ease reads them
+      let fc = -1, fp = -1;
+      const FC = () => fc < 0 ? (fc = floorOf(t)) : fc, FP = () => fp < 0 ? (fp = q >= 0 && maps[q] ? floorOf(q) : FC()) : fp;
+      const w0 = mw[t];
+      if (comes) mw[t] = Math.min(up, ease(w0, true, rate, w0 > 0 ? 0 : FC(), w0 >= 0.5 ? FP() : 0));
+      else { mw[t] = Math.min(up, ease(w0, false, rate, w0 >= 1 ? FP() : 0, w0 <= 0.5 ? FC() * 0.999 : 0)); if (mw[t] < 1 / 64 && mw[t] < FC()) mw[t] = 0; }
     }
     for (const t of mapped) if (mw[t] !== mwWas[t]) { changes++; break; }
     // the kept picture's weight: a baked page the cut lists is drawn at its weight times 1 - a
