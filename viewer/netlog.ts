@@ -4,6 +4,12 @@
 // flight to a star or a hole, a preset view, flying by hand. Every 10 s and on pagehide the changed buckets and the new
 // marks go to /__netlog, which the dev server (vite.config.ts) appends to ~/.cache/mw-netlog/<session>.jsonl.
 // viewer/scripts/netlog-summary.mjs reads the file.
+//
+// So a freeze can be told apart without DevTools (#100, the owner's "the stars are frozen", 2026-12-23), the same log
+// carries the page's errors (window error, unhandled rejections; main.ts adds a lost GPU device and the first 20 GPU
+// errors) and, once a second, the star pass's heartbeat (main.ts's beat(): frames drawn and submitted, how long the GPU
+// has left its queue's last check unanswered, the GPU memory held, the pool's state, the kept picture). A gap in the
+// beats is a page that stopped running; a check unanswered for seconds is a GPU that stopped answering.
 const TILE_DATA = /\/(tiles\/stars-[0-9a-f]{16}\/(?:[a-z]\/(?:index\.bin|r[0-7]*\.(?:bin|t|c|m|a|p))|rows\.json|maps\.json)|values\/[a-z]+\.bin)$/;
 const BUCKET_MS = 10_000, HAND_STILL_MS = 500;
 type Kind = "fly" | "view" | "hand";
@@ -61,6 +67,12 @@ export function startNetlog() {
     lines.push({ type: "mark", ms: now(), event, ...info });
     if (event === "view") pendingView = String(info.view);
   };
+  let errors = 0;
+  const error = (kind: string, info: Record<string, unknown>) => { if (errors++ < 50) lines.push({ type: "error", ms: now(), kind, ...info }); };
+  addEventListener("error", (e) => error("window", { message: String(e.message).slice(0, 300), at: `${e.filename}:${e.lineno}:${e.colno}`, stack: String(e.error?.stack ?? "").slice(0, 600) }));
+  addEventListener("unhandledrejection", (e) => error("rejection", { message: String(e.reason?.message ?? e.reason).slice(0, 300), stack: String(e.reason?.stack ?? "").slice(0, 600) }));
+  let beatOf: (() => Record<string, unknown>) | null = null;
+  setInterval(() => { if (beatOf) { try { lines.push({ type: "beat", ms: now(), ...beatOf() }); } catch (e) { error("beat", { message: String(e).slice(0, 300) }); } } }, 1000);
 
   // a move starts when the camera starts moving and ends when it stops: a flight or a view when its animation ends,
   // flying by hand once the camera has held still for half a second
@@ -70,6 +82,9 @@ export function startNetlog() {
   return {
     session,
     mark,
+    error,
+    /** What the heartbeat says, once a second (main.ts). */
+    beat(f: () => Record<string, unknown>) { beatOf = f; },
     motion(animated: Kind | null, pos: ArrayLike<number>) {
       const t = performance.now(), moved = pos[0] !== last[0] || pos[1] !== last[1] || pos[2] !== last[2];
       const first = Number.isNaN(last[0]);

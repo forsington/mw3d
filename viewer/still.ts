@@ -19,6 +19,7 @@
 // out, and the picture fills on from there. The same pages are in both, so no star is counted twice and none is lost.
 import type { Pool, Slab, Keep } from "./tiles";
 import type { KeptView } from "./lightmap";
+import { checkedBuffer } from "./gpumem";
 
 const FADE = 1.17;              // as tiles.ts: a weight changes by at most this ratio in 1/60 s
 const STILL_FRAMES = 2;         // the camera has not moved for this many frames: it rests
@@ -96,10 +97,18 @@ export function createStill(device: GPUDevice, pool: Pool, timed: boolean) {
   let pop = 0, popAt = "";
   const stats = { pictures: 0, began: 0, full: 0, bakedStars: 0, fillFrames: 0, turns: 0, takeovers: 0 };
   const same = (p: V3, q: V3) => p[0] === q[0] && p[1] === q[1] && p[2] === q[2];
+  // a picture's buffer, once the GPU has made it (checkedBuffer): until then none, and the picture waits a frame or two.
+  // If the GPU cannot make one, the page goes on without kept pictures: they are the first to go (#100, Firefox)
+  let making = false, off = false;
   const buffer = (W: number, H: number) => {
     const i = spare.findIndex((b) => b.size === W * H * 12);
-    const b = i >= 0 ? spare.splice(i, 1)[0] : device.createBuffer({ size: W * H * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-    return b;
+    if (i >= 0) return spare.splice(i, 1)[0];
+    if (!making && !off) {
+      making = true;
+      const c = checkedBuffer(device, { label: "kept picture", size: W * H * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      void c.ok.then((ok) => { making = false; if (ok) free(c.buf); else off = true; });
+    }
+    return null;
   };
   const free = (b: GPUBuffer) => { spare.push(b); while (spare.length > 2) spare.shift()!.destroy(); };
   let clears: GPUBuffer[] = [];
@@ -135,8 +144,9 @@ export function createStill(device: GPUDevice, pool: Pool, timed: boolean) {
     if (pic && !fading) {
       const away = !same(v.f, pic.f) || !same(v.r, pic.r);
       if (away && next && turned) { free(next.buf); next = null; x = 0; rebaking = false; }   // turned again: begin again once it rests
-      if (away && !next && turnN >= TURN_FRAMES) {
-        next = { ...pic, buf: buffer(v.W, v.H), r: [...v.r], u: [...v.u], f: [...v.f] };
+      const nb = away && !next && turnN >= TURN_FRAMES && !off ? buffer(v.W, v.H) : null;
+      if (nb) {
+        next = { ...pic, buf: nb, r: [...v.r], u: [...v.u], f: [...v.f] };
         clears.push(next.buf); rebaking = true; nextBegun = 0; x = 0; stats.turns++;
       }
       if (next && rebaking && nextBegun > 1 && pool.keep.rebakeLeft === 0 && pool.keep.baking === 0) rebaking = false;   // all of it drawn
@@ -148,8 +158,9 @@ export function createStill(device: GPUDevice, pool: Pool, timed: boolean) {
       }
       if (next) nextBegun++;
     }
-    if (!pic && v.allowed && restN >= STILL_FRAMES && pool.opened) {
-      pic = { buf: buffer(v.W, v.H), pos: [...v.pos], r: [...v.r], u: [...v.u], f: [...v.f], tanY: v.tanY, W: v.W, H: v.H, E: v.exposure, sig: v.sig };
+    const pb = !pic && v.allowed && restN >= STILL_FRAMES && pool.opened && !off ? buffer(v.W, v.H) : null;
+    if (pb) {
+      pic = { buf: pb, pos: [...v.pos], r: [...v.r], u: [...v.u], f: [...v.f], tanY: v.tanY, W: v.W, H: v.H, E: v.exposure, sig: v.sig };
       clears.push(pic.buf); a = 1; fading = false; stats.pictures++; stats.began = performance.now(); stats.full = 0; allow = 1_000_000;
     }
     const facing = !!pic && same(v.f, pic.f) && same(v.r, pic.r);
@@ -218,6 +229,8 @@ export function createStill(device: GPUDevice, pool: Pool, timed: boolean) {
     /** The picture's pass's GPU time and the rest of the frame's, once read back. */
     timing(fill: number, rest: number) { fillMs = fillMs * 0.7 + fill * 0.3; baseMs = baseMs * 0.7 + rest * 0.3; },
     get active() { return !!pic; },
+    /** No kept pictures: the GPU could not make one. */
+    get off() { return off; },
     get state() {
       return { picture: !!pic, a, x, fading, turning: !!next, rebaking, allow: Math.round(allow), fillMs, baseMs, pop, popAt,
         msToFull: stats.full ? stats.full - stats.began : 0, ...stats };

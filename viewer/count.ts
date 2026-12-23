@@ -6,8 +6,9 @@
 const TIP = "Stars with their centre on the screen, of all the stars drawn at the distance error set in the menu. The faint ones count too: together they are the Milky Way's glow.";
 /** The tip with the tiles (?stars=tiles): in all is every star of the layers shown, loaded or not. */
 export const TILES_TIP = "Stars with their centre on the screen, of all the stars in the layers shown. The faint ones count too: together they are the Milky Way's glow.";
-// as the menu writes star counts: millions with two decimals, smaller counts in full
-const said = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(2)} million` : n.toLocaleString("en-US");
+// as the menu writes star counts: millions with two decimals, smaller counts in full; from a billion on (the full
+// tiles, 1.1 billion), billions with up to two decimals, not "1095.21 million"
+const said = (n: number) => n >= 1e9 ? `${String(+(n / 1e9).toFixed(2))} billion` : n >= 1e6 ? `${(n / 1e6).toFixed(2)} million` : n.toLocaleString("en-US");
 
 /** The Estimated layer's toggle (#99): one pill reading "Measured + Estimated" under the counts, which follow it.
  *  Off, Measured alone is lit; on, the whole pill is. */
