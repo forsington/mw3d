@@ -43,13 +43,28 @@
 // Slot 0 of the first slab holds the Sun, listed as a page of one star whose row is the one after the last star's.
 
 const params = new URLSearchParams(location.search);
-// Which stars the atlas draws (the owner, 2026-12-23): Light, today's 16.7 million from stars.bin, what every visit opens
-// on; Measured, the tiles' Measured tree; Full, the Measured and the Estimated trees. ?atlas=light|measured|full; without
-// it, ?stars=tiles (and &trees=) still pick the tiles, for development
+// Which stars the atlas draws (the owner, 2026-12-23): Light, today's 16.7 million from stars.bin; Measured, the tiles'
+// Measured tree; Full, the Measured and the Estimated trees. ?atlas=light|measured|full wins; ?stars=tiles (and &trees=)
+// still pick the tiles, for development; else the position last picked on the switch (count.ts), kept in localStorage,
+// and Light the first time. A kept streaming position whose data note was never continued opens on Light
 export type Atlas = "light" | "measured" | "full";
+const ATLAS_STORE = "mw-atlas";
+/** The positions whose data note (count.ts) was read and continued. */
+export const NOTES_STORE = "mw-data-note";
+const stored = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
+function kept(): Atlas {
+  const a = stored(ATLAS_STORE);
+  if (a !== "measured" && a !== "full") return "light";
+  let seen: unknown = [];
+  try { seen = JSON.parse(stored(NOTES_STORE) ?? "[]"); } catch { /* none read */ }
+  return Array.isArray(seen) && seen.includes(a) ? a : "light";
+}
+/** The position to open on next time: the one picked, or Light where streaming failed (the tiles unreadable, the GPU
+ *  lost or out of memory), so a device that cannot stream does not open on it again. */
+export function keepAtlas(a: Atlas) { try { localStorage.setItem(ATLAS_STORE, a); } catch { /* private mode: Light next time */ } }
 const atlasAsked = params.get("atlas");
-export const ATLAS: Atlas = atlasAsked === "measured" || atlasAsked === "full" ? atlasAsked
-  : atlasAsked === null && params.get("stars") === "tiles" ? (params.get("trees")?.split(",").includes("e") ? "full" : "measured") : "light";
+export const ATLAS: Atlas = atlasAsked === "light" || atlasAsked === "measured" || atlasAsked === "full" ? atlasAsked
+  : params.get("stars") === "tiles" ? (params.get("trees")?.split(",").includes("e") ? "full" : "measured") : kept();
 export const TILES = ATLAS !== "light";
 /** Added to /api/card and /api/search: the rows this viewer knows stars by are in tile order. */
 export const ROWS = TILES ? "&rows=tiles" : "";

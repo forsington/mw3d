@@ -2,7 +2,7 @@
 // the stars in view on the GPU as it draws them (SPLAT in main.ts); main.ts reads the count back a few times a second.
 // In all is the drawn run of the file at the distance error set, the menu's count. It sits at the top right, the
 // owner's pick of three (2026-12-23)
-import type { Atlas } from "./tiles";
+import { NOTES_STORE, type Atlas } from "./tiles";
 
 const TIP = "Stars with their centre on the screen, of all the stars drawn at the distance error set in the menu. The faint ones count too: together they are the Milky Way's glow.";
 /** The tip with the tiles (?stars=tiles): in all is every star of the layers shown, loaded or not. */
@@ -16,9 +16,8 @@ const said = (n: number) => n >= 1e9 ? `${(n / 1e9).toFixed(2)} billion` : n >= 
 export type AtlasSwitch = { at: () => Atlas; tips: Record<Atlas, string>; notes: Partial<Record<Atlas, string>>; pick: (a: Atlas) => void };
 const NAMES: [Atlas, string][] = [["light", "Light"], ["measured", "Measured"], ["full", "Full"]];
 // only that a note was read and continued is kept, by position
-const SEEN = "mw-data-note";
-function seen(): Atlas[] { try { return JSON.parse(localStorage.getItem(SEEN) ?? "[]"); } catch { return []; } }
-function see(a: Atlas) { try { localStorage.setItem(SEEN, JSON.stringify([...new Set([...seen(), a])])); } catch { /* private mode: asked again */ } }
+function seen(): Atlas[] { try { return JSON.parse(localStorage.getItem(NOTES_STORE) ?? "[]"); } catch { return []; } }
+function see(a: Atlas) { try { localStorage.setItem(NOTES_STORE, JSON.stringify([...new Set([...seen(), a])])); } catch { /* private mode: asked again */ } }
 
 export function createCount(tip = TIP, sw?: AtlasSwitch) {
   const box = document.createElement("div"); box.id = "count"; box.className = "ui";

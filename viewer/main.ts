@@ -37,7 +37,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { type Atlas, TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
+import { type Atlas, keepAtlas, TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
 import { rangeOf, rangeSvg } from "./range";
@@ -771,8 +771,23 @@ async function main() {
   // #100: ?stars=tiles reads the tiles of the current build, as the cut wants them (tiles.ts)
   const tileBuild = TILES ? await openBuild().catch((e) => { console.error(e); return null; }) : null;
   // the tiles are for today's stars.bin: a build of today's stars has the same count; one of 1.4's two layers says it (#99)
+  // streaming that cannot start falls back to Light, and Light is what opens next time
   if (TILES && (tileBuild?.todayStars ?? tileBuild?.trees[0].index.stars) !== meta.count) {
-    loading.innerHTML = `The stars to stream could not be read. <a href="${location.pathname}?enter">Open the Light atlas</a>`; return;
+    keepAtlas("light");
+    loading.textContent = "The stars to stream could not be read. Opening Light…";
+    const q = new URLSearchParams(location.search); q.delete("atlas"); q.delete("stars"); q.delete("trees"); q.set("enter", "");
+    location.replace(`${location.pathname}?${q.toString().replace(/=(&|$)/g, "$1")}`); return;
+  }
+  if (TILES) {
+    // a GPU lost while streaming reopens on Light; out of memory keeps Light for next time (the page itself goes on)
+    void device.lost.then((info) => {
+      if (info.reason === "destroyed") return;
+      keepAtlas("light");
+      let to = `${location.pathname}?enter`;
+      try { to = addressFor("light"); } catch { /* lost before the view was set up */ }
+      location.replace(to);
+    });
+    device.addEventListener("uncapturederror", (e) => { if ((e as GPUUncapturedErrorEvent).error instanceof GPUOutOfMemoryError) keepAtlas("light"); });
   }
   // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones). The tiles'
   // slabs are 128 MiB at most, so every device binds them
@@ -1772,8 +1787,8 @@ async function main() {
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
   // #119: the stars in view, from the splat pass, read back four times a second without waiting on the GPU
-  // The atlas switch under the counts (the owner, 2026-12-23): Light, Measured, Full (tiles.ts, ATLAS). Every visit opens
-  // on Light, so a phone on mobile data never streams by accident; the position is not remembered. Measured to Full stays
+  // The atlas switch under the counts (the owner, 2026-12-23): Light, Measured, Full (tiles.ts, ATLAS). The first visit
+  // opens on Light, so a phone on mobile data never streams by accident; later ones on the position last picked. Measured to Full stays
   // in this page, the Estimated tree's pages coming in beside the Measured ones'. Every other change is a new page: Light
   // draws stars.bin with none of the streaming engine, and going down from Full frees what the Estimated pages took,
   // which a pool keeps (its slabs only grow). The camera, the star picked and its open sheet go along in the address
@@ -1795,6 +1810,7 @@ async function main() {
   });
   function pickAtlas(a: Atlas) {
     if (a === atlasNow) return;
+    keepAtlas(a);   // the next visit opens on it
     if (pool && atlasNow === "measured" && a === "full" && hasE) {
       pool.setTree("e", true); atlasNow = "full"; updateCertaintyCount();
       const q = new URLSearchParams(location.search); q.delete("stars"); q.delete("trees"); q.set("atlas", "full");
@@ -2898,10 +2914,10 @@ async function main() {
     const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
     const k = (...ks: string[]) => ks.map((x) => `<kbd>${x}</kbd>`).join(" ");
     const rows: [string, string][] = touch
-      ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"]]
+      ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"], ["Light, Measured, Full", "Which stars, under the count. The atlas opens on the last one picked"]]
       : [["Drag", "Look around, or circle the picked star"], ["Wheel", "Move toward the picked star"], [k("W", "A", "S", "D"), "Fly, with Shift for faster"],
         [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("6"), "The six views"],
-        [k("/"), "Search"], [k("Esc"), "Let go"]];
+        [k("/"), "Search"], [k("Esc"), "Let go"], ["Light, Measured, Full", "Which stars, under the count. The atlas opens on the last one picked"]];
     ctlEl.innerHTML = `<button class="x" title="Close">×</button><h4>Controls</h4>` +
       `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>` +
       `<p class="again">Open this again with <b>?</b> in the menu.</p>`;
