@@ -8,7 +8,7 @@
 // of its tile's cube. A tile's pages go in order, and a child comes after its parent's last page. So the cut depends on
 // where the camera is, never on where it looks. The light of the stars left out is carried by the stars drawn in the
 // same octant of a tile (the gain), but no star is lifted past the brightness at which a single star can be told apart
-// (lim): one that can be is shown as bright as it is.
+// (lim, POINT_FROM): one that can be is shown as bright as it is.
 //
 // Pages are fetched as the cut wants them, by byte range, the cut for where the camera is going first. A page that
 // comes in fades in from where its brightest star shows as one step of 255, and one that leaves fades out the same way.
@@ -43,8 +43,15 @@ const SLABS = Math.max(1, Number(params.get("slabs")) || 4);   // the most slabs
 const LINE = Math.max(0, Number(params.get("line")) || 0) * 1048576;   // ?line=5: every fetch shares 5 MiB/s
 const CAP = 64;                            // the largest gain; light past it is spread over the tile, then upward
 const FADE = 1.17;                         // a page's shown light changes by at most this ratio in 1/60 s
-// the brightness, of 255, above which a single star can be told apart: no gain lifts a star past it (?seen= to try)
-export const SEEN = Number(params.get("seen")) || 16;
+// The brightness above which a single star can be told apart, and no gain lifts a star past: where main.ts's STAR_LOOK
+// starts drawing a star as a point, not as light on the four pixels round it. That is its KNEE (0.16, magnitude 7 from
+// the Sun at the Sun's exposure) less the 0.7 in the log of the brightness over which the point blends in, so a lifted
+// star is never a point at all (pagedSplat checks the shader still says so). In the frame's units: flux times exposure
+const KNEE = 0.16;
+export const POINT_FROM = KNEE * Math.exp(-0.7);
+// ?seen=16: the limit as it was before 1.3's look, the brightness at which a star's light in one pixel shows that many
+// of 255, to compare
+const SEEN = Number(params.get("seen")) || 0;
 const NEAR = 1e-6;                         // inside a tile's cube: ranked as if its star were this far off, squared
 
 type V3 = [number, number, number];
@@ -153,7 +160,7 @@ fn liftSeen(e: u32, g: f32, b: f32) -> f32 {
 `;
 function swap(code: string, from: string, to: string, times: number) {
   const n = code.split(from).length - 1;
-  if (n !== times) throw new Error(`tiles: ${n} of ${JSON.stringify(from.trim().slice(0, 40))} in the shader, ${times} expected`);
+  if (n !== times) throw new Error(`The tiles no longer fit the star shader: ${n} of ${JSON.stringify(from.trim().slice(0, 60))} in it, ${times} expected (tiles.ts)`);
   return code.split(from).join(to);
 }
 const STARS_AT = "@group(0) @binding(1) var<storage, read> stars: array<Star>;";
@@ -164,6 +171,9 @@ export const LIGHT_EXTRA = 16;
 /** main.ts's SPLAT, reading through a page list: i is the star's row in tile order, slot its place in the slab. A
  *  star's light is its own times its page's weight, lifted by its octant's gain (lift). */
 export function pagedSplat(code: string) {
+  // the look the limit was taken from (POINT_FROM): if it changes, the limit has to be taken again
+  swap(code, `const KNEE: f32 = ${KNEE};`, "", 1);
+  swap(code, "let point = smoothstep(-0.7, 0.7, log(b / KNEE));", "", 1);
   code = swap(code, STARS_AT, STARS_AT + PAGED, 1);
   code = swap(code, LIGHT_AT, LIGHT_AT + SEEN_GAIN, 1);
   code = swap(code, `
@@ -180,8 +190,8 @@ export function pagedSplat(code: string) {
   let st = stars[slot];
   let gain = gainOf(e, st.pos);`, 1);
   code = swap(code, LIGHT, LIGHT + " * pages[e].weight", 3);
-  code = swap(code, "splat(p, keep * flux * frame.exposure / f32(k), rgb, false,", "splat(p, liftSeen(e, gain, keep * flux * frame.exposure / f32(k)), rgb, false,", 1);
-  return swap(code, "splat(p, keep * flux * frame.exposure, rgb, true, salt);", "splat(p, liftSeen(e, gain, keep * flux * frame.exposure), rgb, true, salt);", 1);
+  code = swap(code, "splat(p, flux * frame.exposure / f32(k), keep,", "splat(p, liftSeen(e, gain, flux * frame.exposure / f32(k)), keep,", 1);
+  return swap(code, "splat(p, flux * frame.exposure, keep, rgb, salt);", "splat(p, liftSeen(e, gain, flux * frame.exposure), keep, rgb, salt);", 1);
 }
 /** main.ts's PICK through a page list: it finds the row in tile order, and weighs a star as it is drawn. */
 export function pagedPick(code: string) {
@@ -225,7 +235,7 @@ export function curve(tone: number): Curve {
   let most = 0;   // the steepest the curve is at or below each point, in steps of 255 per factor of e
   for (let i = 0; i <= NU; i++) { if (i < NU) most = Math.max(most, (at[i + 1] - at[i]) / DU); steep[i] = most; }
   const first = (v: number) => { let i = 0; while (i < NU && at[i] < v) i++; return Math.exp(U0 + i * DU); };
-  return { tone, at, steep, one: first(1), lim: first(SEEN) };
+  return { tone, at, steep, one: first(1), lim: SEEN ? first(SEEN) : POINT_FROM };
 }
 const cell = (u: number) => Math.max(0, Math.min(NU, Math.ceil((u - U0) / DU)));
 

@@ -36,8 +36,6 @@ type Look = {
   certainty: 0 | 1 | 2 | 3;   // 0 light smeared along the line of sight, 1 star drifts through its range, 2 hue, 3 not drawn
   colourStrength: number;     // 1 = true star colours
   sunWhite: boolean;          // white point at the Sun's colour instead of D65
-  glowStart: number;          // display units where a star stops brightening and grows a glow
-  glowSize: number;           // pixels
   exposureMode: "camera" | "control" | "meter" | "camera+slider"; // follows distance from the Sun, a visible control, or metered from the image
   ev: number;                 // exposure offset in stops
   background: [number, number, number];
@@ -54,19 +52,19 @@ const MARKER_NAMES: Record<MarkerKey, string> = {
 const LOOKS: Look[] = [
   {
     key: "A", name: "Photograph", tone: 0, certainty: 0, colourStrength: 1.0, sunWhite: false,
-    glowStart: 0.9, glowSize: 2.2, exposureMode: "camera", ev: 0, background: [0, 0, 0],
+    exposureMode: "camera", ev: 0, background: [0, 0, 0],
     markers: { sun: false, centre: false, rings: false, constellations: false, labels: false, grid: false },
     slider: "line",
   },
   {
     key: "B", name: "Vivid", tone: 1, certainty: 1, colourStrength: 2.6, sunWhite: true,
-    glowStart: 0.5, glowSize: 5.0, exposureMode: "control", ev: 0, background: [0.004, 0.005, 0.012],
+    exposureMode: "control", ev: 0, background: [0.004, 0.005, 0.012],
     markers: { sun: true, centre: true, rings: true, constellations: true, labels: false, grid: false },
     slider: "vertical",
   },
   {
     key: "C", name: "Chart", tone: 2, certainty: 2, colourStrength: 1.0, sunWhite: true,
-    glowStart: 2.0, glowSize: 1.2, exposureMode: "meter", ev: 0, background: [0.043, 0.063, 0.125],
+    exposureMode: "meter", ev: 0, background: [0.043, 0.063, 0.125],
     markers: { sun: true, centre: true, rings: true, constellations: true, labels: true, grid: true },
     slider: "steps",
   },
@@ -74,7 +72,7 @@ const LOOKS: Look[] = [
     // the owner's pick (2026-12-19): A's colours and slider, C's tone curve, exposure follows the camera with a
     // slider to override it, a toggle between true colour and certainty colour, every marker off at the start
     key: "D", name: "Chosen", tone: 2, certainty: 3, colourStrength: 1.0, sunWhite: false,
-    glowStart: 2.0, glowSize: 1.2, exposureMode: "camera+slider", ev: 0, background: [0, 0, 0],
+    exposureMode: "camera+slider", ev: 0, background: [0, 0, 0],
     // markers on at the start (owner, 2026-12-20): the Sun, the galactic centre, distance rings and star names
     markers: { sun: true, centre: true, rings: true, constellations: false, labels: true, grid: false },
     slider: "line",
@@ -173,7 +171,7 @@ struct Frame {
   viewProj: mat4x4f,
   camHigh: vec3f, exposure: f32,
   screen: vec2f, count: u32, row: u32,
-  maxQ: u32, certainty: u32, glowStart: f32, glowSize: f32,
+  maxQ: u32, certainty: u32, pointR: f32, cssPx: f32,   // a star's point: its radius in the screen's pixels (STAR_LOOK); the screen's pixels in a CSS pixel
   time: f32, tone: u32, seed: u32, pad0: u32,
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
@@ -197,8 +195,54 @@ fn starRow(t: u32) -> u32 {
 }
 `;
 
+// ---------- how a star is drawn (#80, take B "Glare", picked by the owner 2026-12-22) ----------
+// A star faint enough to be lost in the crowd (fainter than about magnitude 7 as seen from the camera, at the Sun's
+// exposure) puts its light on the four pixels round it. A brighter one is a point of one small, fixed size, whose
+// brightness follows the star's magnitude on a long scale, and round stars brighter than about magnitude 3 a faint glow
+// as bright lights have to the eye. The two are blended over two magnitudes. The scale is applied to each star before
+// its light is added to the picture, so the faint stars, the crowds that make the Milky Way, the exposure and the maps'
+// tone step are untouched, and the maps and the black holes' sky (the same passes) draw stars the same way.
+// Brightness here is flux times exposure: 0.16 is magnitude 7 from the Sun, 1 magnitude 5, 16 magnitude 2, 380 Sirius.
+const POINT_R = 1.6;      // the point's radius in CSS pixels: its light falls to nothing there
+const POINT_POW = 8;      // the point is (1 - (r / R)^2)^8: about 0.9 CSS pixels wide at half its height, with a long faint foot
+const POINT_FLOOR = 1.9;  // the point is never narrower at half height than this many of the screen's own pixels, or it flickers as it moves
+const STAR_LOOK = /* wgsl */`
+const POINT_POW: f32 = ${POINT_POW};
+const KNEE: f32 = 0.16;        // brightness above which a star is a point on the scale (magnitude 7 from the Sun)
+const WHITE: f32 = 25.0;       // brightness whose point is full white in the middle (about magnitude 1.5)
+const CAP: f32 = 2.0;          // the most light the point's middle pixel gets, 1 being white
+const GLARE: f32 = 1.5;        // the glow's strength at Sirius's brightness
+const GLARE_CORE: f32 = 1.0;   // the glow's core, CSS pixels
+// the light on the pixel under a star's centre: in proportion below the knee, on the magnitude scale above it, white at WHITE
+fn pointPeak(b: f32) -> f32 {
+  let area = 3.14159265 * frame.pointR * frame.pointR / (POINT_POW + 1.0);   // the point's light over its peak
+  if (b <= KNEE) { return b / area; }
+  let slope = log(area / KNEE) / log(WHITE / KNEE);
+  return min(KNEE / area * pow(b / KNEE, slope), CAP);
+}
+// the light in the glow. Nothing to see below about magnitude 3; from there it follows the brightness to the power 0.6,
+// so its reach (the cube root of this) doubles every 6 magnitudes. It levels off at a reach of about 33 CSS pixels (near
+// magnitude -9), the size of the glare the star up close (star.ts) starts with, so the one grows into the other
+fn glareOf(b: f32) -> f32 {
+  let g = GLARE * pow(b / 380.0, 0.6) * b / (b + 10.0);
+  return g / sqrt(1.0 + g * g / (90.0 * 90.0));
+}
+// how far out a glow of this light can be seen, in pixels (to where it adds less than a display step)
+fn glareReach(glare: f32) -> f32 {
+  return pow(glare * GLARE_CORE / (6.2831853 * 0.0004), 0.3333333) * frame.cssPx;
+}
+// a star's light at r pixels from its centre, from its pointPeak and glareOf (worked out once a star, not once a pixel).
+// The glow falls off with the cube of the distance
+fn starLight(peak: f32, glare: f32, r: f32) -> f32 {
+  let q = clamp(r / frame.pointR, 0.0, 1.0);
+  let rho = r / frame.cssPx;
+  return peak * pow(1.0 - q * q, POINT_POW)
+       + glare * GLARE_CORE / (6.2831853 * pow(rho * rho + GLARE_CORE * GLARE_CORE, 1.5));
+}
+`;
+
 // /*map:...*/ marks where maps.ts (#67) puts its lines when stars are coloured by type or singled out; else they are comments
-const SPLAT = COMMON + /* wgsl */`
+const SPLAT = COMMON + STAR_LOOK + /* wgsl */`
 struct Star { pos: vec3f, packed: u32 };
 @group(0) @binding(1) var<storage, read> stars: array<Star>;
 @group(0) @binding(2) var<storage, read_write> light: array<atomic<u32>>;
@@ -239,39 +283,39 @@ fn project(p: vec3f) -> vec3f {   // pixel x, y and w (w <= 0: behind)
   return vec3f(px, clip.w);
 }
 
-// one star's light at one place; b in display units
-fn splat(p: vec3f, b: f32, rgb: vec3f, glow: bool, salt: u32) {
+// one star's light at one place (see STAR_LOOK). b: its brightness; keep: the share of it still drawn here, the sprite
+// pass draws the rest. Faint stars go to the four pixels round them; a star bright enough to be seen by itself is the
+// point and its glow, wide enough not to flicker as it crosses the pixels
+fn splat(p: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
   let s = project(p);
   if (s.z <= 0.0) { return; }
   let margin = 70.0;
   if (s.x < -margin || s.y < -margin || s.x > frame.screen.x + margin || s.y > frame.screen.y + margin) { return; }
-  var core = b;
-  if (glow && b > frame.glowStart) {
-    core = frame.glowStart;
-    let surplus = b - frame.glowStart;
-    let r = min(frame.glowSize * log2(1.0 + surplus / frame.glowStart) + 1.0, 64.0);
-    if (r >= 1.0) {
-      let a = 5.0;
-      let norm = 3.14159265 * r * r / a * (1.0 - exp(-a));
-      let ri = i32(ceil(r));
-      let cx = i32(round(s.x)); let cy = i32(round(s.y));
-      for (var dy = -ri; dy <= ri; dy++) {
-        for (var dx = -ri; dx <= ri; dx++) {
-          let d2 = f32(dx * dx + dy * dy) / (r * r);
-          if (d2 > 1.0) { continue; }
-          addPx(cx + dx, cy + dy, rgb * (surplus * exp(-a * d2) / norm), salt + u32((dy + 64) * 131 + dx) * 3u);
-        }
-      }
-    } else { core = b; }
+  let point = smoothstep(-0.7, 0.7, log(b / KNEE));   // from four pixels to the point, over two magnitudes
+  if (point < 1.0 && s.x >= -1.0 && s.y >= -1.0 && s.x <= frame.screen.x && s.y <= frame.screen.y) {
+    let cell = floor(s.xy); let f = s.xy - cell;
+    let x = i32(cell.x); let y = i32(cell.y);
+    let c = rgb * (min(b, KNEE * 2.1) * keep * (1.0 - point));
+    addPx(x, y, c * (1.0 - f.x) * (1.0 - f.y), salt);
+    addPx(x + 1, y, c * f.x * (1.0 - f.y), salt + 7u);
+    addPx(x, y + 1, c * (1.0 - f.x) * f.y, salt + 13u);
+    addPx(x + 1, y + 1, c * f.x * f.y, salt + 19u);
   }
-  if (s.x < -1.0 || s.y < -1.0 || s.x > frame.screen.x || s.y > frame.screen.y) { return; }
-  let cell = floor(s.xy); let f = s.xy - cell;
-  let x = i32(cell.x); let y = i32(cell.y);
-  let c = rgb * core;
-  addPx(x, y, c * (1.0 - f.x) * (1.0 - f.y), salt);
-  addPx(x + 1, y, c * f.x * (1.0 - f.y), salt + 7u);
-  addPx(x, y + 1, c * (1.0 - f.x) * f.y, salt + 13u);
-  addPx(x + 1, y + 1, c * f.x * f.y, salt + 19u);
+  if (point <= 0.0) { return; }
+  // the glow is drawn out to where it can no longer be seen, and fades to nothing there, so its edge never shows
+  let peak = pointPeak(b); let light = glareOf(b);
+  let glare = min(glareReach(light) * pow(keep, 0.3333333), 64.0);
+  let reach = max(frame.pointR, glare);
+  let lo = vec2i(ceil(s.xy - reach)); let hi = vec2i(floor(s.xy + reach));
+  for (var y = lo.y; y <= hi.y; y++) {
+    for (var x = lo.x; x <= hi.x; x++) {
+      let r = length(vec2f(f32(x), f32(y)) - s.xy);
+      if (r >= reach) { continue; }
+      var L = starLight(peak, light, r) * keep * point;
+      if (r > frame.pointR) { L *= 1.0 - smoothstep(0.6, 1.0, r / glare); }
+      addPx(x, y, rgb * L, salt + u32((y - lo.y) * 131 + (x - lo.x)) * 3u);
+    }
+  }
 }
 
 @compute @workgroup_size(256)
@@ -313,10 +357,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       let rpx = sn / sqrt(1.0 - sn * sn) * frame.background.w * frame.screen.y * 0.5;   // background.w carries 1 / tan(fov / 2)
       let k = atomicAdd(&sprites.count, 1u);
       if (k < 64u) {
-        // the dot's glow radius at this brightness, as splat() would draw it, so the sprite starts the same size
-        let b0 = min(flux0, SPRITE_FLUX) * frame.exposure;   // frozen once the dot is gone, or the glare would swallow the view
-        let gr = select(1.0, min(frame.glowSize * log2(1.0 + (b0 - frame.glowStart) / frame.glowStart) + 1.0, 240.0), b0 > frame.glowStart);
-        sprites.items[k] = Sprite(s.xy, flux0, rpx, rgb, sqrt(r2), w, i, gr, 0.0);
+        sprites.items[k] = Sprite(s.xy, flux0, rpx, rgb, sqrt(r2), w, i, 0.0, 0.0);
         if (w >= 0.999) { return; }
         keep = 1.0 - w;
       }
@@ -339,7 +380,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         let p = st.pos * (dd / d);
         let rc = fromCam(p);
         let flux = fsun * dd * dd / max(dot(rc, rc), 1e-12);
-        splat(p, keep * flux * frame.exposure / f32(k), rgb, false, salt + s * 101u);
+        splat(p, flux * frame.exposure / f32(k), keep, rgb, salt + s * 101u);
       }
       return;
     }
@@ -355,7 +396,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let dp = length(p);
   if (d < 1e-5 && dot(rc, rc) < 1e-14) { return; }   // standing on the Sun
   let flux = select(fsun * dp * dp, pow(10.0, -0.4 * M) * 100.0, d < 1e-5) / max(dot(rc, rc), 1e-12);
-  splat(p, keep * flux * frame.exposure, rgb, true, salt);
+  splat(p, flux * frame.exposure, keep, rgb, salt);
 }
 `;
 
@@ -407,16 +448,27 @@ fn which(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-// ---------- close stars (look follow-up to ticket #9): bloom, spikes, a resolved disc ----------
-const SPRITE = COMMON + /* wgsl */`
+// ---------- close stars (look follow-up to ticket #9): the point and its glow as the splat pass draws them, a resolved disc ----------
+const SPRITE = COMMON + STAR_LOOK + /* wgsl */`
 struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
 struct Sprites { count: u32, share: f32, seen: f32, p2: u32, items: array<Sprite, 64> };   // share, seen: star.ts, for the star it draws
 @group(0) @binding(1) var<storage, read> sprites: Sprites;
 struct VO { @builtin(position) pos: vec4f, @location(0) off: vec2f, @location(1) @interpolate(flat) i: u32 };
 
+// room for the point and its glow (STAR_LOOK), and for the disc
 fn halfSize(sp: Sprite) -> f32 {
-  let k = log2(1.0 + sp.flux / 10.0);
-  return clamp(24.0 + 30.0 * k, 24.0, 900.0) + sp.rpx * 2.5 + sp.p0 * 2.0;
+  let b = sp.flux * frame.exposure;
+  return max(max(frame.pointR, glareReach(glareOf(b))) * 1.9, 6.0 * frame.cssPx) + sp.rpx * 2.5;
+}
+// what the tone pass (the atlas's curve) makes of this light by itself, as it goes to the screen
+fn shown(c: vec3f) -> vec3f {
+  let L = dot(c, vec3f(0.2126, 0.7152, 0.0722));
+  if (L <= 0.0) { return vec3f(0.0); }
+  var o = c * (min(log2(1.0 + 25.0 * L) / log2(26.0), 1.4) / L);
+  let m = max(o.r, max(o.g, o.b));
+  if (m > 1.0) { o = mix(o / m, vec3f(1.0), clamp((m - 1.0) * 0.5, 0.0, 1.0)); }
+  o = clamp(o, vec3f(0.0), vec3f(1.0));
+  return select(1.055 * pow(o, vec3f(1.0 / 2.4)) - 0.055, 12.92 * o, o <= vec3f(0.0031308));
 }
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> VO {
   var o: VO;
@@ -463,34 +515,19 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
   let hs = halfSize(sp);
   let fade = 1.0 - smoothstep(0.55, 1.0, r / hs);          // nothing reaches the quad's edge
   let resolved = smoothstep(0.7, 6.0, sp.rpx);             // the disc and the glare cross over gradually
-  let k0 = 4.0 * log2(1.0 + log2(1.0 + sp.flux / 10.0) / 4.0);   // glare grows ever slower, so a near star never floods the view
-  let k = mix(k0, min(k0, 4.0), resolved);
-  let core = max(max(1.5, min((1.0 + 0.6 * k) * dpr, 14.0 * dpr)), sp.p0 * 0.45);   // never smaller than the dot it takes over from
-  let hot = mix(sp.rgb, vec3f(1.0), 0.55);
-  var I = exp(-r * r / (core * core)) * (1.0 + 0.4 * k) * (1.0 - resolved)
-        + 0.16 * k * exp(-r / (core * 2.5))
-        + 0.035 * k * exp(-r / (core * 9.0));
-  // #69: the star drawn up close takes over here. On the way in it blooms wide, then star.ts carries its glare
+  // #69: the star drawn up close takes over here, and star.ts carries its glare
   var give = 0.0;
   if (sp.id == frame.close) {
     let R = log(max(sp.rpx * sprites.seen / dpr, 1e-9));
     give = smoothstep(log(${TAKE.from}), log(${TAKE.to}), R) * sprites.share;
-    I += sprites.share * smoothstep(log(0.0002), log(${TAKE.from}), R) * 0.045 * k * exp(-r / (core * 12.0));
   }
   if (give >= 1.0) { return vec4f(0.0); }
-  var col = mix(sp.rgb, hot, exp(-r / (core * 2.0))) * I;
-  if (frame.pad0 == 1u) {
-    // lens: four diffraction spikes and a faint halo ring, like a reflector's photograph
-    let a = abs(inp.off);
-    let w = 0.7 * dpr;
-    let len = core * (3.0 + 1.2 * k);
-    let spk = exp(-a.y * a.y / (w * w)) * exp(-a.x / len) + exp(-a.x * a.x / (w * w)) * exp(-a.y / len);
-    col += sp.rgb * 0.3 * k * spk;
-    let q = (r - core * 6.0) / (core * 0.7);
-    col += vec3f(sp.rgb.r * 0.8, sp.rgb.g, sp.rgb.b * 1.2) * exp(-q * q) * 0.03 * k;
-  }
-  col *= fade;
-  var out = vec4f(1.0 - exp(-col), 0.0);
+  // the star is the same shape here as in the splat pass, which still draws its share (1 - w) of the star's light;
+  // this pass adds what is missing from the whole, so the two always make one star
+  let b = sp.flux * frame.exposure;
+  let L = starLight(pointPeak(b), glareOf(b), r);
+  let base = (shown(sp.rgb * L) - shown(sp.rgb * (L * (1.0 - sp.w)))) * fade * (1.0 - resolved);
+  var out = vec4f(base, 0.0);
   if (resolved > 0.0) {
     let R = max(sp.rpx, 0.5);
     let t = frame.time;
@@ -524,9 +561,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       let corona = exp(-h / 0.35) * rays * 0.5;
       let warm = mix(sp.rgb, vec3f(1.0, 0.55, 0.3) * length(sp.rgb), 0.35);   // emission past the edge runs warmer
       let glow = (warm * (spic + prom) * detail + mix(sp.rgb, vec3f(1.0), 0.4) * corona) * resolved;
-      out = vec4f(1.0 - exp(-(col + glow * fade)), 0.0);
-    } else {
-      out = vec4f(1.0 - exp(-col), 0.0);
+      out = vec4f(base + 1.0 - exp(-glow * fade), 0.0);
     }
 
     if (r < R + 1.0) {
@@ -565,7 +600,7 @@ fn rotY(v: vec3f, a: f32) -> vec3f { let c = cos(a); let s = sin(a); return vec3
       out = vec4f(disc * edge + out.rgb * (1.0 - edge), edge);
     }
   }
-  return out * sp.w * (1.0 - give);
+  return out * (1.0 - give);   // the share is in base already; a disc is only ever drawn at w = 1
 }
 `;
 
@@ -743,7 +778,7 @@ async function main() {
   });
   const spriteBG = device.createBindGroup({ layout: spritePipe.getBindGroupLayout(0), entries: [
     { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: spriteBuf } }] });
-  let closeMode = Number(params.get("close") ?? 2); // 0 off, 1 lens, 2 soft (the owner's pick)
+  let closeMode = Number(params.get("close") ?? 2); // 0: the close stars' pass is off; 1 (1.2's lens) and 2 draw them as #80's look does
   let lightBuf: GPUBuffer | null = null;
   let splatBG: GPUBindGroup, meterBG: GPUBindGroup, toneBG: GPUBindGroup;
   let W = 0, H = 0;
@@ -1356,8 +1391,6 @@ async function main() {
       r.append(lab, inp, val); el.append(r);
     };
     row("Exposure (stops)", -6, 6, 0.1, () => look.ev, (v) => { look.ev = v; });
-    row("Glow starts", 0.1, 4, 0.05, () => look.glowStart, (v) => { look.glowStart = v; });
-    row("Glow size", 0.5, 10, 0.1, () => look.glowSize, (v) => { look.glowSize = v; });
     row("Colour strength", 0, 4, 0.05, () => look.colourStrength, (v) => { look.colourStrength = v; uploadColours(); });
     const chk = (name: string, get: () => boolean, set: (v: boolean) => void) => {
       const l = document.createElement("label"); const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = get();
@@ -1425,7 +1458,14 @@ async function main() {
   const circle = (c: V3, r: number, n = 128): V3[] => Array.from({ length: n + 1 }, (_, i) => {
     const a = i / n * 2 * Math.PI; return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a), c[2]] as V3;
   });
-  // ?debug: what the overlay costs, building the ops and painting them (smoothed), and how many ops
+  // ?debug, beside a black hole: how sharply it is traced and whether the GPU has a clock to set that by (without one
+  // the time between frames stands in), how long its trace takes, how often the six pictures of the sky round it are
+  // taken, and what working out the table's line for the camera's distance costs
+  const holeReadout = () => {
+    const n = bh?.near(); if (!n) return "";
+    const s = bh!.stats();
+    return `, ${n.hole.name}: traced at ${s.scale.toFixed(2)} (${s.clock ? `GPU clock, ${s.ms.toFixed(1)} ms` : `no GPU clock, ${s.pace.toFixed(1)} ms a frame`}), ${s.pictures.toFixed(0)} sky pictures/s, light paths ${s.line.toFixed(2)} ms`;
+  };
   const ovlMs = { build: 0, paint: 0, ops: 0 };
   (window as any).mwOverlay = ovlMs;
   const overlayEl = document.getElementById("overlay") as HTMLCanvasElement;
@@ -1697,7 +1737,9 @@ async function main() {
     fu[23] = gx * 256;
     fu[24] = pool ? 255 : qFromRel(relFromSlider(sliderPos));   // #100: the tiles' gains count every star, so none is hidden
     fu[25] = certainty;
-    ff[26] = look.glowStart; ff[27] = look.glowSize;
+    // a star's point (STAR_LOOK): as wide in CSS pixels on every screen, and never so narrow in the screen's own pixels
+    // that it flickers as it moves across them
+    { const dpr = window.devicePixelRatio || 1; ff[26] = Math.max(POINT_R * dpr, POINT_FLOOR / 2 / Math.sqrt(1 - 0.5 ** (1 / POINT_POW))); ff[27] = dpr; }
     ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1 / Math.tan(cam.fov / 2);
     // the .w slots carry the camera position's low part (cam.pos - camHigh): far from the Sun a float32 step is
@@ -1770,7 +1812,7 @@ async function main() {
     if (frameN % 15 === 0) {
       const avg = intervals.reduce((a, b) => a + b, 0) / intervals.length;
       const worst = Math.max(...intervals);
-      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)`;
+      perf.textContent = `${(1000 / avg).toFixed(0)} fps, worst frame ${worst.toFixed(0)} ms` + (hasTs ? `, GPU ${gpuMs.toFixed(1)} ms` : "") + `  ${(loaded / 1e6).toFixed(1)}M loaded${budget.limit < loaded ? `, ${(budget.limit / 1e6).toFixed(2)}M drawn` : ""}, exposure ${(params.get("exp") ? Number(params.get("exp")) : exposure).toPrecision(3)}, overlay ${ovlMs.build.toFixed(1)} + ${ovlMs.paint.toFixed(1)} ms (${ovlMs.ops} ops)` + holeReadout();
       speedo.setDistance(...(bh!.where() ?? whereText(len3(cam.pos))));
     }
     frameN++;
@@ -1868,15 +1910,16 @@ async function main() {
     const iau = names.find((n) => n.source.startsWith("IAU"));
     const bayer = names.filter((n) => n.source.includes("Table 4"));
     const informal = names.filter((n) => n.source.includes("Table 6") && n.label !== iau?.label);
+    const variable = names.filter((n) => n.source.includes("Table 5")); // R Dor: its name as a variable star
     const gaia = r.catalogue === "Gaia DR4";
     const id = gaia ? `Gaia DR4 ${r.source_id}` : `HIP ${r.hip}`;
-    const title = iau?.label ?? bayer[0]?.label ?? informal[0]?.label ?? id;
+    const title = iau?.label ?? bayer[0]?.label ?? informal[0]?.label ?? variable[0]?.label ?? id;
     const plx = r.parallax_used as number;
     const allowed = (r.parallax_allowed_error ?? (r.allowed_relative_error * plx)) as number;
     const rel = allowed / plx;
     const d = r.distance_pc as number;
     const near = 1000 / (plx + allowed), far = allowed < plx ? 1000 / (plx - allowed) : Infinity;
-    const others = [...(iau ? bayer : bayer.slice(1)), ...informal].map((n) => n.label);
+    const others = [...(iau ? bayer : bayer.slice(1)), ...informal, ...variable.filter((n) => n.label !== title)].map((n) => n.label);
     if (gaia && r.hip) others.push(`HIP ${r.hip}`);
     if (!gaia && r.source_id) others.push(`Gaia DR4 ${r.source_id}`);
     if (r.hip_hd) others.push(`HD ${r.hip_hd}`);
@@ -2019,6 +2062,8 @@ async function main() {
   const lumOf = (absV: number) => Math.pow(10, -0.4 * (absV - 4.83));
   const lumStr = (L: number) => L >= 100 ? `${sig(L, 2)} × Sun` : L >= 1 ? `${L.toFixed(1)} × Sun` : `${sig(L, 2)} × Sun`;
 
+  // the fly-to button: one markup for the small card, the Sun's card and the star sheet (#84)
+  const FLY_BTN = `<button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button>`;
   function tagD(r: Rec) {
     const f = facts(r), g = rangeOf(r);
     const L = starSize(r, T_of, f.rel).L;
@@ -2031,17 +2076,17 @@ async function main() {
       <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
       <div class="t2">${lumStr(L)}</div>
       <div class="t2 dimmer">${esc(r.catalogue)}${g?.estimated && r.estimate_from === "bailer_jones" ? ", distance from Bailer-Jones 2021" : ""}</div>
-      <div class="tagbtns"><button class="more">More</button><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
+      <div class="tagbtns"><button class="more">More</button>${FLY_BTN}</div>`;
   }
 
   let sheetRow = -1;
-  const starSheet = createSheet({ facts, published, provenance, derived, esc, num, sig, lyOf, pctStr, swatch, T_of, R0 });
+  const starSheet = createSheet({ facts, published, provenance, derived, esc, num, sig, lyOf, pctStr, swatch, T_of, R0, fly: FLY_BTN });
   const SUN_REC = { sun: true };
   function sunTag() {
     return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
       <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
       <div class="t2">5,772 K, absolute V 4.83</div>
-      <div class="tagbtns"><button class="fly" title="Fly to it (or double-click the star)"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/><path d="M8 0v3M8 13v3M0 8h3M13 8h3"/></svg></button></div>`;
+      <div class="tagbtns"><button class="more">More</button>${FLY_BTN}</div>`;
   }
 
   // one tooltip for everything that carries data-tip, SVG parts included
@@ -2104,19 +2149,21 @@ async function main() {
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
-    if (r.sun) { tagEl.className = "ui"; tagEl.innerHTML = sunTag(); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard); return; }
-    if (cardLook.key === "D") {
+    // the Sun has the same card and sheet in every look (#88)
+    if (r.sun || cardLook.key === "D") {
       if (more) {
-        cardEl.className = "ui sheet"; cardEl.innerHTML = starSheet.html(r);
+        cardEl.className = "ui sheet"; cardEl.innerHTML = r.sun ? starSheet.sunHtml(ZSUN) : starSheet.html(r);
+        starSheet.wire(cardEl);
         if (sheetRow !== selected.row) { cardEl.scrollTop = 0; sheetRow = selected.row; }   // a new star opens at its top
       }
-      else { tagEl.className = "ui"; tagEl.innerHTML = tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
+      else { tagEl.className = "ui"; tagEl.innerHTML = r.sun ? sunTag() : tagD(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
     } else if (cardLook.key === "A") { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, false); }
     else if (cardLook.key === "B") {
       if (more) { cardEl.className = "ui sheet"; cardEl.innerHTML = sheet(r, true); }
       else { tagEl.className = "ui"; tagEl.innerHTML = tag(r); tagEl.querySelector<HTMLButtonElement>(".more")!.onclick = () => { more = true; renderCard(); if (selected && Number.isFinite(selected.pos[0])) nudgeIntoView(selected.pos); }; }
     } else { cardEl.className = "ui story"; cardEl.innerHTML = story(r); }
     cardEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
+    cardEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected);
     tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected);
     tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard);
     document.body.classList.toggle("sheet-open", cardEl.classList.contains("sheet"));
@@ -2261,6 +2308,7 @@ async function main() {
   // from a mark to a warped point to the whole thing over the last six powers of ten
   function flyToHole(target: V3): boolean {
     const from = off(target), toRel = bh?.arrive(target, from); if (!toRel) return false;
+    bh!.ahead(target, canvas.width, canvas.height);
     anim = null;
     const dT = len3(from), ahead = mul3(forward(), dT < 0.05 ? dT : Math.max(1, dT));
     const decades = Math.abs(Math.log10(dT / len3(toRel)));

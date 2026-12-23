@@ -13,7 +13,9 @@ imports open_atlas() from here.
 
 First run builds data/look/cards/ (the stars with a row column, small row groups, so one row
 reads fast) and data/look/names.json from the lists in data/look/sources (fetched if missing):
-the IAU Catalog of Star Names (exopla.net page) and Hipparcos Tables 2, 4 and 6 (VizieR, CfA mirror).
+the IAU Catalog of Star Names (exopla.net page) and Hipparcos Tables 2, 4, 5 and 6 (VizieR, CfA mirror).
+names.json is not rebuilt when a source or this file changes:  uv run ../viewer/cards.py --names  rebuilds it,
+and a running card server reads it once, at its start.
 Row order must match export.py: stars.parquet in file order, nothing else (the naked-eye stars are
 in that file since ticket #15).
 """
@@ -43,6 +45,7 @@ STARS = DATA / "stars" / "stars.parquet"
 EXTRA = DATA / "stars" / "naked_eye_unmeasured.parquet"  # only for why a naked-eye star is not drawn
 SUMMARY = DATA / "stars" / "summary.json"
 QUERY_MAX = 100  # characters of a search; longer is refused
+CANDIDATES = 3000  # names ranked for one search: more than any one letter matches (v: 2,375), so Vega is not cut for its place in the alphabet
 CARDS = LOOK / "cards"  # a folder of parquet files
 NAMES = LOOK / "names.json"
 PORT = int(os.environ.get("ATLAS_CARDS_PORT") or 5178)
@@ -52,6 +55,7 @@ URLS = {
     "iau-csn.html": "https://exopla.net/star-names/modern-iau-star-names/",
     "ident2.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident2.doc.gz",
     "ident4.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident4.doc.gz",
+    "ident5.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident5.doc.gz",
     "ident6.doc.gz": "https://vizier.cfa.harvard.edu/ftp/cats/I/239/version_cd/tables/ident6.doc.gz",
 }
 
@@ -178,6 +182,16 @@ def bayer(desig: str):
     return label, long, keys
 
 
+def variable(desig: str):
+    """'R_Dor' -> ('R Dor', 'R Doradus'); 'LMC_V213' -> ('LMC V213', None). None for anything else."""
+    m = re.fullmatch(r"([A-Z]{1,2}|V\d+)_([A-Za-z]{3})", desig)
+    if m and m[2].lower() in CONSTELLATIONS:
+        con = CONSTELLATIONS[m[2].lower()]
+        return f"{m[1]} {con[0]}", f"{m[1]} {con[2]}"
+    m = re.fullmatch(r"([LS]MC)_(V\d+)", desig)
+    return (f"{m[1]} {m[2]}", None) if m else None
+
+
 def build_names():
     fetch_sources()
     p = _Table()
@@ -204,6 +218,17 @@ def build_names():
         label, long, keys = b
         entries.append({"label": label, "long": long, "hip": int(hip), "source": "Hipparcos Catalogue, Table 4 (Bayer and Flamsteed)",
                         "id": desig, "keys": sorted(keys)})
+    # the names of variable stars: R Doradus, RR Lyrae, V645 Centauri. A Bayer letter in this table is left to Table 4
+    have = {(e["label"], e["hip"]) for e in entries}
+    for desig, hip in read_ident("ident5.doc.gz"):
+        v = variable(desig)
+        if not v or not hip.isdigit():
+            bad += not bayer(desig)
+            continue
+        label, long = v
+        if (label, int(hip)) not in have:  # 'P Cyg' is in both tables
+            entries.append({"label": label, "long": long, "hip": int(hip), "source": "Hipparcos Catalogue, Table 5 (variable star names)",
+                            "id": desig, "keys": [norm(label)]})
     NAMES.write_text(json.dumps(entries, ensure_ascii=False))
     print(f"{len(entries):,} names, {bad} designations not read")
 
@@ -414,7 +439,7 @@ def open_atlas(memory_limit="6GB", threads=None):
         seen, cand = set(), []
         for v in variants:
             i = bisect.bisect_left(key_index, (v,))
-            while i < len(key_index) and key_index[i][0].startswith(v) and len(cand) < 400:
+            while i < len(key_index) and key_index[i][0].startswith(v) and len(cand) < CANDIDATES:
                 key, e = key_index[i]
                 ident = (e.get("hip"), e["label"])
                 if ident not in seen:
