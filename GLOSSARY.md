@@ -43,11 +43,11 @@ A placement whose distance comes from a measurement good enough to trust by itse
 _Avoid_: Good star, clean star, high quality, verified
 
 **Uncertain placement**:
-A placement from a parallax alone whose error is too large to trust by itself. The atlas does not draw it as such: a naked-eye star placed this way (Betelgeuse, Rigel) stays in the Measured layer, its range showing how wide it is; any other star is drawn at its estimated placement in the Estimated layer, or not at all.
+A placement from a parallax alone whose error is too large to trust by itself. The atlas draws it only for a naked-eye star, and only when the allowed error is smaller than the parallax, so its range has a far end (Betelgeuse, Rigel, Alnilam, R CrB): it stays in the Measured layer, labelled uncertain, its range showing how wide it is. A naked-eye star whose range has no far end is drawn at its estimated placement instead, still in the Measured layer, labelled estimated; one with no estimate either is not drawn. Any other star is drawn at its estimated placement in the Estimated layer, or not at all. For a Hipparcos star the better of its two records is used: the one that passes the bar, else the one whose parallax is the larger multiple of its allowed error.
 _Avoid_: Estimated, approximate, guessed
 
 **Layer**:
-The stars of one kind of placement, switched on and off as a whole. **Measured** holds the measured placements and the naked-eye stars of uncertain placement, and is what the atlas opens on; **Estimated** holds the estimated placements, and the visitor adds it. Each is its own tree of tiles.
+The stars of one kind of placement, switched on and off as a whole. **Measured** holds the measured placements and the naked-eye stars that miss the bar, at their estimated or uncertain placement and labelled so, and is what the atlas opens on; **Estimated** holds the estimated placements, and the visitor adds it. Each is its own tree of tiles.
 _Avoid_: Tier, level, dataset, Verified
 
 **Estimated placement**:

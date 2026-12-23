@@ -87,6 +87,42 @@ def placement_kind(measured, corrected_parallax, estimate_pc):
     return np.where(np.asarray(measured, bool), MEASURED, np.where(estimated, ESTIMATED, LEFT_OUT)).astype(np.uint8)
 
 
+UNCERTAIN = 2                       # naked_eye_kind's third answer: placed by a parallax that misses the bar
+UNCERTAIN_LIMIT = 1.0               # #99 far stars: an uncertain placement's allowed error is below this share of its parallax
+
+
+def better_record(gaia_measured, gaia_ratio, hip_measured, hip_ratio):
+    """#99 far stars. Which record a Hipparcos star is drawn from: 'gaia', 'hipparcos' or 'neither'. A record with a
+    measured placement wins over one without; then the record whose parallax is the larger multiple of its allowed error
+    (Gaia's parallax corrected for its bias first; Hipparcos' error doubled). A ratio is NaN where the record has no
+    positive parallax: that record cannot be drawn. Before, the smaller allowed error won, whatever the parallax: R CrB
+    was drawn from Hipparcos' 0.04 +- 0.74 mas, 25 kpc away."""
+    gm, hm = np.asarray(gaia_measured, bool), np.asarray(hip_measured, bool)
+    g, h = np.asarray(gaia_ratio, float), np.asarray(hip_ratio, float)
+    with np.errstate(invalid="ignore"):
+        g_ok, h_ok = np.isfinite(g) & (g > 0), np.isfinite(h) & (h > 0)
+        gaia = np.where(gm != hm, gm, g_ok & (~h_ok | (g >= h)))   # ties go to Gaia, as before
+    return np.where(gaia & (g_ok | gm), "gaia", np.where(h_ok | hm, "hipparcos", np.where(g_ok, "gaia", "neither")))
+
+
+def naked_eye_kind(measured, relative_error, estimate_pc):
+    """#99 far stars. Where a naked-eye star (V below 6.5) is placed, from its drawn record (better_record). MEASURED:
+    the record passes the bar. UNCERTAIN: it does not, but its allowed error is smaller than its parallax, so its
+    distance range has a far end: placed at 1000 / parallax and labelled uncertain, its range drawn (Betelgeuse 25,
+    Alnilam 55, R CrB 43 percent). ESTIMATED: its range has no far end, and Bailer-Jones gives an estimate: placed there,
+    labelled an estimate. LEFT_OUT: neither: a star whose distance has no far limit is not drawn at a guess (R CrB's
+    Hipparcos record alone, 0.04 +- 0.74 mas, put it at 25 kpc); the naked-eye list names it, and its card says why.
+    The star's own parallax goes before the estimate because Bailer-Jones' photogeometric distances, made for ordinary
+    stars, misplace the luminous ones the naked eye sees: mu1 Sco (parallax 754 ly) at 5,500 ly, mu Cep (4,200) at
+    12,200, S Mon (920; its cluster is some 2,400) at 13,700."""
+    with np.errstate(invalid="ignore"):
+        rel, est = np.asarray(relative_error, float), np.asarray(estimate_pc, float)
+        estimated = np.isfinite(est) & (est > 0)
+        bounded = np.isfinite(rel) & (rel > 0) & (rel < UNCERTAIN_LIMIT)
+    return np.where(np.asarray(measured, bool), MEASURED,
+                    np.where(bounded, UNCERTAIN, np.where(estimated, ESTIMATED, LEFT_OUT))).astype(np.uint8)
+
+
 def propagate(ra, dec, pmra, pmdec, years=HIP_TO_DR4_YEARS):
     """Step 0 (Hipparcos rows only). Move a position along its proper motion (mas/yr) by `years`."""
     ra2 = ra + pmra * years / 3.6e6 / np.cos(np.radians(dec))
