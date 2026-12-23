@@ -18,7 +18,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { TILES, ROWS, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
+import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
 import { rangeOf, rangeSvg } from "./range";
@@ -734,11 +734,13 @@ async function main() {
   const IN_FILE = meta.count, N = tileBuild ? IN_FILE : starsThatFit(device.limits, IN_FILE);
   // #100: with the tiles the budget steers the cut; without a GPU clock, frames that come at the screen's own pace
   // (30 a second on some) are not taken for late ones (see budget.ts). ?cap=<stars> caps it, for the checks
-  const budget = createDrawBudget(N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined, { screen: !!tileBuild });
+  // with tiles, one budget for every tree's stars (#99)
+  const budget = createDrawBudget(tileBuild ? tileBuild.trees.reduce((n, t) => n + t.index.stars, 0) : N, hasTs && params.get("timing") !== "frames", budgetParam > 0 ? budgetParam : undefined, { screen: !!tileBuild });
   let starCap = tileBuild && Number(params.get("cap")) > 0 ? Number(params.get("cap")) : Infinity;
   const starBuf = device.createBuffer({ size: tileBuild ? 16 : (N + 1) * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   // the Sun, last: not catalogued, drawn so it can be seen and clicked (absolute V 4.83, BP-RP 0.82, sure)
-  const SUN_ROW = N;
+  // the Sun's row is the one after the last star's: with tiles, after every tree's (#99: e's rows follow v's)
+  const SUN_ROW = tileBuild ? Math.max(...tileBuild.trees.map((t) => t.index.firstRow + t.index.stars)) : N;
   const sunRec = new ArrayBuffer(16); new Float32Array(sunRec, 0, 3).set([0, 0, 0]); new Uint32Array(sunRec, 12, 1)[0] = 19830 | (65 << 16);
   if (!tileBuild) device.queue.writeBuffer(starBuf, N * 16, sunRec);
   const pool = tileBuild ? createPool(device, tileBuild, sunRec, SUN_ROW) : null;
@@ -752,9 +754,11 @@ async function main() {
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
   if (hasTs) {
-    tsQuery = device.createQuerySet({ type: "timestamp", count: 6 });   // the frame; the maps' pass; the kept picture's pass (#100)
-    tsResolve = device.createBuffer({ size: 48, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-    tsRead = device.createBuffer({ size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    // the frame; the maps' pass; the kept picture's pass (#100); the end of the stars' pass and the start of the tone
+    // pass, so the checks can tell the passes' own time from time between them
+    tsQuery = device.createQuerySet({ type: "timestamp", count: 8 });
+    tsResolve = device.createBuffer({ size: 64, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    tsRead = device.createBuffer({ size: 64, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   }
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
@@ -1625,6 +1629,10 @@ async function main() {
   let mapNeutral = false;   // #100: the maps' light is drawn without colour (lightmap.ts)
   let mapsOn = params.get("maps") !== "0";   // ?maps=0: the stars alone, to compare
   const gpuTimes: number[] = [], mapTimes: number[] = [];
+  // for the checks: each frame's CPU parts (frame number, start, the frame's ms; before the writes, the pool's update
+  // among it; the writes; the encoding and submit), and each timed frame's GPU ms by frame number (frame number, first to
+  // last timestamp, kept picture, maps, the stars' pass, the tone pass)
+  const cpuParts: number[][] = [], gpuLog: number[][] = [];
   let gpuSeen = 0;   // frames timed since the page opened   // mapTimes: the maps' pass of those frames (lightmap.ts)
   let sumAsked: ((s: { light: number[]; lit: number; drawn: number }) => void) | null = null;
   function sumLight(enc: GPUCommandEncoder) {
@@ -1710,6 +1718,7 @@ async function main() {
   let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
 
   function frame(now: number) {
+    const c0 = performance.now(), fid = frameN;
     resize();
     const dt = Math.min(0.1, (now - lastT) / 1000);
     intervals.push(now - lastT); if (intervals.length > 60) intervals.shift();
@@ -1763,7 +1772,7 @@ async function main() {
     if (pool) {
       budget.frame(now, intervals[intervals.length - 1], shown, !pool.opened);
       rest = { pos: [...cam.pos], r: [...r], u: [...u], f: [...f], tanY: Math.tan(cam.fov / 2), W, H, exposure: ff[19], dt, limit: Math.min(budget.limit, starCap), budgetMs: budget.budget,
-        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box}`,
+        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box} ${pool.treesOn.join()}`,
         // no kept picture near a black hole (its own pictures of the sky sharpen at rest), with a star-type map on, or
         // in a look whose stars move every frame
         allowed: !bh!.near() && !maps!.state.on && maps!.state.box === null && certainty !== 1 };
@@ -1788,18 +1797,22 @@ async function main() {
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
+    const c1 = performance.now();
     device.queue.writeBuffer(frameBuf, 0, fdata);
     pool?.flush();
+    const c2 = performance.now();
 
     star!.update(ff[28]); solar!.update();
     const enc = device.createCommandEncoder();
+    // #100: the frame's changes to the maps' cells (lightmap.ts), before anything draws them
+    if (lightMap) { lightMap.dt = dt; lightMap.apply(enc); }
     maps!.begin(enc, W, H, lightBuf!);
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
     enc.clearBuffer(spriteBuf, 0, 4);   // the count; star.ts writes the two after it
     // #76: near a black hole the frame's stars are the sky its light bends round, drawn aside first
     const aside = bh!.begin(enc, fdata, gx, gy, W, H);
-    const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
+    const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 6 } } : {});
     if (pool) { if (!maps!.splat(cp)) pool.dispatch(cp, splatPipeT!, splatGroupT); }   // a map's pass dispatches itself over the slabs
     else {
       if (!maps!.splat(cp)) { cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); }
@@ -1835,7 +1848,7 @@ async function main() {
     star!.encode(enc);
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: aside ?? ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
-      ...(tsQuery ? { timestampWrites: { querySet: tsQuery, endOfPassWriteIndex: 1 } } : {}),
+      ...(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 7, endOfPassWriteIndex: 1 } } : {}),
     });
     if (!maps!.tone(rp)) { rp.setPipeline(tonePipe); rp.setBindGroup(0, toneBG); rp.draw(3); }
     if (closeMode) { rp.setPipeline(spritePipe); rp.setBindGroup(0, spriteBG); rp.draw(6, 64); }
@@ -1848,8 +1861,9 @@ async function main() {
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
     const doTs = tsQuery && !tsBusy;
-    if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 6, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 48); }
+    if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 8, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 64); }
     device.queue.submit([enc.finish()]);
+    const c3 = performance.now();
     if (picked) readPick();
     if (summing) summing();
     if (viewing) viewing();
@@ -1872,12 +1886,19 @@ async function main() {
         const ms = Number(t[1] - t[0]) / 1e6;
         // the kept picture's pass is timed apart: the budget sees the frame without it, as it would draw at no rest
         const km = keeping && t[5] > t[4] ? Number(t[5] - t[4]) / 1e6 : 0;
-        if (ms > 0 && ms < 1000) {
-          gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms - km); gpuTimes.push(ms); gpuSeen++; if (gpuTimes.length > 1000) gpuTimes.shift();
-          if (keeping) { still!.timing(km, ms - km); keptTimes.push(km); if (keptTimes.length > 1000) keptTimes.shift(); }
-        }
+        // and only the time the frame's own passes ran: on a GPU other programs share, a frame's first and last
+        // timestamps can be tens of ms apart while its passes took a few (#100: lone frames of 10 to 76 ms, between the
+        // passes, with the frames still coming at the screen's pace). The passes' own times overlap a little, so their
+        // sum is the larger in a frame nothing came between
+        const d = (a: number, b: number) => t[b] > t[a] ? Number(t[b] - t[a]) / 1e6 : 0;
         const mm = Number(t[3] - t[2]) / 1e6;
+        const own = d(0, 6) + km + (mapping && mm > 0 && mm < 1000 ? mm : 0) + d(7, 1);
+        if (ms > 0 && ms < 1000) {
+          gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample((own > 0 ? Math.min(ms, own) : ms) - km); gpuTimes.push(ms); gpuSeen++; if (gpuTimes.length > 1000) gpuTimes.shift();
+          if (keeping) { still!.timing(km, (own > 0 ? Math.min(ms, own) : ms) - km); keptTimes.push(km); if (keptTimes.length > 1000) keptTimes.shift(); }
+        }
         if (mapping && mm > 0 && mm < 1000) { mapTimes.push(mm); if (mapTimes.length > 1000) mapTimes.shift(); }
+        gpuLog.push([fid, ms, km, mapping ? mm : 0, d(0, 6), d(7, 1)]); if (gpuLog.length > 2000) gpuLog.shift();
       });
     }
 
@@ -1890,6 +1911,7 @@ async function main() {
       speedo.setDistance(...(bh!.where() ?? whereText(len3(cam.pos))));
     }
     frameN++;
+    cpuParts.push([fid, c0, performance.now() - c0, c1 - c0, c2 - c1, c3 - c2]); if (cpuParts.length > 2000) cpuParts.shift();
     requestAnimationFrame(frame);
   }
 
@@ -2223,6 +2245,7 @@ async function main() {
     const r = selected.rec;
     if (!r) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">Reading the record…</div>`; return; }
     if (r.error) { tagEl.className = "ui"; tagEl.innerHTML = `<div class="t2">${esc(r.error)}</div>`; return; }
+    if (r.treeOnly) { tagEl.className = "ui"; tagEl.innerHTML = treeTag(r); tagEl.querySelector<HTMLButtonElement>(".fly")?.addEventListener("click", flyToSelected); tagEl.querySelector<HTMLButtonElement>(".x")?.addEventListener("click", closeCard); return; }
     // the Sun has the same card and sheet in every look (#88)
     if (r.sun || cardLook.key === "D") {
       if (more) {
@@ -2296,7 +2319,18 @@ async function main() {
     selected = { row, pos: [NaN, NaN, NaN], rec: null }; more = false;
     renderCard();
     let res: Response, rec: Rec;
-    try { res = await fetch(`/api/card?row=${row}${ROWS}`); rec = await res.json(); }
+    // a star of a tree past v (#99: the Estimated layer) has no row in the cards' file: its card is read from its record
+    const tree = pool?.treeOf(row) ?? "v";
+    if (tree !== "v") {
+      const got = await treeCard(row, tree);
+      if (selected?.row !== row) return;
+      selected.rec = got;
+      if (!got.error) selected.pos = [got.x, got.y, got.z];
+      renderCard();
+      if (!got.error && (then === "jump" || flyWhenReady)) flyToSelected(); else if (!got.error && !flight?.move) faceSelected();
+      return;
+    }
+    try { res = await fetch(`/api/card?row=${row}${ROWS}`); rec = await res.json(); if (TILES && res.ok) rec.tree = TREE_NAMES.v; }
     catch (e) {
       // a record that cannot be read must say so, not hang on "Reading the record"
       if (selected?.row !== row) return;
@@ -2311,6 +2345,31 @@ async function main() {
     if ((then === "jump" || flyWhenReady) && res.ok) flyToSelected();
     // a late record (the second click of a double-click asks again) must not swap a flight already under way for a turn
     else if (res.ok && !flight?.move) faceSelected();
+  }
+
+  /** A star's short card from its record on the GPU, where the build gives no card for it yet: its tree, place,
+   *  distance and absolute magnitude. #99's short-card records will add its Gaia id, range and archive link. */
+  async function treeCard(row: number, tree: string): Promise<Rec> {
+    const at = pool!.locate(row);
+    if (!at) return { catalogue: "?", tree: TREE_NAMES[tree] ?? tree, error: `This ${(TREE_NAMES[tree] ?? tree).toLowerCase()} star's record is not here now.` };
+    const rd = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = device.createCommandEncoder();
+    enc.copyBufferToBuffer(at[0], at[1], rd, 0, 16);
+    device.queue.submit([enc.finish()]);
+    await rd.mapAsync(GPUMapMode.READ);
+    const v = new DataView(rd.getMappedRange().slice(0));
+    rd.unmap(); rd.destroy();
+    const x = v.getFloat32(0, true), y = v.getFloat32(4, true), z = v.getFloat32(8, true), p = v.getUint32(12, true);
+    return { treeOnly: true, tree: TREE_NAMES[tree] ?? tree, x, y, z, dist: Math.hypot(x, y, z), abs_mag: (p & 0xffff) / 1000 - 15,
+      colour_byte: (p >>> 16) & 255, catalogue: `Tree ${tree}` };
+  }
+  function treeTag(r: Rec) {
+    return `<button class="x" title="Close">×</button><div class="t1"><b>A star of the ${esc(r.tree)} layer</b></div>
+      <div class="t2 kind est">${esc(r.tree)}</div>
+      <div class="t2">${lyOf(r.dist)} ly</div>
+      <div class="t2">absolute magnitude ${num(r.abs_mag, 1)}</div>
+      <div class="t2 dimmer">${esc(r.catalogue)}, no card yet</div>
+      <div class="tagbtns">${FLY_BTN}</div>`;
   }
 
   function widenTarget(row: number): number | null {
@@ -2766,7 +2825,7 @@ async function main() {
   setTimeout(buildPlaces, 1500);
 
   (window as any).mw = { get still() { return still; }, get keptTimes() { return keptTimes; }, get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
-    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: (crops?: number[][], cropsOnly = false) => new Promise((r) => { pictureCrops = crops ?? []; pictureOnly = cropsOnly; pictureAsked = r; }), get gpuSeen() { return gpuSeen; }, get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: (crops?: number[][], cropsOnly = false) => new Promise((r) => { pictureCrops = crops ?? []; pictureOnly = cropsOnly; pictureAsked = r; }), get gpuSeen() { return gpuSeen; }, cpuParts, gpuLog, setTree: (name: string, yes: boolean) => pool?.setTree(name, yes), get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   // #100: ?flight=check, the scripted flight (with ?stars=tiles): open at the Sun and wait for its cut, then fly to a
   // star about 1,000 pc off, to the Galaxy view, and back. Per leg: late (when the flight ends, how bright the
   // brightest star of a page the cut wants and has not got should show, of 255), fading (the most a star of a page

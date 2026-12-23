@@ -98,6 +98,8 @@ def test_tiles():
         (d / "tiles.json").write_text(json.dumps({"build": b.name}))
         (b / "v" / "r05.bin").write_bytes(bytes(range(64)))
         (b / "v" / "index.bin").write_bytes(b"MWTI")
+        (b / "e").mkdir()
+        (b / "e" / "r3.t").write_bytes(bytes(8))             # a second tree's files (#99)
         to_file = [3, 0, 4, 1, 2]                           # tile order -> stars.bin
         to_tile = [to_file.index(r) for r in range(5)]
         (b / "rows" / "to-file.bin").write_bytes(struct.pack("<5I", *to_file))
@@ -133,6 +135,7 @@ def test_tiles():
             r, body = get(f"/tiles/{b.name}/v/r05.bin", Range="bytes=16-31")
             assert (r.status, body, r.headers["Cache-Control"]) == (206, bytes(range(16, 32)), "public, max-age=31536000, immutable")
             assert get(f"/tiles/{b.name}/v/index.bin")[0].status == 200
+            assert get(f"/tiles/{b.name}/e/r3.t")[0].status == 200
             for bad in (f"/tiles/{b.name}/rows/to-file.bin", f"/tiles/{b.name}/v/../rows/to-file.bin", f"/tiles/{b.name}/build.json",
                         "/tiles/stars-x/v/r.bin", f"/tiles/{b.name}/v/r8.bin", f"/tiles/{b.name}/v/r9.bin"):
                 assert get(bad)[0].status == 404, bad
