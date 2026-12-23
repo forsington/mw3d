@@ -2,6 +2,12 @@
 
 What changed in each release of the Milky Way Atlas, newest first. Plans for each release are in [`releases/`](releases/).
 
+## 1.4 (unreleased)
+
+### Changed
+
+- **Exposure keeps rising as you pull out,** to the top of its slider 100,000 light-years from the Sun. It used to stop rising about 50,000 light-years out, a little more than half as bright as it is there now.
+
 ## 1.3 (unreleased)
 
 ### New
