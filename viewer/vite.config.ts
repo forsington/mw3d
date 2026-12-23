@@ -17,6 +17,9 @@ const api = process.env.ATLAS_API ?? "http://127.0.0.1:5178";
 const here = fileURLToPath(new URL(".", import.meta.url));
 // every page in viewer/ is built: index.html (the landing page and the atlas), credits.html and any added later
 const pages = Object.fromEntries(readdirSync(here).filter((f) => f.endsWith(".html")).map((f) => [f.slice(0, -5), here + f]));
+// ticket #89: browsers ask for /favicon.ico, and phones for /apple-touch-icon.png, whether or not a page links them. The pages'
+// own links get hashed names in assets/; with no publicDir, the build also puts the icons at the root of dist/ under these names
+const rootIcons = ["favicon.ico", "favicon.svg", "apple-touch-icon.png"];
 export default defineConfig(({ command }) => ({
   // dev serves data/look (3.5 GB); a build leaves it out, and server/serve.py serves the data files
   publicDir: command === "build" ? false : resolve(data, "look"),
@@ -44,6 +47,8 @@ export default defineConfig(({ command }) => ({
       res.setHeader("content-length", String(size));
       createReadStream(file).pipe(res);
     });
+  } }, { name: "root-icons", generateBundle() {
+    for (const f of rootIcons) this.emitFile({ type: "asset", fileName: f, source: readFileSync(here + f) });
   } }],
   // polling: file events were being missed with several dev servers running, so stale code was served
   server: { proxy: { "/api": api }, watch: { usePolling: true, interval: 300 } },
