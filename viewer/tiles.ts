@@ -94,7 +94,7 @@ const KEEP_FADE = 1.025;
 // the most cells the maps hold on the GPU (#100): 8.4 million, 1 GiB with their remainders; ?cells= sets fewer, to check
 // the budget. Past 60 % of it, maps leave
 const MAX_CELLS = Math.min(1 << 23, Number(params.get("cells")) || 1 << 23);
-const LEAVE_CELLS = 1 << 19;   // the most cells of maps sent leaving in one scan (#100)
+const LEAVE_CELLS = 1 << 21;   // the most cells of maps sent leaving in one scan (#100)
 const NO_ROOM = new Error("no room for the tile's map yet");
 /** Runs of records in one buffer: a run freed is reused, first fit, else a run goes at the end. */
 function runs() {
@@ -664,7 +664,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
    *  and some yet to leave). A run reused is cleared of what the map before it left there. */
   function allocCells(n: number) {
     const base = cellRuns.alloc(n);
-    if (base + n > cellCap) { cellRuns.free(base, n); growCells(); return -1; }
+    if (base + n > cellCap) { cellRuns.free(base, n); growCells(); if (cellCap >= cellMax) starved = true; return -1; }
     if (base < cellRuns.reused) { const enc = device.createCommandEncoder(); enc.clearBuffer(cb.acc, base * ACC, n * ACC); device.queue.submit([enc.finish()]); }
     if (cellRuns.end > cellCap * 0.5) growCells();
     return base;
@@ -710,7 +710,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     for (let k = 0; k < tPages[t]; k++) { const p = tFirst[t] + k; if (state[p] || dK[p]) return false; }
     return kidMaps[t] === 0;
   };
-  let leaveScan = 0;
+  let leaveScan = 0, starved = false, starvedUntil = 0;   // starved: a map refused; its maps leave on a flight too, 2 s
   function mapsLeave(P: V3, vis1: (t: number) => boolean, flying: boolean) {
     let dropped = 0;
     for (const t of mapped) {
@@ -721,10 +721,14 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       else if (stamp - goneAt[t] >= 2) { dropMap(t); dropped++; }
     }
     if (dropped) { let o = 0; for (const t of mapped) if (maps[t]) mapped[o++] = t; mapped.length = o; }
-    // once a second (four times near the cells' end): past the budget, the maps that may leave, out of view first, then the farthest
-    const budget = mapBudget(flying);
-    if (cellRuns.held <= budget || ++leaveScan % (cellRuns.held > cellMax * 0.85 ? 15 : 60)) return;
-    let over = cellRuns.held - Math.floor(budget * 0.85);
+    // twice a second past the budget: the maps that may leave, out of view first, then the farthest. A map refused for
+    // want of room (starved) makes room at once, on a flight too, a quarter million cells at least (the free runs may
+    // be too short for it): its tile's pages wait for it
+    const budget = mapBudget(flying && !starved), was = starved;
+    if (!starved && (cellRuns.held <= budget || ++leaveScan % 30)) return;
+    if (starved) starvedUntil = stamp + 120;
+    starved = false;
+    let over = Math.max(cellRuns.held - Math.floor(budget * 0.85), was ? 1 << 18 : 0);
     for (const t of mapped) if (leaving[t]) over -= maps[t]!.n;
     if (over <= 0) return;
     const may: number[] = [], key = new Map<number, number>();
@@ -1126,7 +1130,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     mapsLeave(P, vis1, v.flying);
     // maps leaving fade out at rest, or on a flight only past its budget: their light moving to the parents' cells
     // showed on the flight to the Galaxy view
-    const goNow = !v.flying || cellRuns.held > mapBudget(true);
+    const goNow = !v.flying || cellRuns.held > mapBudget(true) || stamp < starvedUntil;
     const fpx0 = v.H / (2 * v.tanY);
     // a map's floor is 1/64 whenever even the bound on its brightest cell shows as less than 64 steps: then its cells
     // are not read (the floors read every cell of a map coming or going, each frame: 7 ms frames on a flight with maps
