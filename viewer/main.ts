@@ -691,10 +691,11 @@ let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
 const EXP_TOP = 3.44; // the owner, twice: the slider stops at 60 % of 60 % of the first range (10^2 to 10^6)
 // following the camera, by distance from the Sun: at the Sun the bottom of the range (10^2) looks best. It keeps
-// rising all the way out and reaches the slider's top at the farthest the camera may go (the owner, 2026-12-23; it
-// used to stop at 10^2.96). The Galaxy, Top and Side views, 50,000 ly out, sit near 10^3.03
+// rising as the camera pulls out and reaches the slider's top 100,000 ly from the Sun, then stays there (the owner,
+// 2026-12-23; it used to stop at 10^2.96). The Galaxy, Top and Side views, 50,000 ly out, sit near 10^3.20
+const EXP_TOP_AT = 100000 / 3.2616; // parsecs
 const cameraExposureD = () =>
-  Math.min(Math.pow(10, EXP_TOP), 100 * Math.pow(1 + len3(cam.pos) / 500, (EXP_TOP - 2) / Math.log10(1 + MAX_FROM_SUN / 500)));
+  Math.min(Math.pow(10, EXP_TOP), 100 * Math.pow(1 + len3(cam.pos) / 500, (EXP_TOP - 2) / Math.log10(1 + EXP_TOP_AT / 500)));
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;

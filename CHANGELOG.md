@@ -6,7 +6,7 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 
 ### Changed
 
-- **Exposure keeps rising as you pull out**, all the way to the top of its slider at the farthest the camera goes. It used to stop rising about 50,000 light-years out.
+- **Exposure keeps rising as you pull out**, to the top of its slider 100,000 light-years from the Sun. It used to stop rising about 50,000 light-years out, a little more than half as bright as it is there now.
 
 ## 1.3 (2026-12-23)
 
