@@ -16,15 +16,17 @@ import { createCount, TILES_TIP } from "./count";
 // The atlas switch's data use (the owner, 2026-12-23), measured on layers-1.4/all in Edge with an empty cache, 1440 x 900:
 // what came in over the first 20 s, by which the view has filled in (Measured 0.59 to 0.65 GB, Full 0.60), and what
 // each move brought in 20 s: flights to Betelgeuse, Deneb, Antares and Polaris, then the Galaxy, Sun and Neighbourhood
-// views (Measured 0.06 to 0.21 GB, Full 0.04 to 0.50, the views the most). DATA on the switch's tooltips; NOTE said
-// once, before a first pick
+// views (Measured 0.06 to 0.21 GB, Full 0.04 to 0.50, the views the most). The bad case, rounded up: a scripted heavy
+// 10 minutes, a move every 30 s (views, far stars, the Galaxy, flying by hand, maps on for part of it), took 2.1 GB
+// over the wire in Measured and 3.6 GB in Full; the owner's own 24 minutes, 7.1 GB. DATA on the switch's tooltips;
+// NOTE said once, before a first pick
 const DATA = {
   measured: "About 0.6 GB as it opens, then 0.1 to 0.2 GB a flight.",
   full: "About 0.6 GB as it opens, then 0.1 to 0.5 GB a flight.",
 };
 const NOTE = {
-  measured: "streams about 0.6 GB as it opens, then 0.1 to 0.2 GB for each flight.",
-  full: "streams about 0.6 GB as it opens, then 0.1 to 0.5 GB for each flight.",
+  measured: "streams about 0.6 GB as it opens, then 0.1 to 0.2 GB for each flight. A long session of flying around can use 3 GB or more.",
+  full: "streams about 0.6 GB as it opens, then 0.1 to 0.5 GB for each flight. A long session of flying around can use 5 GB or more.",
 };
 // #99: the layers in a sentence each, on a star's card
 const CARD_TIP = {
