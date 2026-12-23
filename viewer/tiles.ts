@@ -721,9 +721,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       else if (stamp - goneAt[t] >= 2) { dropMap(t); dropped++; }
     }
     if (dropped) { let o = 0; for (const t of mapped) if (maps[t]) mapped[o++] = t; mapped.length = o; }
-    // once a second: past the budget, the maps that may leave, out of view first, then the farthest
+    // once a second (four times near the cells' end): past the budget, the maps that may leave, out of view first, then the farthest
     const budget = mapBudget(flying);
-    if (cellRuns.held <= budget || ++leaveScan % 60) return;
+    if (cellRuns.held <= budget || ++leaveScan % (cellRuns.held > cellMax * 0.85 ? 15 : 60)) return;
     let over = cellRuns.held - Math.floor(budget * 0.85);
     for (const t of mapped) if (leaving[t]) over -= maps[t]!.n;
     if (over <= 0) return;
