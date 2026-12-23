@@ -100,9 +100,10 @@ with tempfile.TemporaryDirectory() as tmp:
         o = ((s["x"] > t["centre"][0]).astype(int) | ((s["y"] > t["centre"][1]).astype(int) << 1) | ((s["z"] > t["centre"][2]).astype(int) << 2))
         assert np.allclose(np.bincount(o, weights=T.light_of(code), minlength=8), t["own"], rtol=1e-5)
         assert len(t["pages"]) == -(-t["count"] // PAGE)
-        for k, (brightest, by) in enumerate(t["pages"]):
+        for k, (brightest, by, at) in enumerate(t["pages"]):
             part = slice(k * PAGE, (k + 1) * PAGE)
             assert brightest == code[part][0] == code[part].min()
+            assert np.array_equal(at, [s["x"][part][0], s["y"][part][0], s["z"][part][0]])       # where the brightest is
             assert np.allclose(np.bincount(o[part], weights=T.light_of(code[part]), minlength=8), by, rtol=1e-5)
         assert (np.diff(code) >= 0).all()                                                # brightest first
         for a, c in zip("xyz", t["centre"]):

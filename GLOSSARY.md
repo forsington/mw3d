@@ -71,3 +71,11 @@ _Avoid_: Batch
 **Tile order**:
 The stars of every tile laid end to end, tiles in the order of their index. A star's row in tile order is what the viewer knows it by when it reads tiles; it changes with every build, as a row of `stars.bin` does.
 _Avoid_: Tile row number, star id
+
+**Cut**:
+The pages drawn from where the camera is: pages in order of how bright the brightest star of each can look from there, until the star budget is full. It depends on where the camera is, not where it looks.
+_Avoid_: Level of detail, LOD
+
+**Gain**:
+How much brighter the stars drawn in one octant of a tile are shown, so that together they carry the light of the stars of that octant that are not drawn. No gain lifts a star past the brightness at which a single star can be told apart.
+_Avoid_: Weight (a page's weight is its fade in or out)

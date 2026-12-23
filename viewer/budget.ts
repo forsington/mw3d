@@ -14,10 +14,14 @@
 
 export const FLOOR = 10_000;   // more than every star the eye can see (about 9,000 brighter than magnitude 6.5)
 
-export function createDrawBudget(total: number, gpu: boolean, budgetMs?: number) {
+// #100, with the tiles (opts.screen): without a GPU clock, frames that come at the screen's own pace are not late. A
+// screen, or a phone saving power, that shows 30 a second gives 33 ms between frames however few stars are drawn, so
+// late is a median slower than 50 a second and a quarter slower than the quickest median seen since the page opened,
+// as the black holes' governor tells it (blackhole.ts, #87)
+export function createDrawBudget(total: number, gpu: boolean, budgetMs?: number, opts: { screen?: boolean } = {}) {
   const budget = budgetMs ?? (gpu ? 12 : 1000 / 60);   // GPU: room left in a 60 fps frame for the rest; frames: 60 fps
   const over = gpu ? 1 : 1.2;   // frame intervals come in display steps, so allow a little before calling it slow
-  let limit = total, samples: number[] = [], skip = 0, last = -1e9, raiseWait = gpu ? 1000 : 3000, rose = 0, calm = 0;
+  let limit = total, samples: number[] = [], skip = 0, last = -1e9, raiseWait = gpu ? 1000 : 3000, rose = 0, calm = 0, quickest = Infinity;
 
   function set(n: number, now: number) {
     limit = Math.max(FLOOR, Math.min(total, Math.round(n)));
@@ -41,7 +45,8 @@ export function createDrawBudget(total: number, gpu: boolean, budgetMs?: number)
       const s = samples.sort((a, b) => a - b), m = s[s.length >> 1];
       samples = [];
       const before = limit;
-      if (m > budget * over) {
+      quickest = Math.min(quickest, m);
+      if (m > budget * over && !(opts.screen && !gpu && m <= quickest * 1.25)) {
         calm = 0;
         if (rose && m < budget * 1.5) set(rose, now);   // the last rise was one too many: undo it
         else if (shown > FLOOR) set(shown * Math.max(0.5, Math.min(0.9, 0.85 * budget / m)), now);

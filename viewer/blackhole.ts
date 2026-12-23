@@ -568,7 +568,11 @@ export function createBlackHoles(ctx: Ctx) {
     enc.clearBuffer(g.light); enc.clearBuffer(g.sprites);
     const map = ctx.map()?.round(enc, g) ?? null;
     const cp = enc.beginComputePass();
-    if (ctx.pool) { if (map) map.splat(cp); else ctx.pool.dispatch(cp, ctx.splat, g.splatGroups); }   // a map dispatches itself over the slabs
+    if (ctx.pool) {   // a map dispatches itself over the slabs; the sky all round wants every page, not those in view
+      ctx.pool.whole = true;
+      if (map) map.splat(cp); else ctx.pool.dispatch(cp, ctx.splat, g.splatGroups);
+      ctx.pool.whole = false;
+    }
     else { if (map) map.splat(cp); else { cp.setPipeline(ctx.splat); cp.setBindGroup(0, g.splatBG!); } cp.dispatchWorkgroups(gx, gy); }
     cp.end();
     const rp = enc.beginRenderPass({ colorAttachments: [{ view: g.around.createView({ dimension: "2d", baseArrayLayer: face, arrayLayerCount: 1 }), loadOp: "clear", storeOp: "store" }] });
