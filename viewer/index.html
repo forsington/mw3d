@@ -73,6 +73,10 @@
     text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); cursor: default; }
   #count span { display: block; }
   #count .ct-all { color: #b4b4b4; }
+  /* #99: the Estimated layer's toggle under the counts, its switch under their right edge */
+  #count .ct-layer { display: inline-flex; padding: 6px 0 0; gap: 8px; font-size: 13px; color: #b4b4b4; text-shadow: inherit; }
+  #count .ct-layer:hover, #count .ct-layer.on { color: #fff; }
+  #tag a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
   body.sheet-open #count { right: 400px; }
   #dials { right: 14px; top: 50px; width: 240px; background: var(--panel); border: 1px solid var(--line);
     border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }

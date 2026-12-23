@@ -13,6 +13,12 @@ import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
 import { createCount, TILES_TIP } from "./count";
+// #99: the layers in a sentence each, on the toggle and on a star's card
+const LAYER_TIP = "Measured: stars placed by their own parallax. Estimated: stars whose parallax alone is too unsure, placed at a distance Bailer-Jones et al. 2021 estimated with a model of the galaxy; each card shows the range it may lie in.";
+const CARD_TIP = {
+  m: "Measured: placed by its own parallax. The band is the range its distance lies in with about two chances in three.",
+  e: "Estimated: its parallax alone is too unsure, so its distance is Bailer-Jones et al. 2021's estimate. The band is the range it lies in with about two chances in three.",
+};
 import { createSolar } from "./solar";
 import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
@@ -1282,6 +1288,10 @@ async function main() {
   function buildCertainty() {
     const box = document.getElementById("certainty")!;
     box.innerHTML = "";
+    // #99: with the tiles the slider is gone. Measured holds the stars the atlas vouches for, the toggle by the counts adds
+    // Estimated, and nothing hides the less sure stars of either
+    box.classList.toggle("hidden", !!pool);
+    if (pool) { updateCertaintyCount(); return; }
     if (look.slider === "steps") {
       for (const s of STEPS) {
         const b = document.createElement("button");
@@ -1744,7 +1754,16 @@ async function main() {
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
   // #119: the stars in view, from the splat pass, read back four times a second without waiting on the GPU
-  const counter = createCount(pool ? TILES_TIP : undefined);
+  // #99: with the Estimated layer in the build, its toggle sits under the counts, which follow it. Measured is what the
+  // atlas opens on
+  const estimatedOn = () => !!pool?.treesOn.includes("e");
+  function setEstimated(on: boolean) {
+    pool!.setTree("e", on);
+    counter.sync(); updateCertaintyCount();
+  }
+  const counter = createCount(pool ? TILES_TIP : undefined, pool && pool.trees.some((t) => t.name === "e") ? {
+    label: "+ Estimated", tip: LAYER_TIP, on: estimatedOn, set: setEstimated,
+  } : undefined);
   const countRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let countBusy = false, countAt = 0;
   let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
@@ -2209,7 +2228,7 @@ async function main() {
     const eye = r.v_mag < 6.5 ? "seen by eye" : r.v_mag < 9 ? "binoculars" : "telescope";
     return `${'<button class="x" title="Close">×</button>'}<div class="t1"><span class="dot" style="background:${swatch(r)}"></span><b>${esc(f.title)}</b></div>
       ${f.others.length ? `<div class="t2 dimmer">${esc(f.others.slice(0, 2).join(", "))}</div>` : ""}
-      <div class="t2 kind${g?.estimated ? " est" : ""}">${g?.estimated ? "Estimated" : "Measured"}</div>
+      <div class="t2 kind${g?.estimated ? " est" : ""}"${TILES ? tip(g?.estimated ? CARD_TIP.e : CARD_TIP.m) : ""}>${g?.estimated ? "Estimated" : "Measured"}</div>
       <div class="t2">${lyOf(f.d)} ly</div>${g ? rangeSvg(g, lyOf) : ""}
       <div class="t2">V ${num(r.v_mag, 1)}, ${eye}</div>
       <div class="t2">${tempStr(r)}${r.hip_sptype ? `, ${esc(String(r.hip_sptype).replace(/\.+$/, ""))}` : ""}</div>
@@ -2428,7 +2447,7 @@ async function main() {
     const id = r.source_id ? `Gaia DR4 ${esc(r.source_id)}` : r.hip ? `HIP ${r.hip}` : "";
     const link = r.source_id ? `https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(`SELECT * FROM gaiadr4.gaia_source WHERE source_id = ${r.source_id}`)}` : "";
     return `<button class="x" title="Close">×</button><div class="t1"><b>${id || "A star"}</b></div>
-      <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}">${esc(r.tree)}</div>
+      <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}"${tip(r.tree === TREE_NAMES.v ? CARD_TIP.m : CARD_TIP.e)}>${esc(r.tree)}</div>
       <div class="t2">${lyOf(r.dist)} ly</div>${r.range ? rangeSvg(r.range, lyOf) : ""}
       <div class="t2">absolute magnitude ${num(r.abs_mag, 1)}</div>
       ${treeValues(r)}
@@ -2746,6 +2765,9 @@ async function main() {
     }
     sInput.value = ""; hits = []; renderHits(); sInput.blur();
     // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
+    // #99: with the tiles, a star's row is in tile order and every star of the build is on hand, so a row past N is
+    // no star past what this device holds; an Estimated star searched for turns its layer on
+    if (pool) { if (pool.treeOf(h.row) === "e" && !estimatedOn()) setEstimated(true); openRow(h.row, "jump"); return; }
     if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
     const to = widenTarget(h.row);
     if (to !== null) animateSlider(to);

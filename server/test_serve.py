@@ -1,6 +1,7 @@
 """Checks for the parts of the server that need no data: uv run test_serve.py"""
 import datetime
 import json
+import math
 import pathlib
 import tempfile
 
@@ -167,6 +168,44 @@ def test_tiles():
         finally:
             srv.shutdown()
             serve.TILES = kept
+
+
+def test_gaia_id_in_tiles():
+    """#99: a star new in 1.4 is found by its Gaia DR4 id in the build's short cards, along the line its id points to;
+    a tile off that line is not read."""
+    import struct
+    import cards
+    # the direction of an id is the centre of its HEALPix pixel: pixel 0 of level 12 is at RA 45, Dec 0.0093 degrees
+    ra, dec = 45, 0.0093
+    e = (math.cos(math.radians(dec)) * math.cos(math.radians(ra)), math.cos(math.radians(dec)) * math.sin(math.radians(ra)), math.sin(math.radians(dec)))
+    want = tuple(sum(r[k] * e[k] for k in range(3)) for r in cards._GAL)
+    assert math.dist(cards.gaia_direction(17), want) < 1e-3   # pixel 0: ids below 2^35
+    with tempfile.TemporaryDirectory() as d:
+        b = pathlib.Path(d)
+        (b / "e").mkdir()
+        # one tree, the root (side 8,192 pc round the Sun) and two children: octant 0 (x, y, z below the centre) and 7
+        head, tb, pb = 80, 92, 48
+        idx = bytearray(head + 3 * tb)
+        idx[:4] = b"MWTI"
+        struct.pack_into("<7I", idx, 4, 3, head, tb, pb, 3, 0, 8192)
+        struct.pack_into("<QQ", idx, 32, 5, 100)          # 5 stars, the tree's first row 100
+        struct.pack_into("<4f", idx, 48, -4096, -4096, -4096, 8192)
+        for i, (parent, octant, count) in enumerate(((0xFFFFFFFF, 0, 2), (0, 0, 2), (0, 7, 1))):
+            struct.pack_into("<IB", idx, head + i * tb, parent, octant)
+            struct.pack_into("<I", idx, head + i * tb + 8, count)
+        (b / "e" / "index.bin").write_bytes(bytes(idx))
+        sid = 17                                            # toward galactic -x, -y: in the root and octant 0, not 7
+        card = lambda i: struct.pack("<QHH", i, 1, 1)
+        (b / "e" / "r.c").write_bytes(card(5) + card(6))
+        (b / "e" / "r0.c").write_bytes(card(9) + card(sid))
+        (b / "e" / "r7.c").write_bytes(card(sid))           # off the line: never read, so never found
+        trees = [("e", cards.read_tree_index(b / "e" / "index.bin"))]
+        assert [t[:3] for t in trees[0][1]] == [("r", 100, 2), ("r0", 102, 2), ("r7", 104, 1)]
+        assert cards.find_in_tiles(b, trees, sid) == ("e", 103)
+        assert cards.find_in_tiles(b, trees, 6) == ("e", 101)
+        assert cards.find_in_tiles(b, trees, 4) is None
+        (b / "e" / "r.c").write_bytes(b"\0\0\0\0" + struct.pack("<Q", 6) + b"\0" * 12)   # the id's bytes off a card's start
+        assert cards.find_in_tiles(b, trees, 6) is None
 
 
 def test_static_paths():

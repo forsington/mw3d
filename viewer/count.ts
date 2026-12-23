@@ -9,14 +9,32 @@ export const TILES_TIP = "Stars with their centre on the screen, of all the star
 // as the menu writes star counts: millions with two decimals, smaller counts in full
 const said = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(2)} million` : n.toLocaleString("en-US");
 
-export function createCount(tip = TIP) {
-  const box = document.createElement("div"); box.id = "count"; box.className = "ui"; box.title = tip;
+/** The Estimated layer's toggle (#99): under the counts, which follow it. */
+export type LayerToggle = { label: string; tip: string; on: () => boolean; set: (on: boolean) => void };
+
+export function createCount(tip = TIP, toggle?: LayerToggle) {
+  const box = document.createElement("div"); box.id = "count"; box.className = "ui";
   const view = document.createElement("span"), all = document.createElement("span");
   all.className = "ct-all";
+  view.dataset.tip = tip; all.dataset.tip = tip;
   box.append(view, all);
+  let btn: HTMLButtonElement | null = null;
+  if (toggle) {
+    btn = document.createElement("button");
+    btn.className = "ct-layer switch"; btn.dataset.tip = toggle.tip;
+    btn.setAttribute("role", "switch");
+    btn.innerHTML = `<span class="w"></span><span class="tg"></span>`;
+    btn.querySelector(".w")!.textContent = toggle.label;
+    btn.onclick = () => toggle.set(!toggle.on());
+    box.append(btn);
+  }
   document.body.append(box);
   const put = (e: HTMLElement, t: string) => { if (e.textContent !== t) e.textContent = t; };
+  const sync = () => { if (btn && toggle) { const on = toggle.on(); btn.classList.toggle("on", on); btn.setAttribute("aria-checked", String(on)); } };
+  sync();
   return {
     show(inView: number, inAll: number) { put(view, `${said(inView)} stars in view`); put(all, `${said(inAll)} in all`); },
+    /** The toggle shows the layer's state again (after a search turned it on). */
+    sync,
   };
 }
