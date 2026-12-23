@@ -512,6 +512,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // frame the page was last wanted for the picture. The cut may list a baked page, at its weight times what the picture
   // does not show of it (1 - a), so it is never counted twice
   const staged = new Uint8Array(nP), baked = new Uint8Array(nP), fillWant = new Uint32Array(nP), rebaked = new Uint8Array(nP);
+  let fillOn = "";   // the trees on when the fill order was made: a tree on or off makes it again
   let fill: ReturnType<typeof orderFrom> | null = null, fillFrom: V3 | null = null, fillStart = 0, keepA = 0, nStaged = 0, nBaked = 0, bakedStars = 0;
   let fillFacing: V3 | null = null;
   const bakedList: number[] = [];           // the baked pages
@@ -717,21 +718,26 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     return out;
   }
   // the next free slot: a slot not used, a new slab, or the slot of the page in least wanted from here
-  let evictable: number[] | null = null;
-  function place(P: V3): number {
+  let evictable: number[] | null = null, spare: number[] | null = null;
+  /** forCut: the page is for the cut, here or at the camera's next place. The kept picture's pages not yet staged give
+   *  way to it: the picture's pages are fetched only once the cut's are in, but a page it wanted before (the cut has
+   *  changed since, or a tree was turned off) must not hold a slot the cut needs (#100: with every slot taken, turning
+   *  the Estimated stars off left 293 slots to the picture's pages and the cut's last 321 pages never came) */
+  function place(P: V3, forCut = false): number {
     if (!free.length && !grow()) {
-      if (!evictable) {
-        evictable = [];
+      if (!evictable || !spare) {
+        evictable = []; spare = [];
         // over the slots, not the pages: a page whose weight in the maps changed this frame keeps its slot (the drawn
         // pass reads its stars), and one still in D keeps it too
         for (let q = 0; q < slotPage.length; q++) {
           const p = slotPage[q];
-          if (p >= 0 && state[p] === 2 && !listed[p] && !staged[p] && wanted[p] !== stamp && wantedAhead[p] !== stamp && fillWant[p] !== stamp && dW[p] === 0 && dAt[p] !== stamp) evictable.push(p);
+          if (p >= 0 && state[p] === 2 && !listed[p] && !staged[p] && wanted[p] !== stamp && wantedAhead[p] !== stamp && dW[p] === 0 && dAt[p] !== stamp) (fillWant[p] !== stamp ? evictable : spare).push(p);
         }
         const k = (p: number) => pL[p] / Math.max(near2(pTile[p], P), NEAR);
         evictable.sort((a, c) => k(c) - k(a));   // the least wanted last
+        spare.sort((a, c) => k(c) - k(a));
       }
-      const p = evictable.pop();
+      const p = evictable.length ? evictable.pop() : forCut ? spare.pop() : undefined;
       if (p === undefined) return -1;
       free.push(slot[p]); slotPage[slot[p]] = -1; slot[p] = -1; state[p] = 0; resident -= pCount[p]; changes++;
     }
@@ -834,7 +840,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       while (k1 + 1 < tPages[t] && k1 + 1 - pK[p] < run && !state[tFirst[t] + k1 + 1] && soon(tFirst[t] + k1 + 1)) k1++;
       let k = pK[p];
       for (; k <= k1; k++) {
-        const q = tFirst[t] + k, s = place(P);
+        const q = tFirst[t] + k, s = place(P, wanted[q] === stamp || wantedAhead[q] === stamp);
         if (s < 0) break;
         slot[q] = s; state[q] = 1;
         // the kept picture's bytes: what it fetches that the cut does not want, against its limits
@@ -910,7 +916,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   function update(v: View) {
     const t0 = performance.now();
     if (C.tone !== v.tone) C = curve(v.tone);
-    stamp++; evictable = null;
+    stamp++; evictable = null; spare = null;
     const P = v.pos, rate = Math.pow(FADE, Math.min(v.dt, 0.1) * 60);
     // the cut, made again only when the camera has moved, the budget changed or a tree was turned on or off
     const onKey = on.join();
@@ -1047,7 +1053,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     }
     if (K.fill) {
       const facingNow = !fillFacing || fillFacing[0] !== v.f[0] || fillFacing[1] !== v.f[1] || fillFacing[2] !== v.f[2];
-      if (!fill || !fillFrom || fillFrom[0] !== P[0] || fillFrom[1] !== P[1] || fillFrom[2] !== P[2]) { fill = orderFrom(P); fillFrom = [...P]; restBytes = 0; fillStart = 0; changes++; }
+      if (!fill || !fillFrom || fillFrom[0] !== P[0] || fillFrom[1] !== P[1] || fillFrom[2] !== P[2] || fillOn !== onKey) { fill = orderFrom(P); fillFrom = [...P]; fillOn = onKey; restBytes = 0; fillStart = 0; changes++; }
       if (facingNow) { fillFacing = [...v.f]; fillStart = 0; changes++; }
     }
     if (K.fill && !(changes === quietAt && !batch.length)) {
