@@ -3,7 +3,8 @@
 import { defineConfig } from "vite";
 import { fileURLToPath } from "node:url";
 import { basename, resolve } from "node:path";
-import { createReadStream, readFileSync, readdirSync, statSync } from "node:fs";
+import { appendFileSync, createReadStream, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 // ticket #19: structures.json is built by structures.py into data/structures/, outside data/look so a re-export keeps it
 // ATLAS_DATA names another data folder, as it does for cards.py and server/serve.py: a depth of data/sample-1.4 (ticket #99)
 const data = process.env.ATLAS_DATA ? resolve(process.env.ATLAS_DATA) : fileURLToPath(new URL("../data", import.meta.url));
@@ -46,13 +47,23 @@ export default defineConfig(({ command }) => ({
     s.middlewares.use((req, res, next) => {
       const path = (req.url ?? "").split("?")[0], m = path === "/tiles.json" ? ["", "tiles.json"] : path.startsWith("/tiles/") ? TILE_FILE.exec(path.slice(6)) : null;
       if (!m) return next();
-      let file = resolve(tiles, m[1]), size: number;
-      try { size = statSync(file).size; } catch {
+      let file = resolve(tiles, m[1]), st: { size: number; mtimeMs: number };
+      try { st = statSync(file); } catch {
         file = resolve(tileMaps, m[1]);   // the value maps' side files, kept apart from the build
-        try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
+        try { st = statSync(file); } catch { res.statusCode = 404; return res.end(); }
       }
+      const size = st.size;
       res.setHeader("content-type", file.endsWith(".json") ? "application/json" : "application/octet-stream");
       res.setHeader("accept-ranges", "bytes");
+      // cached as the CDN has it (deploy/: a build's files are immutable for a year, its folder named by the build), so
+      // a revisit is answered by the browser here too and &netlog counts what the bucket would see; tiles.json, which
+      // names the build, is asked for every time. The validators let the browser keep byte ranges (sparse entries)
+      if (m[1] === "tiles.json") res.setHeader("cache-control", "no-cache");
+      else {
+        res.setHeader("cache-control", "public, max-age=31536000, immutable");
+        res.setHeader("etag", `"${size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`);
+        res.setHeader("last-modified", new Date(st.mtimeMs).toUTCString());
+      }
       // the pages of a tile are fetched as one byte range (bytes=a-b), as server/serve.py and the bucket serve them
       const r = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
       if (r && Number(r[1]) < size) {
@@ -65,7 +76,24 @@ export default defineConfig(({ command }) => ({
       res.setHeader("content-length", String(size));
       createReadStream(file).pipe(res);
     });
-  } }, { name: "root-icons", generateBundle() {
+  } }, {
+    // &netlog (netlog.ts): the page's counts, appended to ~/.cache/mw-netlog/<session>.jsonl. Dev only: apply "serve"
+    // keeps it out of a build, and server/serve.py has no such path
+    name: "netlog", apply: "serve", configureServer(s) {
+      const folder = resolve(homedir(), ".cache/mw-netlog");
+      s.middlewares.use("/__netlog", (req, res) => {
+        const session = /[?&]session=([0-9T-]{19})(&|$)/.exec(req.url ?? "")?.[1];
+        if (req.method !== "POST" || !session) { res.statusCode = 400; return res.end(); }
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          mkdirSync(folder, { recursive: true });
+          appendFileSync(resolve(folder, session + ".jsonl"), Buffer.concat(chunks));
+          res.statusCode = 204; res.end();
+        });
+      });
+    },
+  }, { name: "root-icons", generateBundle() {
     for (const f of rootIcons) this.emitFile({ type: "asset", fileName: f, source: readFileSync(here + f) });
   } }],
   // polling: file events were being missed with several dev servers running, so stale code was served

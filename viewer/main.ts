@@ -29,6 +29,7 @@ import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, 
 import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
 import { rangeOf, rangeSvg } from "./range";
+import { startNetlog } from "./netlog";
 
 type Meta = {
   count: number;
@@ -686,6 +687,8 @@ const params = new URLSearchParams(location.search);
 // not with the frame. On screen the grain it leaves changes sixty times a second and the eye averages it out; in the film
 // it was noise in every pixel of every frame, which no bitrate a page can load keeps sharp
 const HELD_SEED = params.has("record");
+// &netlog (dev only, no UI): counts the tile host's requests and marks the moves, for pricing a visitor (netlog.ts)
+const netlog = params.has("netlog") ? startNetlog() : null;
 let look = LOOKS.find((l) => l.key === (params.get("variant") ?? "D")) ?? LOOKS[3]; // ticket #10: the chosen look
 let sliderPos = 90; // 0..100, 90 = 10 %
 let meta: Meta;
@@ -918,6 +921,7 @@ async function main() {
   // sit parsecs ahead of a camera a few dozen AU from the Sun); k: the radius is interpolated in log of r + k
   let anim: null | { t0: number; dur: number; from: V3; to: V3; lookFrom: V3; lookTo: V3; centre: V3; aim?: V3; k?: number } = null;
   function go(view: string) {
+    netlog?.mark("view", { view });
     document.querySelectorAll<HTMLButtonElement>("#views button[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === view));
     const from = [...cam.pos] as V3;
     const lookFrom = add3(cam.pos, mul3(forward(), Math.max(len3(sub3(cam.pos, [0, 0, 0])), 50)));
@@ -1973,6 +1977,7 @@ async function main() {
       speedo.setDistance(...(bh!.where() ?? whereText(len3(cam.pos))));
     }
     frameN++;
+    netlog?.motion(flight?.move ? "fly" : anim ? "view" : null, cam.pos);
     cpuParts.push([fid, c0, performance.now() - c0, c1 - c0, c2 - c1, c3 - c2]); if (cpuParts.length > 2000) cpuParts.shift();
     requestAnimationFrame(frame);
   }
