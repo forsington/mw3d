@@ -32,7 +32,10 @@ when x is above the cube's centre, bit 1 for y, bit 2 for z; a star on the centr
 The cube is not centred on the Sun or on the galactic centre: the Sun sits a third of the way along each edge, and so
 a third of the way along the edge of every cube that holds it (a third is 0.010101... in binary), never on a face or
 a corner. On a corner, eight tiles at every level would touch the camera where it opens. A third of the way along
-asks for a cube of 131,072 pc to hold the stars 25 kpc from the Sun on every side.
+asks for a cube of three times REACH_PC: 1,048,576 pc, to hold the stars 270 kpc from the Sun on every side (#99 far
+stars: the dwarf galaxies at their own distances, Leo I at 254 kpc). Until then it was 131,072 pc, for 25 kpc from the
+galactic centre; the three levels above that cube hold only the dwarf galaxies' stars, and the brightest stars, as
+the root always did.
 
 INDEX (little-endian). The header gives the size of its own records, so a reader takes the fields it knows and steps
 over the rest: sums of light for each class of certainty can be added to the records later, with a new version,
@@ -81,10 +84,13 @@ MAGIC = b"MWTI"
 TILE_STARS = 65536
 PAGE_STARS = 8192
 FOLD = 8192                      # one page: a smaller child is not worth a file
-# the Sun at 43,690 of 131,072 pc along each edge: a third, to the nearest parsec, so every cube's edge is a whole number
-CUBE_MIN = (-43690.0, -43690.0, -43690.0)
-CUBE_SIDE = 131072.0
-MAX_LEVEL = 20                   # a cube of an eighth of a parsec: nothing is cut finer
+# the Sun at 349,525 of 1,048,576 pc along each edge: a third, to the nearest parsec, so every cube's edge is a whole
+# number. REACH_PC: Leo I, the farthest dwarf galaxy drawn (254 kpc, structures.py), and three times its distance's
+# error, inside the Milky Way's virial radius of about 300 kpc
+REACH_PC = 270000.0
+CUBE_MIN = (-349525.0, -349525.0, -349525.0)
+CUBE_SIDE = 1048576.0
+MAX_LEVEL = 23                   # a cube of an eighth of a parsec: nothing is cut finer
 GRID = int(os.environ.get("ATLAS_MAP_GRID") or 16)   # a tile's map: cells a side (16 to 32: a cell number is a u16)
 BINS = 8                         # colour-index bins in a map's cell
 HEADER = struct.Struct("<4s7IQQ4f2I2I")
