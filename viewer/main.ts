@@ -1595,7 +1595,7 @@ async function main() {
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
   // #119: the stars in view, from the splat pass, read back four times a second without waiting on the GPU
-  const counter = createCount(where);
+  const counter = createCount();
   const countRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let countBusy = false, countAt = 0;
   let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
