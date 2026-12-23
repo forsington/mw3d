@@ -62,6 +62,11 @@ const OPEN = 4_000_000;                    // the atlas opens once the first thi
 const SLABS = Math.max(1, Number(params.get("slabs")) || 4);   // the most slabs (step 6 finds the number by trying)
 const LINE = Math.max(0, Number(params.get("line")) || 0) * 1048576;   // ?line=5: every fetch shares 5 MiB/s
 const FADE = 1.17;                         // a page's shown light changes by at most this ratio in 1/60 s
+// The kept picture's batches fade in slower (#100, owner 2026-12-23): at FADE a batch of a million stars or more came in
+// about 0.6 s after the camera stopped, seen as half the stars popping in. At this ratio a batch takes 5 s or more, and
+// the light that moves from the maps to its stars is spread over those seconds. A batch still goes at FADE when the
+// camera moves again: the picture is then out of date
+const KEEP_FADE = 1.025;
 const NEAR = 1e-6;                         // inside a tile's cube: ranked as if its star were this far off, squared
 // A cell's remainder below this share of its map's light (at the map's weight) is rounding, not stars: the map's half
 // floats hold a bin to 2^-11, and a parent's cell less its child's eight to twice that
@@ -964,7 +969,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         ws = Math.min(1 / 64, batchB > 0 ? C.one / batchB : 1);
         const v0 = show(Math.log(batchB * ws));
         if (v0 > popNow) { popNow = v0; popWhy = "a batch of the kept picture in"; }
-      } else ws = ease(ws, true, rate, 0, Math.min(1 / 64, batchCell > 0 ? C.one / batchCell : 1));
+      } else ws = ease(ws, true, Math.pow(KEEP_FADE, Math.min(v.dt, 0.1) * 60), 0, Math.min(1 / 64, batchCell > 0 ? C.one / batchCell : 1));
       if (ws >= 1) {   // baked: drawn into the picture this frame, and no longer the batch's
         for (const p of batch) { staged[p] = 0; baked[p] = 1; bakedList.push(p); nBaked++; bakedStars += pCount[p]; bakeNow.push(p); released.push(p); }
         batch = []; ws = 0; batchFrame = 0; changes++;
@@ -1225,8 +1230,11 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
      *  can have here is in it (within the limits); a picture for a new direction's pages still to draw; the bytes it
      *  has fetched for this resting place and for the visit. */
     get keep() {
+      let drawing = 0;   // the stars the picture's pass draws this frame: the batch's and those baked
+      for (const p of batch) drawing += pCount[p];
+      for (const p of bakeNow) drawing += pCount[p];
       return { staged: nStaged, baked: nBaked, bakedStars, complete: keepComplete && nStaged === 0, rebakeLeft, restBytes, visitBytes,
-        limits: { place: KEEP_BYTES, visit: VISIT_BYTES, saveData: SAVE_DATA }, baking: bakeNow.length };
+        limits: { place: KEEP_BYTES, visit: VISIT_BYTES, saveData: SAVE_DATA }, baking: bakeNow.length, drawing };
     },
     /** How bright the kept picture's brightest star is from P (a baked page's brightest), in display units. */
     keptBrightest(P: V3, exposure: number) {
