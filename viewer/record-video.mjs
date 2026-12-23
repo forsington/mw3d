@@ -61,4 +61,7 @@ await b.close();
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libvpx-vp9 -b:v 6000k -row-mt 1 -threads 4 -deadline good -cpu-used 1 -auto-alt-ref 1 -lag-in-frames 25 -pass 2 -pix_fmt yuv420p -an data/look/atlas.webm
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -vf scale=1920:1080:flags=lanczos -c:v libx264 -preset slower -tune grain -b:v 6000k -threads 4 -pass 1 -an -f mp4 /dev/null
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -vf scale=1920:1080:flags=lanczos -c:v libx264 -preset slower -tune grain -b:v 6000k -threads 4 -pass 2 -pix_fmt yuv420p -movflags +faststart -an data/look/atlas.mp4
+// And for narrow screens, at 1280 x 720 (about 7 and 9 MB):
+//   the same two VP9 passes with -vf scale=1280:720:flags=lanczos and -b:v 2000k, into data/look/atlas-phone.webm
+//   the same two H.264 passes with -vf scale=1280:720:flags=lanczos and -b:v 2500k, into data/look/atlas-phone.mp4
 //   ffmpeg -y -i frames/0000.png -vf scale=1920:1080:flags=lanczos -q:v 4 data/look/atlas-poster.jpg      (the first frame)

@@ -13,7 +13,7 @@ In the image the paths come from the environment, see deploy/Dockerfile.
 
 Routes: /healthz, /api/card?row=N, /api/search?q=..., /api/summary, POST /api/enter (the visit beacon,
 204), /stats (basic auth), /stars.bin /meta.json /names.json /structures.json from the data folder (and, if there,
-/atlas.mp4 /atlas.webm /atlas-poster.jpg /star-types.json /star-types.bin),
+/atlas.mp4 /atlas.webm /atlas-phone.mp4 /atlas-phone.webm /atlas-poster.jpg /star-types.json /star-types.bin),
 everything else from the built viewer (/credits serves credits.html).
 """
 import base64
@@ -67,6 +67,8 @@ DATA_FILES = {
 OPTIONAL_FILES = {
     "/atlas.mp4": DATA / "look" / "atlas.mp4",
     "/atlas.webm": DATA / "look" / "atlas.webm",
+    "/atlas-phone.mp4": DATA / "look" / "atlas-phone.mp4",
+    "/atlas-phone.webm": DATA / "look" / "atlas-phone.webm",
     "/atlas-poster.jpg": DATA / "look" / "atlas-poster.jpg",
     "/star-types.json": DATA / "look" / "star-types.json",
     "/star-types.bin": DATA / "look" / "star-types.bin",
