@@ -73,9 +73,9 @@ The stars of every tile laid end to end, tiles in the order of their index. A st
 _Avoid_: Tile row number, star id
 
 **Cut**:
-The pages drawn from where the camera is: pages in order of how bright the brightest star of each can look from there, until the star budget is full. It depends on where the camera is, not where it looks.
+The pages drawn from where the camera is: pages in order of how bright the brightest star of each can look from there, until the star budget is full, and always every page of every tile that holds the camera. It depends on where the camera is, not where it looks.
 _Avoid_: Level of detail, LOD
 
-**Gain**:
-How much brighter the stars drawn in one octant of a tile are shown, so that together they carry the light of the stars of that octant that are not drawn. No gain lifts a star past the brightness at which a single star can be told apart.
-_Avoid_: Weight (a page's weight is its fade in or out)
+**Light map**:
+The summed light of the catalogued stars in a tile's cube, its own and those of every tile below it, cell by cell of a grid over the cube, by colour, with where in each cell that light sits. It is the catalogue's light added up and nothing else: nothing is invented, guessed or filled in, and a cell with no catalogued star in it has no light. Where the stars of a tile are not all drawn, the light map's light less that of the stars drawn shows, in the cell it belongs to, as glow.
+_Avoid_: Background, haze, texture, impostor, fill

@@ -6,16 +6,22 @@
 // What is drawn is the cut: pages in priority order until the star budget is full. A page's priority is how bright
 // its brightest star could look from the camera: that star's luminosity over the squared distance to the nearest point
 // of its tile's cube. A tile's pages go in order, and a child comes after its parent's last page. So the cut depends on
-// where the camera is, never on where it looks. The light of the stars left out is carried by the stars drawn in the
-// same octant of a tile (the gain), but no star is lifted past the brightness at which a single star can be told apart
-// (lim, POINT_FROM): one that can be is shown as bright as it is.
+// where the camera is, never on where it looks. Every page of every tile that holds the camera (the camera's path) is
+// always in the cut, whatever the budget: the budget steers what is past that.
+//
+// The light of the stars left out is the light map's (build_tiles.py, MAP): each tile's file starts with the summed
+// light of the catalogued stars in its cube, its own and all below, cell by cell of a grid over the cube. A tile that is
+// in shows its drawn stars, each as bright as it is, and for each cell the map's light less that of the stars it draws
+// there (the remainder, worked out here as pages come and go; lightmap.ts draws it). Where a child is in, the child
+// shows that octant: its first page's weight moves the octant's light from the parent's map to the child's, so the
+// light of the octant holds through the takeover and every star is counted once.
 //
 // Pages are fetched as the cut wants them, by byte range, the cut for where the camera is going first. A page that
-// comes in fades in from where its brightest star shows as one step of 255, and one that leaves fades out the same way.
-// The gains move with the weights so the light of an octant holds, and no star's shown light changes by more than a
-// fixed ratio in a sixtieth of a second. A page no longer wanted stays in its slot, undrawn, until the room is needed.
+// comes in fades in from where its brightest star shows as one step of 255, and one that leaves fades out the same way;
+// its light leaves the remainder as it comes in and goes back to it as it goes. A page no longer wanted stays in its
+// slot, undrawn, until the room is needed.
 //
-// More than one tree (the Measured stars, and later the Estimated ones) can be on at once: the cut, the gains and the
+// More than one tree (the Measured stars, and later the Estimated ones) can be on at once: the cut, the maps and the
 // budget run over every tree that is on. A star is known by its row in tile order (each tree's tiles laid end to end,
 // the trees after one another); the page list carries each page's first row, so the passes see that row, and the
 // server translates (/api/...&rows=tiles).
@@ -29,7 +35,7 @@ export const ROWS = TILES ? "&rows=tiles" : "";
 
 export const PAGE_STARS = 8192;            // the shaders take t >> 13 and t & 8191
 const SLAB_PAGES = 1024;                   // 1,024 pages of 8,192 stars of 16 bytes: 128 MiB
-const ENTRY = 64;                          // bytes of a page list entry, see PAGED
+const ENTRY = 16;                          // bytes of a page list entry, see PAGED
 const AT_ONCE = 16;                        // requests at once
 // A request takes a tile's next pages too if they come soon in the order: within what the line brings in a second (at
 // least WINDOW pages), and as many as the line brings one of AT_ONCE requests in a second (at least 2, at most RUN).
@@ -41,18 +47,12 @@ const WINDOW = 32;
 const OPEN = 4_000_000;                    // the atlas opens once the first this many stars of the cut are in
 const SLABS = Math.max(1, Number(params.get("slabs")) || 4);   // the most slabs (step 6 finds the number by trying)
 const LINE = Math.max(0, Number(params.get("line")) || 0) * 1048576;   // ?line=5: every fetch shares 5 MiB/s
-const CAP = 64;                            // the largest gain; light past it is spread over the tile, then upward
 const FADE = 1.17;                         // a page's shown light changes by at most this ratio in 1/60 s
-// The brightness above which a single star can be told apart, and no gain lifts a star past: where main.ts's STAR_LOOK
-// starts drawing a star as a point, not as light on the four pixels round it. That is its KNEE (0.16, magnitude 7 from
-// the Sun at the Sun's exposure) less the 0.7 in the log of the brightness over which the point blends in, so a lifted
-// star is never a point at all (pagedSplat checks the shader still says so). In the frame's units: flux times exposure
-const KNEE = 0.16;
-export const POINT_FROM = KNEE * Math.exp(-0.7);
-// ?seen=16: the limit as it was before 1.3's look, the brightness at which a star's light in one pixel shows that many
-// of 255, to compare
-const SEEN = Number(params.get("seen")) || 0;
 const NEAR = 1e-6;                         // inside a tile's cube: ranked as if its star were this far off, squared
+// A cell's remainder below this share of its map's light (at the map's weight) is rounding, not stars: the map's half
+// floats hold a bin to 2^-11, and a parent's cell less its child's eight to twice that
+const ROUNDING = 2 ** -9;
+const CHUNK = 256;                         // map cells on the GPU go in chunks of this many, one workgroup each
 
 type V3 = [number, number, number];
 export type Tile = {
@@ -61,6 +61,8 @@ export type Tile = {
 };
 export type Index = {
   version: number; stars: number; firstRow: number; pages: number; tiles: Tile[];
+  grid: number; bins: number;            // the light maps: cells a side, colour bins (build_tiles.py, MAP)
+  mapCells: Uint32Array; mapBytes: Uint32Array; mapScale: Float32Array;   // per tile: its map's cells, bytes, scale
   brightest: Uint32Array;                // per page: the magnitude code of its brightest star
   pageLight: Float32Array;               // per page, 8 a page: its light by octant
   at: Float32Array;                      // per page, 3 a page: where its brightest star is
@@ -73,11 +75,13 @@ export function readIndex(b: ArrayBuffer): Index {
   if (b.byteLength < 72 || String.fromCharCode(...new Uint8Array(b, 0, 4)) !== "MWTI") throw new Error("not a tile index");
   const version = u(4), head = u(8), tb = u(12), pb = u(16), nt = u(20), np = u(24), pageStars = u(28);
   if (head < 72 || tb < 80 || pb < 36 || b.byteLength !== head + nt * tb + np * pb) throw new Error("the tile index is cut short");
-  if (version < 2 || pb < 48) throw new Error(`a tile index of version ${version}: the viewer needs version 2, which says where each page's brightest star is`);
+  if (version < 3 || pb < 48 || head < 80 || tb < 92) throw new Error(`a tile index of version ${version}: the viewer needs version 3, which carries each tile's light map`);
   if (pageStars !== PAGE_STARS) throw new Error(`tiles in pages of ${pageStars}, the viewer draws pages of ${PAGE_STARS}`);
   const stars = Number(v.getBigUint64(32, true)), firstRow = Number(v.getBigUint64(40, true));
   const lo: V3 = [f(48), f(52), f(56)], side = f(60);
   const tiles: Tile[] = [], own = new Float32Array(nt * 8), below = new Float32Array(nt * 8);
+  const grid = u(72), bins = u(76), mapCells = new Uint32Array(nt), mapBytes = new Uint32Array(nt), mapScale = new Float32Array(nt);
+  if (grid < 2 || grid > 32 || grid % 2 || bins < 1 || bins > 8) throw new Error(`light maps of ${grid} cells a side in ${bins} bins: the viewer reads 2 to 32 (even) in at most 8`);
   let row = firstRow;
   for (let i = 0; i < nt; i++) {
     const o = head + i * tb, parent = u(o), octant = v.getUint8(o + 4), half0 = side / 2;
@@ -92,6 +96,7 @@ export function readIndex(b: ArrayBuffer): Index {
     tiles.push({ path, parent: parent === 0xffffffff ? -1 : parent, octant, level: v.getUint8(o + 5), children: v.getUint8(o + 6),
       count, firstPage: u(o + 12), row, centre, half });
     for (let j = 0; j < 8; j++) { own[i * 8 + j] = f(o + 16 + j * 4); below[i * 8 + j] = f(o + 48 + j * 4); }
+    mapCells[i] = u(o + 80); mapBytes[i] = u(o + 84); mapScale[i] = f(o + 88);
     row += count;
   }
   const brightest = new Uint32Array(np), pageLight = new Float32Array(np * 8), at = new Float32Array(np * 3);
@@ -101,7 +106,7 @@ export function readIndex(b: ArrayBuffer): Index {
     for (let j = 0; j < 8; j++) pageLight[k * 8 + j] = f(o + 4 + j * 4);
     for (let j = 0; j < 3; j++) at[k * 3 + j] = f(o + 36 + j * 4);
   }
-  return { version, stars, firstRow, pages: np, tiles, brightest, pageLight, at, own, below };
+  return { version, stars, firstRow, pages: np, tiles, brightest, pageLight, at, own, below, grid, bins, mapCells, mapBytes, mapScale };
 }
 
 // ---------- the build: which one, its trees and their indexes, and the rows the viewer's own files name ----------
@@ -130,33 +135,11 @@ export async function tileRows(): Promise<Map<number, number>> {
 }
 
 // ---------- the passes, reading through the page list ----------
-// One entry a page: where it starts in its slab, how many stars, its first row, its weight (the fade), its tile's
-// centre, lim and the gain by octant (bit 0: x above the centre, bit 1: y, bit 2: z; build_tiles.py's octants).
-// A star's light is its own times the weight, then lifted by its octant's gain but not past lim (in the frame's
-// display units). A negative lim asks the splat to note the gains it shows (the picture check, see liftSeen).
+// One entry a page: where it starts in its slab, how many stars, its first row, its weight (the fade). A star's light
+// is its own times the weight
 const PAGED = /* wgsl */`
-struct Page { start: u32, count: u32, row: u32, weight: f32, centre: vec3f, lim: f32, gain: array<f32, 8> };
+struct Page { start: u32, count: u32, row: u32, weight: f32 };
 @group(0) @binding(8) var<storage, read> pages: array<Page>;
-fn gainOf(e: u32, p: vec3f) -> f32 {
-  let c = pages[e].centre;
-  let o = select(0u, 1u, p.x > c.x) | select(0u, 2u, p.y > c.y) | select(0u, 4u, p.z > c.z);
-  return pages[e].gain[o];
-}
-fn lift(e: u32, g: f32, b: f32) -> f32 { return max(b, min(b * g, abs(pages[e].lim))); }
-`;
-// the splat's own: with the check on, the largest gain shown on any star (the light buffer's last word) and on any star
-// shown brighter than lim, one that can be told apart (the word before it), as float bits: positive floats order so
-const SEEN_GAIN = /* wgsl */`
-fn liftSeen(e: u32, g: f32, b: f32) -> f32 {
-  let s = lift(e, g, b);
-  if (pages[e].lim < 0.0 && b > 0.0) {
-    let n = arrayLength(&light);
-    let k = s / b;
-    atomicMax(&light[n - 1u], bitcast<u32>(k));
-    if (s > -pages[e].lim) { atomicMax(&light[n - 2u], bitcast<u32>(k)); }
-  }
-  return s;
-}
 `;
 function swap(code: string, from: string, to: string, times: number) {
   const n = code.split(from).length - 1;
@@ -164,18 +147,11 @@ function swap(code: string, from: string, to: string, times: number) {
   return code.split(from).join(to);
 }
 const STARS_AT = "@group(0) @binding(1) var<storage, read> stars: array<Star>;";
-const LIGHT_AT = "@group(0) @binding(2) var<storage, read_write> light: array<atomic<u32>>;";
 const LIGHT = "pow(10.0, -0.4 * M) * 100.0";
-/** Bytes added to the end of the light buffer with the tiles: the picture check's two gains, and room. */
-export const LIGHT_EXTRA = 16;
 /** main.ts's SPLAT, reading through a page list: i is the star's row in tile order, slot its place in the slab. A
- *  star's light is its own times its page's weight, lifted by its octant's gain (lift). */
+ *  star's light is its own times its page's weight. */
 export function pagedSplat(code: string) {
-  // the look the limit was taken from (POINT_FROM): if it changes, the limit has to be taken again
-  swap(code, `const KNEE: f32 = ${KNEE};`, "", 1);
-  swap(code, "let point = smoothstep(-0.7, 0.7, log(b / KNEE));", "", 1);
   code = swap(code, STARS_AT, STARS_AT + PAGED, 1);
-  code = swap(code, LIGHT_AT, LIGHT_AT + SEEN_GAIN, 1);
   code = swap(code, `
   let t = id.x + id.y * frame.row;
   if (t >= frame.count) { return; }
@@ -187,19 +163,15 @@ export function pagedSplat(code: string) {
   if (k >= pages[e].count) { return; }
   let i = pages[e].row + k;
   let slot = pages[e].start + k;
-  let st = stars[slot];
-  let gain = gainOf(e, st.pos);`, 1);
-  code = swap(code, LIGHT, LIGHT + " * pages[e].weight", 3);
-  code = swap(code, "splat(p, flux * frame.exposure / f32(k), keep,", "splat(p, liftSeen(e, gain, flux * frame.exposure / f32(k)), keep,", 1);
-  return swap(code, "splat(p, flux * frame.exposure, keep, rgb, salt);", "splat(p, liftSeen(e, gain, flux * frame.exposure), keep, rgb, salt);", 1);
+  let st = stars[slot];`, 1);
+  return swap(code, LIGHT, LIGHT + " * pages[e].weight", 3);
 }
 /** main.ts's PICK through a page list: it finds the row in tile order, and weighs a star as it is drawn. */
 export function pagedPick(code: string) {
   code = swap(code, STARS_AT, STARS_AT + PAGED, 1);
   code = swap(code, `fn score(i: u32) -> f32 {
   let st = stars[i];`, `fn score(slot: u32, e: u32) -> f32 {
-  let st = stars[slot];
-  let gain = gainOf(e, st.pos);`, 1);
+  let st = stars[slot];`, 1);
   code = swap(code, `
   let t = id.x + id.y * frame.row;
   if (t >= frame.count) { return; }
@@ -211,8 +183,7 @@ export function pagedPick(code: string) {
   if (k >= pages[e].count) { return; }
   let i = pages[e].row + k;
   let s = score(pages[e].start + k, e);`, 2);
-  code = swap(code, LIGHT, LIGHT + " * pages[e].weight", 1);
-  return swap(code, "return flux / (1.0 + dpx", "return lift(e, gain, flux * frame.exposure) / (1.0 + dpx", 1);
+  return swap(code, LIGHT, LIGHT + " * pages[e].weight", 1);
 }
 /** A map's lines (maps.ts) read the star type at the star's place in the slab, not at its row. */
 export const slotted = (code: string) => code.split("mapStar(i,").join("mapStar(slot,");
@@ -228,14 +199,12 @@ function shownOf(tone: number, b: number) {
 }
 // tabled by the log of the light, from e^U0 in steps of DU
 const U0 = -40, DU = 0.02, NU = 3000;
-type Curve = { tone: number; at: Float32Array; steep: Float32Array; one: number; lim: number };
+type Curve = { tone: number; at: Float32Array; one: number };
 export function curve(tone: number): Curve {
-  const at = new Float32Array(NU + 1), steep = new Float32Array(NU + 1);
+  const at = new Float32Array(NU + 1);
   for (let i = 0; i <= NU; i++) at[i] = shownOf(tone, Math.exp(U0 + i * DU));
-  let most = 0;   // the steepest the curve is at or below each point, in steps of 255 per factor of e
-  for (let i = 0; i <= NU; i++) { if (i < NU) most = Math.max(most, (at[i + 1] - at[i]) / DU); steep[i] = most; }
   const first = (v: number) => { let i = 0; while (i < NU && at[i] < v) i++; return Math.exp(U0 + i * DU); };
-  return { tone, at, steep, one: first(1), lim: SEEN ? first(SEEN) : POINT_FROM };
+  return { tone, at, one: first(1) };
 }
 const cell = (u: number) => Math.max(0, Math.min(NU, Math.ceil((u - U0) / DU)));
 
@@ -300,10 +269,11 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const page0 = trees.map((t) => { const x = nP; nP += t.index.pages; return x; });
   const tParent = new Int32Array(nT), tFirst = new Int32Array(nT), tPages = new Int32Array(nT), tCount = new Int32Array(nT);
   const tTree = new Uint8Array(nT), tRow = new Float64Array(nT), tC = new Float64Array(nT * 3), tHalf = new Float64Array(nT);
-  const tOwn = new Float64Array(nT * 8), tBelow = new Float64Array(nT * 8), tKid = new Int32Array(nT * 8).fill(-1);
+  const tKid = new Int32Array(nT * 8).fill(-1);
   const tKids: number[][] = [], tPath: string[] = [];
+  const tOct = new Uint8Array(nT), tMapBytes = new Uint32Array(nT), tMapCells = new Uint32Array(nT), tScale = new Float32Array(nT), tGrid = new Uint8Array(nT), tBins = new Uint8Array(nT);
   const pTile = new Int32Array(nP), pK = new Int32Array(nP), pCount = new Int32Array(nP), pL = new Float64Array(nP);
-  const pLight = new Float64Array(nP * 8), pAt = new Float64Array(nP * 3);
+  const pAt = new Float64Array(nP * 3);
   const roots: number[] = [];
   trees.forEach((tr, j) => {
     const ix = tr.index;
@@ -312,13 +282,12 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       tParent[g] = t.parent < 0 ? -1 : tile0[j] + t.parent; tFirst[g] = first; tPages[g] = n; tCount[g] = t.count;
       tTree[g] = j; tRow[g] = t.row; tC.set(t.centre, g * 3); tHalf[g] = t.half; tPath.push(tr.dir + t.path); tKids.push([]);
       if (t.parent < 0) roots.push(g); else { tKids[tParent[g]].push(g); tKid[tParent[g] * 8 + t.octant] = g; }
-      for (let o = 0; o < 8; o++) { tOwn[g * 8 + o] = ix.own[i * 8 + o]; tBelow[g * 8 + o] = ix.below[i * 8 + o]; }
+      tOct[g] = t.octant; tMapBytes[g] = ix.mapBytes[i]; tMapCells[g] = ix.mapCells[i]; tScale[g] = ix.mapScale[i]; tGrid[g] = ix.grid; tBins[g] = ix.bins;
       for (let k = 0; k < n; k++) { pTile[first + k] = g; pK[first + k] = k; pCount[first + k] = Math.min(PAGE_STARS, t.count - k * PAGE_STARS); }
     });
     for (let k = 0; k < ix.pages; k++) {
       const p = page0[j] + k;
       pL[p] = Math.pow(10, -0.4 * ((ix.brightest[k] & 0xffff) / 1000 - 15));
-      for (let o = 0; o < 8; o++) pLight[p * 8 + o] = ix.pageLight[k * 8 + o];
       for (let a = 0; a < 3; a++) pAt[p * 3 + a] = ix.at[k * 3 + a];
     }
   });
@@ -352,12 +321,27 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     for (let a = 0; a < 3; a++) { const d = Math.max(Math.abs(P[a] - tC[t * 3 + a]) - tHalf[t], 0); s += d * d; }
     return s;
   };
-  const H = heap(nP + 1), d2 = new Float64Array(nT), d2At = new Uint32Array(nT);
+  const H = heap(nP + 1), d2 = new Float64Array(nT), d2At = new Uint32Array(nT), pathAt = new Uint32Array(nT);
   let cuts = 0;
-  /** The pages of the cut from P for a budget of stars, in order, into out, their keys into keys: how many. No more
-   *  pages than the slabs can hold, the Sun's slot apart. */
+  /** The tiles that hold P, from the root down: the camera's path. */
+  function pathOf(P: V3) {
+    const out: number[] = [];
+    for (const r of roots) {
+      if (!on[tTree[r]] || near2(r, P) > 0) continue;
+      for (let t = r; t >= 0;) {
+        out.push(t);
+        const o = (P[0] > tC[t * 3] ? 1 : 0) | (P[1] > tC[t * 3 + 1] ? 2 : 0) | (P[2] > tC[t * 3 + 2] ? 4 : 0);
+        t = tKid[t * 8 + o];
+      }
+    }
+    return out;
+  }
+  /** The pages of the cut from P for a budget of stars, in order, into out, their keys into keys: how many. Every page
+   *  of the camera's path is in whatever the budget; no more pages than the slabs can hold, the Sun's slot apart. */
   function cut(P: V3, limit: number, out: Int32Array, keys: Float64Array) {
     H.clear(); cuts++;
+    let pathLeft = 0;
+    for (const t of pathOf(P)) { pathAt[t] = cuts; pathLeft += tPages[t]; }
     const key = (p: number) => {
       const t = pTile[p];
       if (d2At[t] !== cuts) { d2At[t] = cuts; d2[t] = Math.max(near2(t, P), NEAR); }
@@ -366,10 +350,11 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     for (const r of roots) if (on[tTree[r]] && tPages[r]) H.push(key(tFirst[r]), tFirst[r]);
     let n = 0, stars = 0;
     while (H.n) {
-      const k = H.top, p = H.pop();
-      if (n && stars + pCount[p] > limit || n === SLABS * SLAB_PAGES - 1) break;
+      const k = H.top, p = H.pop(), t = pTile[p], path = pathAt[t] === cuts;
+      if (n === SLABS * SLAB_PAGES - 1) break;
+      if (n && stars + pCount[p] > limit && !path) { if (!pathLeft) break; continue; }   // full: only the path still goes in
+      if (path) pathLeft--;
       out[n] = p; keys[n++] = k; stars += pCount[p];
-      const t = pTile[p];
       if (pK[p] + 1 < tPages[t]) H.push(Math.min(k, key(p + 1)), p + 1);
       else for (const c of tKids[t]) if (tPages[c]) H.push(Math.min(k, key(tFirst[c])), tFirst[c]);
     }
@@ -381,58 +366,154 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const rank = new Int32Array(nP), rankAhead = new Int32Array(nP);         // and its place in that cut's order
   let stamp = 0;
 
-  // ---- what is drawn: weights and gains ----
-  const listed = new Uint8Array(nP), w = new Float32Array(nP), wWas = new Float32Array(nP), G = new Float32Array(nP * 8).fill(1);
+  // ---- what is drawn: the pages' weights ----
+  const listed = new Uint8Array(nP), w = new Float32Array(nP), wWas = new Float32Array(nP);
   let drawnList: number[] = [];
   let drawn = 0, resident = 0, opened = false;
-  const dW = new Float64Array(nT * 8), undrawn = new Float64Array(nT * 8), gain = new Float64Array(nT * 8);
-  const live = new Uint8Array(nT), up = new Float64Array(nT);
-  let kept = 1;   // the share of the light the gains place: the rest (past the caps at the top) is lost
-  function gains() {
-    dW.fill(0); live.fill(0); up.fill(0);
-    for (const p of drawnList) {
-      const t = pTile[p];
-      for (let o = 0; o < 8; o++) dW[t * 8 + o] += w[p] * pLight[p * 8 + o];
-      for (let a = t; a >= 0 && !live[a]; a = tParent[a]) live[a] = 1;
+
+  // ---- the light maps (build_tiles.py, MAP) ----
+  // A tile's map, once its first page has brought it, stays here: cell numbers (rising), the light by bin, the light's
+  // place. Each page in brings its own stars' light by cell and bin (sums), to take off its tile's map while it is drawn
+  type TileMap = { n: number; cells: Uint16Array; L: Float32Array; pos: Float32Array; R: Float32Array; T: Float32Array;
+    up: Int32Array | null;              // each cell's cell in the parent's map (its octant of it), once both are here
+    chunks: number[]; lit: number };     // its GPU chunks; cells with light left
+  const maps: (TileMap | null)[] = new Array(nT).fill(null);
+  type Sums = { keys: Int32Array; light: Float32Array; at: Int32Array | null };   // key: cell * bins + bin; at: its place in R
+  const sums: (Sums | null)[] = new Array(nP).fill(null);
+  const mw = new Float32Array(nT), mwWas = new Float32Array(nT);   // a map's weight: its tile's first page's, while that is drawn
+  const dirty = new Uint8Array(nT);
+  let scratch = new Float64Array(0);
+  const half = (h: number) => {   // an IEEE half float
+    const e = (h >> 10) & 31, m = h & 1023, s = h & 32768 ? -1 : 1;
+    return e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
+  };
+  function readMap(t: number, b: Uint8Array) {
+    const n = tMapCells[t], G = tGrid[t], B = tBins[t], v = new DataView(b.buffer, b.byteOffset, tMapBytes[t]);
+    const cells = new Uint16Array(n), L = new Float32Array(n * 8), pos = new Float32Array(n * 3);
+    const cs = 2 * tHalf[t] / G, lo = [0, 1, 2].map((a) => tC[t * 3 + a] - tHalf[t]);
+    let h = 6 * n + (6 * n) % 2;
+    for (let i = 0; i < n; i++) {
+      const c = cells[i] = v.getUint16(2 * i, true), mask = b[2 * n + i], ijk = [Math.floor(c / (G * G)), Math.floor(c / G) % G, c % G];
+      for (let k = 0; k < B; k++) if (mask >> k & 1) { L[i * 8 + k] = half(v.getUint16(h, true)) * tScale[t]; h += 2; }
+      for (let a = 0; a < 3; a++) pos[i * 3 + a] = lo[a] + (ijk[a] + b[3 * n + i * 3 + a] / 255) * cs;
     }
-    // a tile's own light not drawn: (1 - weight) of each page drawn, all of each one not. Sums of exact zeros when
-    // every page is in at weight 1, so a wholly drawn tile's gain is exactly 1
-    for (let t = 0; t < nT; t++) if (live[t]) {
-      for (let o = 0; o < 8; o++) undrawn[t * 8 + o] = 0;
-      for (let p = tFirst[t]; p < tFirst[t] + tPages[t]; p++) {
-        const left = listed[p] ? 1 - w[p] : 1;
-        if (left) for (let o = 0; o < 8; o++) undrawn[t * 8 + o] += left * pLight[p * 8 + o];
-      }
+    maps[t] = { n, cells, L, pos, R: new Float32Array(n * 8), T: new Float32Array(n), up: null, chunks: [], lit: 0 };
+    dirty[t] = 1;
+  }
+  /** A page's stars' light by cell and bin of its tile's map, from its records. */
+  function sumPage(p: number, rec: Uint8Array) {
+    const t = pTile[p], G = tGrid[t], B = tBins[t], n = pCount[p], v = new DataView(rec.buffer, rec.byteOffset, n * 16);
+    if (scratch.length < G * G * G * B) scratch = new Float64Array(G * G * G * B);
+    const cs = 2 * tHalf[t] / G, lo = [0, 1, 2].map((a) => tC[t * 3 + a] - tHalf[t]), touched = new Int32Array(n);
+    // a cell holds its upper faces, not its lower, as an octant does (build_tiles.py, cell_of)
+    const cellOf = (x: number, a: number) => Math.min(G - 1, Math.max(0, Math.ceil((x - lo[a]) / cs) - 1));
+    let m = 0;
+    for (let s = 0; s < n; s++) {
+      const o = s * 16, packed = v.getUint32(o + 12, true);
+      const c = (cellOf(v.getFloat32(o, true), 0) * G + cellOf(v.getFloat32(o + 4, true), 1)) * G + cellOf(v.getFloat32(o + 8, true), 2);
+      const key = c * B + ((((packed >>> 16) & 255) * B) >> 8);
+      if (!scratch[key]) touched[m++] = key;
+      scratch[key] += Math.pow(10, -0.4 * ((packed & 0xffff) / 1000 - 15));
     }
-    let lost = 0, all = 0;
-    for (let t = nT - 1; t >= 0; t--) {          // children come after their parents: from the last tile up
-      if (!live[t]) continue;
-      let excess = 0, room = 0;
-      for (let o = 0; o < 8; o++) {
-        const c = tKid[t * 8 + o], i = t * 8 + o;
-        // what this octant carries: its own stars not drawn, and below it what a live child could not place, or
-        // everything below when no child there is live
-        const need = undrawn[i] + (c >= 0 && live[c] ? up[c] : tBelow[i]);
-        if (dW[i] > 0) {
-          const g = (dW[i] + need) / dW[i];
-          if (g > CAP) { gain[i] = CAP; excess += need - (CAP - 1) * dW[i]; }
-          else { gain[i] = g; room += (CAP - g) * dW[i]; }
-        } else { gain[i] = 1; excess += need; }
-      }
-      // past the cap: spread over the octants of this tile that have room; what is left goes up a level
-      if (excess > 0 && room > 0) {
-        const share = Math.min(1, excess / room);
-        for (let o = 0; o < 8; o++) { const i = t * 8 + o; if (dW[i] > 0 && gain[i] < CAP) gain[i] += share * (CAP - gain[i]); }
-        excess = Math.max(0, excess - room);
-      }
-      if (tParent[t] >= 0) up[t] = excess;
-      else { lost += excess; for (let o = 0; o < 8; o++) all += tOwn[t * 8 + o] + tBelow[t * 8 + o]; }
+    const keys = touched.slice(0, m), light = new Float32Array(m);
+    for (let i = 0; i < m; i++) { light[i] = scratch[keys[i]]; scratch[keys[i]] = 0; }
+    sums[p] = { keys, light, at: null };
+  }
+  const find = (cells: Uint16Array, c: number) => {
+    let lo = 0, hi = cells.length - 1;
+    while (lo <= hi) { const m = (lo + hi) >> 1; if (cells[m] < c) lo = m + 1; else if (cells[m] > c) hi = m - 1; else return m; }
+    return -1;
+  };
+  /** Where a page's sums go in its tile's map's cells. */
+  function placeSums(p: number, M: TileMap) {
+    const S = sums[p]!, B = tBins[pTile[p]];
+    if (S.at) return S.at;
+    S.at = new Int32Array(S.keys.length);
+    for (let i = 0; i < S.keys.length; i++) {
+      const c = find(M.cells, Math.floor(S.keys[i] / B));
+      if (c < 0) throw new Error(`tile ${tPath[pTile[p]]}: a star in a cell its map does not have`);
+      S.at[i] = c * 8 + S.keys[i] % B;
     }
-    kept = all ? 1 - lost / all : 1;
+    return S.at;
+  }
+  /** Each cell of a child's map: the cell of its parent's map it lies in (an even grid: each is in one octant). */
+  function placeUp(c: number, M: TileMap) {
+    if (M.up) return M.up;
+    const P = maps[tParent[c]]!, G = tGrid[c], g = G / 2, oct = tOct[c];
+    const off = [oct & 1 ? g : 0, oct & 2 ? g : 0, oct & 4 ? g : 0];
+    M.up = new Int32Array(M.n);
+    for (let j = 0; j < M.n; j++) {
+      const id = M.cells[j], x = Math.floor(id / (G * G)), y = Math.floor(id / G) % G, z = id % G;
+      const q = find(P.cells, ((off[0] + (x >> 1)) * G + off[1] + (y >> 1)) * G + off[2] + (z >> 1));
+      if (q < 0) throw new Error(`tile ${tPath[c]}: light where its parent's map has none`);
+      M.up[j] = q;
+    }
+    return M.up;
+  }
+  /** A tile's remainder: its map at its weight, less its drawn pages' light at theirs, less what its children in show
+   *  at theirs. Below the map's rounding it is nothing. */
+  function remainder(t: number) {
+    const M = maps[t]!, m = mw[t], R = M.R, L = M.L;
+    for (let i = 0; i < R.length; i++) R[i] = m * L[i];
+    for (let p = tFirst[t]; p < tFirst[t] + tPages[t]; p++) {
+      if (!listed[p] || !(w[p] > 0) || !sums[p]) continue;
+      const at = placeSums(p, M), light = sums[p]!.light, wp = w[p];
+      for (let i = 0; i < at.length; i++) R[at[i]] -= wp * light[i];
+    }
+    for (const c of tKids[t]) {
+      const C = maps[c];
+      if (!C || !(mw[c] > 0)) continue;
+      const up = placeUp(c, C), mc = mw[c], Lc = C.L;
+      for (let j = 0; j < C.n; j++) { const a = up[j] * 8, b = j * 8; for (let k = 0; k < 8; k++) R[a + k] -= mc * Lc[b + k]; }
+    }
+    let lit = 0;
+    for (let i = 0; i < M.n; i++) {
+      let T = 0;
+      for (let k = i * 8; k < i * 8 + 8; k++) { if (!(R[k] > ROUNDING * m * L[k])) R[k] = 0; T += R[k]; }
+      if (T > 0) lit++;
+      M.T[i] = T;
+    }
+    M.lit = lit;
+  }
+
+  // ---- the maps' cells on the GPU (lightmap.ts draws them): chunks of CHUNK cells, each 48 bytes: the light's place,
+  // the cell's number, its remainder by bin. A tile with light left holds chunks; the frame's list names them ----
+  const CELL = 48;
+  let cellBuf = device.createBuffer({ size: 512 * CHUNK * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  let chunkCap = 512, cellVersion = 0;
+  const freeChunks: number[] = [];
+  for (let k = chunkCap - 1; k >= 0; k--) freeChunks.push(k);
+  let chunkList = device.createBuffer({ size: 1024 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  let chunkData = new ArrayBuffer(1024 * 32), chunksInView = 0, chunksAll = 0;
+  function takeChunk() {
+    if (!freeChunks.length) {
+      const was = cellBuf, cap = chunkCap * 2;
+      cellBuf = device.createBuffer({ size: cap * CHUNK * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(was, 0, cellBuf, 0, was.size);
+      device.queue.submit([enc.finish()]);
+      was.destroy();
+      for (let k = cap - 1; k >= chunkCap; k--) freeChunks.push(k);
+      chunkCap = cap; cellVersion++;
+    }
+    return freeChunks.pop()!;
+  }
+  function sendCells(t: number) {
+    const M = maps[t]!, need = M.lit ? Math.ceil(M.n / CHUNK) : 0;
+    while (M.chunks.length > need) freeChunks.push(M.chunks.pop()!);
+    while (M.chunks.length < need) M.chunks.push(takeChunk());
+    if (!need) return;
+    const b = new ArrayBuffer(M.n * CELL), f = new Float32Array(b), u = new Uint32Array(b);
+    for (let i = 0; i < M.n; i++) {
+      const o = i * 12;
+      f[o] = M.pos[i * 3]; f[o + 1] = M.pos[i * 3 + 1]; f[o + 2] = M.pos[i * 3 + 2]; u[o + 3] = M.cells[i];
+      for (let k = 0; k < 8; k++) f[o + 4 + k] = M.R[i * 8 + k];
+    }
+    M.chunks.forEach((c, k) => device.queue.writeBuffer(cellBuf, c * CHUNK * CELL, b, k * CHUNK * CELL, Math.min(CHUNK, M.n - k * CHUNK) * CELL));
   }
 
   // ---- the numbers of the scripted flight and the checks ----
-  let C = curve(2);
+  let C = curve(2), mapCells = 0, pathTiles: number[] = [], pathStars = 0;
   let pop = 0, popAt = "", popEver = 0;
   const stats = { bytes: 0, requests: 0, typeBytes: 0, cpuMs: 0, dropped: 0 };   // dropped: requests given up for more urgent ones
 
@@ -480,7 +561,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       }
       const p = evictable.pop();
       if (p === undefined) return -1;
-      free.push(slot[p]); slot[p] = -1; state[p] = 0; resident -= pCount[p];
+      free.push(slot[p]); slot[p] = -1; state[p] = 0; resident -= pCount[p]; sums[p] = null;
     }
     return free.pop()!;
   }
@@ -496,21 +577,27 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   async function fetchRun(t: number, k0: number, k1: number) {
     inflight++;
     const url = tPath[t], whole = k0 === 0 && k1 === tPages[t] - 1, r: Request = { t, k0, k1, stop: new AbortController() };
-    const from = k0 * PAGE_STARS * 16, to = Math.min(tCount[t], (k1 + 1) * PAGE_STARS) * 16 - 1;
+    // the tile's file: its map, then its stars. The first page comes with the map
+    const map = tMapBytes[t], head = k0 === 0 ? map : 0;
+    const from = k0 === 0 ? 0 : map + k0 * PAGE_STARS * 16, to = map + Math.min(tCount[t], (k1 + 1) * PAGE_STARS) * 16 - 1;
+    const s0 = k0 * PAGE_STARS, s1 = Math.min(tCount[t], (k1 + 1) * PAGE_STARS) - 1;
     requests.add(r);
     let k = k0;   // the next page to come
     try {
       // the star types first, when a map wants them: a page is in once both are
-      const ty = typesOn ? await stream(url + ".t", from / 16, (to + 1) / 16 - 1, whole, r.stop.signal) : null;
+      const ty = typesOn ? await stream(url + ".t", s0, s1, whole, r.stop.signal) : null;
       if (ty) stats.typeBytes += ty.length;
       await stream(url + ".bin", from, to, whole, r.stop.signal, (rec, n) => {
+        if (head && !maps[t] && n >= head) readMap(t, rec.subarray(0, head));
         for (; k <= k1; k++) {
-          const p = tFirst[t] + k, s = slot[p], at = (k - k0) * PAGE_STARS;
-          if (n < (at + pCount[p]) * 16) break;
-          device.queue.writeBuffer(slabs[s >> 10].stars, (s & (SLAB_PAGES - 1)) * PAGE_STARS * 16, rec, at * 16, pCount[p] * 16);
+          const p = tFirst[t] + k, s = slot[p], at = (k - k0) * PAGE_STARS, b = head + at * 16;
+          if (n < b + pCount[p] * 16) break;
+          const recs = rec.subarray(b, b + pCount[p] * 16);
+          device.queue.writeBuffer(slabs[s >> 10].stars, (s & (SLAB_PAGES - 1)) * PAGE_STARS * 16, recs);
           if (ty) writeTypes(p, ty, at);
+          sumPage(p, recs);
           state[p] = 2; resident += pCount[p];
-          if (!counted[p]) { counted[p] = 1; took(rec.subarray(at * 16, (at + pCount[p]) * 16), tRow[t] + k * PAGE_STARS); }
+          if (!counted[p]) { counted[p] = 1; took(recs, tRow[t] + k * PAGE_STARS); }
         }
       });
       failures = 0;
@@ -586,7 +673,6 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     return pL[p] * 100 / Math.max(x * x + y * y + z * z, 1e-12) * exposure;
   };
   const show = (u: number) => C.at[cell(u)];
-  let checking = false;
   const vis = new Int32Array(nT);   // +frame: the tile was found in view that frame, -frame: out of it
   function update(v: View) {
     const t0 = performance.now();
@@ -596,6 +682,8 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     nCut = cut(P, v.limit, cutP, cutK);
     cutStars = 0;
     for (let k = 0; k < nCut; k++) { wanted[cutP[k]] = stamp; rank[cutP[k]] = k; cutStars += pCount[cutP[k]]; }
+    pathTiles = pathOf(P); pathStars = 0;
+    for (const t of pathTiles) pathStars += tCount[t];
     nAhead = v.ahead ? cut(v.ahead, v.limit, aheadP, aheadK) : 0;
     for (let k = 0; k < nAhead; k++) { wantedAhead[aheadP[k]] = stamp; rankAhead[aheadP[k]] = k; }
     // the atlas opens once the first OPEN stars of the cut are all in
@@ -617,40 +705,62 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       if (wanted[p] === stamp && state[p] === 2) { w[p] = Math.min(1, w[p] * rate); next.push(p); continue; }
       w[p] /= rate;
       const b = bOf(p, P, v.exposure);
-      let most = 1; for (let o = 0; o < 8; o++) most = Math.max(most, G[p * 8 + o]);
-      if (w[p] > Math.min(1 / 64, C.one / (b * most)) && w[p] > 1e-12) { next.push(p); continue; }
-      listed[p] = 0;
-      const v0 = show(Math.log(b * wWas[p] * most));
+      if (w[p] > Math.min(1 / 64, C.one / b) && w[p] > 1e-12) { next.push(p); continue; }
+      listed[p] = 0; dirty[pTile[p]] = 1;
+      const v0 = show(Math.log(b * wWas[p]));
       if (v0 > popNow) { popNow = v0; popWhy = `page ${p} out`; }
     }
+    // in the cut's order, a tile's pages after its first and a child after its parent: a page is drawn only once its
+    // tile's map is, and a map only once its parent's is (the caps below would hold it at nothing)
     for (let k = 0; k < nCut; k++) {
-      const p = cutP[k];
+      const p = cutP[k], t = pTile[p], first = tFirst[t];
       if (listed[p] || state[p] !== 2) continue;
+      if (p !== first ? !listed[first] : tParent[t] >= 0 && !listed[tFirst[tParent[t]]]) continue;
       const b = bOf(p, P, v.exposure);
-      w[p] = Math.min(1 / 64, C.one / b); wWas[p] = -1; G.fill(1, p * 8, p * 8 + 8); listed[p] = 1; next.push(p);
+      w[p] = Math.min(1 / 64, C.one / b); wWas[p] = 0; listed[p] = 1; next.push(p);
       const v0 = show(Math.log(b * w[p]));
       if (v0 > popNow) { popNow = v0; popWhy = `page ${p} in`; }
     }
-    drawnList = next;
-    // gains, and each page's shown light moving toward its weight times its octant's gain by at most the fade's ratio
-    // a frame: so a change in what carries the light (a child taking it over from its parent) is not a jump either
-    gains();
-    drawn = 0;
+    // no page is drawn brighter than its tile's map is in (its first page's weight), and no map brighter than its
+    // parent's: so a remainder is never less than nothing. In tile order, parents first
+    drawnList = next.sort((a, c) => a - c);
+    mwWas.set(mw);
     for (const p of drawnList) {
-      drawn += pCount[p];
-      if (wWas[p] < 0) continue;   // came in this frame, at gain 1
-      const t = pTile[p], u = Math.log(bOf(p, P, v.exposure));
-      for (let o = 0; o < 8; o++) {
-        if (!(pLight[p * 8 + o] > 0)) continue;
-        const i = p * 8 + o, aim = w[p] * gain[t * 8 + o], was = wWas[p] * G[i];
-        const E = Math.min(Math.max(aim, was / rate), was * rate);
-        G[i] = E / w[p];
-        // pop: no star of this octant (none brighter than the page's brightest) changes by more than this change of
-        // log light times the steepest the curve is below the brighter of the two
-        const d = Math.abs(Math.log(E / was));
-        if (d > 1e-9) { const v0 = d * C.steep[cell(u + Math.log(Math.max(E, was)))]; if (v0 > popNow) { popNow = v0; popWhy = `page ${p} octant ${o}`; } }
-      }
+      const t = pTile[p], first = tFirst[t];
+      if (p === first) {
+        if (tParent[t] >= 0) w[p] = Math.min(w[p], listed[tFirst[tParent[t]]] ? w[tFirst[tParent[t]]] : 0);
+      } else w[p] = Math.min(w[p], listed[first] ? w[first] : 0);
     }
+    mw.fill(0);
+    for (const p of drawnList) if (p === tFirst[pTile[p]] && maps[pTile[p]]) mw[pTile[p]] = w[p];
+    // the tiles whose remainder changed: their own map's weight or a page's, or a child's map's
+    for (const p of drawnList) if (w[p] !== wWas[p]) dirty[pTile[p]] = 1;
+    for (let t = 0; t < nT; t++) if (mw[t] !== mwWas[t]) { dirty[t] = 1; if (tParent[t] >= 0) dirty[tParent[t]] = 1; }
+    // remainders, and the pop of a map's light: how much a cell's light on its pixels (about a cell wide) changes
+    const fpx = v.H / (2 * v.tanY);
+    let cells = 0;
+    for (let t = 0; t < nT; t++) {
+      const M = maps[t];
+      if (!M) continue;
+      if (dirty[t]) {
+        dirty[t] = 0;
+        const before = M.T.slice();
+        if (mw[t] > 0) remainder(t); else { M.R.fill(0); M.T.fill(0); M.lit = 0; }
+        const cs = 2 * tHalf[t] / tGrid[t];
+        for (let i = 0; i < M.n; i++) {
+          if (M.T[i] === before[i]) continue;
+          const x = M.pos[i * 3] - P[0], y = M.pos[i * 3 + 1] - P[1], z = M.pos[i * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
+          const px = Math.max(1, cs * fpx / Math.sqrt(d2)) ** 2, k = 100 / d2 * v.exposure / px;
+          const v0 = Math.abs(show(Math.log(M.T[i] * k)) - show(Math.log(before[i] * k)));
+          if (v0 > popNow) { popNow = v0; popWhy = `map of tile ${tPath[t].split("/").pop()} cell ${M.cells[i]}`; }
+        }
+        sendCells(t);
+      }
+      if (M.lit) cells += M.lit;
+    }
+    mapCells = cells;
+    drawn = 0;
+    for (const p of drawnList) drawn += pCount[p];
     const pp = popNow / 60 / Math.max(Math.min(v.dt, 0.1), 1 / 240);
     if (pp > pop) { pop = pp; popAt = popWhy; }
     popEver = Math.max(popEver, pp);
@@ -664,25 +774,18 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       if (dot(rel, rel) <= R * R || near2(t, P) < 10 * pL[tFirst[t]]) return true;   // 10: SPRITE_FADE
       return planes.every((n) => dot(n, rel) >= -R);
     };
-    const lim = checking ? -C.lim : C.lim;
     const fill = (s: number, n: number, p: number) => {
-      const at = n * ENTRY, u = new Uint32Array(lists[s], at, 16), f = new Float32Array(lists[s], at, 16);
-      if (p < 0) { u[0] = 0; u[1] = 1; u[2] = sunRow; f[3] = 1; f[4] = f[5] = f[6] = 0; f[7] = lim; f.fill(1, 8, 16); return; }
+      const at = n * ENTRY, u = new Uint32Array(lists[s], at, 4), f = new Float32Array(lists[s], at, 4);
+      if (p < 0) { u[0] = 0; u[1] = 1; u[2] = sunRow; f[3] = 1; return; }
       const t = pTile[p], q = slot[p];
       u[0] = (q & (SLAB_PAGES - 1)) * PAGE_STARS; u[1] = pCount[p]; u[2] = tRow[t] + pK[p] * PAGE_STARS; f[3] = w[p];
-      f[4] = tC[t * 3]; f[5] = tC[t * 3 + 1]; f[6] = tC[t * 3 + 2]; f[7] = lim;
-      for (let o = 0; o < 8; o++) f[8 + o] = G[p * 8 + o];
     };
     const ins: number[][] = slabs.map(() => []), outs: number[][] = slabs.map(() => []);
-    for (const p of drawnList) {
-      const t = pTile[p];
-      if (Math.abs(vis[t]) !== stamp) vis[t] = inView(t) ? stamp : -stamp;
-      (vis[t] > 0 ? ins : outs)[slot[p] >> 10].push(p);
-    }
+    const vis1 = (t: number) => { if (Math.abs(vis[t]) !== stamp) vis[t] = inView(t) ? stamp : -stamp; return vis[t] > 0; };
+    for (const p of drawnList) (vis1(pTile[p]) ? ins : outs)[slot[p] >> 10].push(p);
     // in tile order: stars next to each other in a dispatch land near each other on screen, which the atomic adds
     // of the splat are faster for (#100, step 2: up to 2.5 times inside the disc)
     slabs.forEach((s, k) => {
-      ins[k].sort((a, c) => a - c); outs[k].sort((a, c) => a - c);
       let n = 0;
       if (k === 0) fill(0, n++, -1);
       for (const p of ins[k]) fill(k, n++, p);
@@ -690,6 +793,29 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       for (const p of outs[k]) fill(k, n++, p);
       s.entries = n;
     });
+    // the maps' chunks: of tiles in view first, as the pages
+    const cin: number[] = [], cout: number[] = [];
+    for (let t = 0; t < nT; t++) { const M = maps[t]; if (M && M.chunks.length) (vis1(t) ? cin : cout).push(t); }
+    let nc = 0;
+    for (const t of [...cin, ...cout]) nc += maps[t]!.chunks.length;
+    if (chunkData.byteLength < nc * 32) {
+      chunkData = new ArrayBuffer(Math.max(nc * 32, chunkData.byteLength * 2));
+      chunkList.destroy(); chunkList = device.createBuffer({ size: chunkData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
+    }
+    const cu = new Uint32Array(chunkData), cf = new Float32Array(chunkData);
+    let k = 0;
+    for (const t of [...cin, ...cout]) {
+      const M = maps[t]!, cs = 2 * tHalf[t] / tGrid[t];
+      M.chunks.forEach((c, j) => {
+        const o = k * 8;
+        cu[o] = c * CHUNK; cu[o + 1] = Math.min(CHUNK, M.n - j * CHUNK); cf[o + 2] = cs; cu[o + 3] = tGrid[t];
+        cf[o + 4] = tC[t * 3] - tHalf[t]; cf[o + 5] = tC[t * 3 + 1] - tHalf[t]; cf[o + 6] = tC[t * 3 + 2] - tHalf[t]; cf[o + 7] = 0;
+        k++;
+      });
+      if (t === cin[cin.length - 1]) chunksInView = k;
+    }
+    if (!cin.length) chunksInView = 0;
+    chunksAll = k;
     fetchMore(P, v.flying);
     stats.cpuMs = stats.cpuMs * 0.95 + (performance.now() - t0) * 0.05;
   }
@@ -711,8 +837,12 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     /** stars in the slabs */
     get resident() { return resident; },
     get opened() { return opened; },
-    /** the share of the light the gains could place, at the top of the trees */
-    get kept() { return kept; },
+    /** map cells with light left to draw */
+    get mapCells() { return mapCells; },
+    /** the camera's path: the tiles that hold it, and their stars, all of which are in the cut */
+    get path() { return { tiles: pathTiles.map((t) => tPath[t].split("/").pop()!), stars: pathStars }; },
+    /** the maps' cells on the GPU and the frame's list of their chunks: in view first, then the rest (lightmap.ts) */
+    get cells() { return { buffer: cellBuf, list: chunkList, inView: chunksInView, all: chunksAll, version: cellVersion }; },
     get stats() { return stats; },
     /** the largest pop since resetPop (of 255, scaled to 1/60 s), and which page and octant made it */
     get pop() { return { pop, at: popAt, ever: popEver }; },
@@ -720,10 +850,6 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     get inflight() { return inflight; },
     /** the line, bytes a second, as measured */
     get rate() { return rate; },
-    /** the picture check: the splat notes the largest gains it shows (LIGHT_EXTRA) */
-    set checking(c: boolean) { checking = c; },
-    /** the brightness, in the frame's display units, past which no gain lifts a star */
-    get lim() { return C.lim; },
     /** the cut from where the camera is: all its pages in, faded in, and nothing else drawn */
     get settled() {
       for (let k = 0; k < nCut; k++) { const p = cutP[k]; if (state[p] !== 2 || !listed[p] || w[p] < 1) return false; }
@@ -742,7 +868,17 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         pages++; bytes += pCount[p] * 16;
         if (full > late) { late = full; at = `page ${p} (tile ${tPath[pTile[p]].split("/").pop()}, ${k} of ${nCut} in the cut, ${Math.sqrt((pAt[p * 3] - P[0]) ** 2 + (pAt[p * 3 + 1] - P[1]) ** 2 + (pAt[p * 3 + 2] - P[2]) ** 2).toFixed(1)} pc off)`; }
       }
-      return { late, fading, pages, bytes, at };
+      // the cells the camera is in, left out of the picture (lightmap.ts) while their stars are not all in
+      let inside = 0, all = 0;
+      for (let t = 0; t < nT; t++) { const M = maps[t]; if (M && mw[t] > 0) for (let i = 0; i < M.n; i++) all += M.T[i]; }
+      for (const t of pathOf(P)) {
+        const M = maps[t];
+        if (!M || !(mw[t] > 0)) continue;
+        const G = tGrid[t], cs = 2 * tHalf[t] / G, ijk = [0, 1, 2].map((a) => Math.min(G - 1, Math.max(0, Math.ceil((P[a] - tC[t * 3 + a] + tHalf[t]) / cs) - 1)));
+        const i = find(M.cells, (ijk[0] * G + ijk[1]) * G + ijk[2]);
+        if (i >= 0) inside += M.T[i];
+      }
+      return { late, fading, pages, bytes, at, inside: all ? inside / all : 0 };
     },
     /** The brightest of the pages' brightest stars about d parsecs from the Sun (within a tenth): the scripted
      *  flight's star "about 1,000 pc off". */
@@ -763,7 +899,10 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     /** true while the black holes' pictures of the sky all round are drawn: they want every page, not those in view */
     whole: false,
     /** Before a frame's passes: the lists go to the GPU. */
-    flush() { slabs.forEach((s, k) => { if (s.entries) device.queue.writeBuffer(s.list, 0, lists[k], 0, s.entries * ENTRY); }); },
+    flush() {
+      slabs.forEach((s, k) => { if (s.entries) device.queue.writeBuffer(s.list, 0, lists[k], 0, s.entries * ENTRY); });
+      if (chunksAll) device.queue.writeBuffer(chunkList, 0, chunkData, 0, chunksAll * 32);
+    },
     /** One star pass: the pipeline over every slab's list, one dispatch each. */
     dispatch(cp: GPUComputePassEncoder, pipe: GPUComputePipeline, group: (s: Slab) => GPUBindGroup) {
       cp.setPipeline(pipe);

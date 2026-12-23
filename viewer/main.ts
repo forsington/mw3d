@@ -18,7 +18,8 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { TILES, ROWS, LIGHT_EXTRA, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
+import { TILES, ROWS, openBuild, createPool, pagedSplat, pagedPick, perSlab, type Slab } from "./tiles";
+import { createLightMap } from "./lightmap";
 import { rangeOf, rangeSvg } from "./range";
 
 type Meta = {
@@ -743,14 +744,16 @@ async function main() {
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  // #100: the light of the stars the tiles do not draw, from their light maps (lightmap.ts)
+  const lightMap = pool ? createLightMap(device, COMMON, pool, colourBuf) : null;
   const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
   if (hasTs) {
-    tsQuery = device.createQuerySet({ type: "timestamp", count: 2 });
-    tsResolve = device.createBuffer({ size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
-    tsRead = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    tsQuery = device.createQuerySet({ type: "timestamp", count: 4 });   // the frame; the maps' pass by itself (#100)
+    tsResolve = device.createBuffer({ size: 32, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+    tsRead = device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   }
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
@@ -788,7 +791,7 @@ async function main() {
     if (w === W && h === H && lightBuf) return;
     W = w; H = h; canvas.width = w; canvas.height = h;
     lightBuf?.destroy();
-    lightBuf = device.createBuffer({ size: w * h * 12 + (pool ? LIGHT_EXTRA : 0), usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
+    lightBuf = device.createBuffer({ size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
@@ -1423,6 +1426,8 @@ async function main() {
     device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight,
     starAt: (row) => pool ? pool.locate(row) : row < loaded ? [starBuf, row * 16] : null, pool,
     splat: splatPipeT ?? splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs, map: () => maps ?? null,
+    // a face is a square 90 degree view: its focal length is half its side
+    lightMap: lightMap ? (enc, to) => lightMap.encode(enc, { frame: to.frame, light: to.light, w: to.N, h: to.N, fpx: to.N / 2 }, true, mapNeutral) : null,
   });
   star = createStar({
     device, format, timed: hasTs, sprites: spriteBuf, camPos: () => cam.pos, basis, fov: () => cam.fov, selected: () => selected?.row ?? -1,
@@ -1606,7 +1611,9 @@ async function main() {
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   // for headless checks (#100): the GPU time of recent frames, and the light the star pass added up in one frame
-  const gpuTimes: number[] = [];
+  let mapNeutral = false;   // #100: the maps' light is drawn without colour (lightmap.ts)
+  let mapsOn = params.get("maps") !== "0";   // ?maps=0: the stars alone, to compare
+  const gpuTimes: number[] = [], mapTimes: number[] = [];   // mapTimes: the maps' pass of those frames (lightmap.ts)
   let sumAsked: ((s: { light: number[]; lit: number; drawn: number }) => void) | null = null;
   function sumLight(enc: GPUCommandEncoder) {
     const done = sumAsked!, size = lightBuf!.size, read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
@@ -1616,7 +1623,7 @@ async function main() {
     return () => read.mapAsync(GPUMapMode.READ).then(() => {
       const v = new Uint32Array(read.getMappedRange()), light = [0, 0, 0];
       let lit = 0;
-      for (let k = 0; k + 2 < v.length - (pool ? LIGHT_EXTRA / 4 : 0); k += 3) { light[0] += v[k]; light[1] += v[k + 1]; light[2] += v[k + 2]; if (v[k] || v[k + 1] || v[k + 2]) lit++; }
+      for (let k = 0; k + 2 < v.length; k += 3) { light[0] += v[k]; light[1] += v[k + 1]; light[2] += v[k + 2]; if (v[k] || v[k + 1] || v[k + 2]) lit++; }
       read.unmap(); read.destroy();
       done({ light: light.map((x) => x / SCALE), lit, drawn });
     });
@@ -1632,8 +1639,8 @@ async function main() {
     if (len3(vel) * 1.5 > 0.5) return add3(cam.pos, mul3(vel, 1.5));
     return selected && selected.row !== SUN_ROW && Number.isFinite(selected.pos[0]) ? selected.pos : null;
   }
-  // #100: the picture check. The light buffer read back: its sum, the mean shown value (0 to 255, as the tone pass
-  // shows it) of each 16-pixel block, and the largest gains the splat noted (tiles.ts, liftSeen)
+  // #100: the picture check. The light buffer read back: its sum, and the mean shown value (0 to 255, as the tone pass
+  // shows it) of each 16-pixel block and of each 4-pixel block
   let pictureAsked: ((p: unknown) => void) | null = null;
   function picture(enc: GPUCommandEncoder) {
     const done = pictureAsked!, size = lightBuf!.size, read = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
@@ -1641,8 +1648,8 @@ async function main() {
     pictureAsked = null;
     enc.copyBufferToBuffer(lightBuf!, 0, read, 0, size);
     return () => read.mapAsync(GPUMapMode.READ).then(() => {
-      const v = new Uint32Array(read.getMappedRange()), f = new Float32Array(v.buffer);
-      const bw = Math.floor(w / 16), bh = Math.floor(h / 16), blocks = new Float64Array(bw * bh);
+      const v = new Uint32Array(read.getMappedRange());
+      const bw = Math.floor(w / 16), bh = Math.floor(h / 16), blocks = new Float64Array(bw * bh), fine = new Float32Array(bw * 4 * bh * 4);
       const srgb = (c: number) => c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
       let light = 0;
       const o = [0, 0, 0];
@@ -1662,9 +1669,9 @@ async function main() {
           sum += 255 * srgb(q);
         }
         blocks[(y >> 4) * bw + (x >> 4)] += sum / 3 / 256;
+        fine[(y >> 2) * bw * 4 + (x >> 2)] += sum / 3 / 16;
       }
-      const n = v.length;
-      const out = { light, blocks: Array.from(blocks), bw, bh, drawn, gainSeen: pool ? f[n - 2] : 1, gainAny: pool ? f[n - 1] : 1, kept: pool?.kept ?? 1, lim: pool?.lim ?? 0 };
+      const out = { light, blocks: Array.from(blocks), fine: Array.from(fine), bw, bh, drawn, mapCells: pool?.mapCells ?? 0, path: pool?.path ?? null };
       read.unmap(); read.destroy();
       done(out);
     });
@@ -1735,7 +1742,7 @@ async function main() {
     const groups = Math.ceil(drawN / 256);
     const gx = Math.min(groups, 65535), gy = Math.ceil(groups / gx);
     fu[23] = gx * 256;
-    fu[24] = pool ? 255 : qFromRel(relFromSlider(sliderPos));   // #100: the tiles' gains count every star, so none is hidden
+    fu[24] = pool ? 255 : qFromRel(relFromSlider(sliderPos));   // #100: the tiles' maps count every star, so none is hidden
     fu[25] = certainty;
     // a star's point (STAR_LOOK): as wide in CSS pixels on every screen, and never so narrow in the screen's own pixels
     // that it flickers as it moves across them
@@ -1763,8 +1770,19 @@ async function main() {
       if (!maps!.splat(cp)) { cp.setPipeline(splatPipe); cp.setBindGroup(0, splatBG); }
       cp.dispatchWorkgroups(gx, gy);
     }
-    cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8);
+    // #100: the light maps' light goes into the light buffer before the meter reads it, so the exposure sees all the
+    // light, as with every star drawn. With the stars coloured by type the meter reads the atlas's buffer as before,
+    // which then holds the maps' light alone: it is read first
+    const typed = maps!.state.on && maps!.state.ready;
+    const mapping = !!lightMap && mapsOn;
+    if (!mapping || typed) { cp.setPipeline(meterPipe); cp.setBindGroup(0, meterBG); cp.dispatchWorkgroups(12, 8); }
     cp.end();
+    if (mapping) {
+      mapNeutral = certainty === 2 || ((maps!.state.on || maps!.state.box !== null) && maps!.state.ready);
+      lightMap.encode(enc, { frame: frameBuf, light: lightBuf!, w: W, h: H, fpx: H / (2 * Math.tan(cam.fov / 2)) }, false, mapNeutral,
+        tsQuery ? { querySet: tsQuery, beginningOfPassWriteIndex: 2, endOfPassWriteIndex: 3 } : undefined);
+      if (!typed) { const mp = enc.beginComputePass(); mp.setPipeline(meterPipe); mp.setBindGroup(0, meterBG); mp.dispatchWorkgroups(12, 8); mp.end(); }
+    }
     star!.encode(enc);
     const rp = enc.beginRenderPass({
       colorAttachments: [{ view: aside ?? ctx.getCurrentTexture().createView(), loadOp: "clear", storeOp: "store", clearValue: { r: 0, g: 0, b: 0, a: 1 } }],
@@ -1781,7 +1799,7 @@ async function main() {
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
     const doTs = tsQuery && !tsBusy;
-    if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 16); }
+    if (doTs) { enc.resolveQuerySet(tsQuery!, 0, mapping ? 4 : 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 32); }
     device.queue.submit([enc.finish()]);
     if (picked) readPick();
     if (summing) summing();
@@ -1804,6 +1822,8 @@ async function main() {
         tsRead!.unmap(); tsBusy = false;
         const ms = Number(t[1] - t[0]) / 1e6;
         if (ms > 0 && ms < 1000) { gpuMs = gpuMs * 0.9 + ms * 0.1; budget.gpuSample(ms); gpuTimes.push(ms); if (gpuTimes.length > 1000) gpuTimes.shift(); }
+        const mm = Number(t[3] - t[2]) / 1e6;
+        if (mapping && mm > 0 && mm < 1000) { mapTimes.push(mm); if (mapTimes.length > 1000) mapTimes.shift(); }
       });
     }
 
@@ -2678,13 +2698,14 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get pool() { return pool; }, device, get loaded() { return loaded; },
+  (window as any).mw = { get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
     lightSum: () => new Promise((r) => { sumAsked = r; }), picture: () => new Promise((r) => { pictureAsked = r; }), get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   // #100: ?flight=check, the scripted flight (with ?stars=tiles): open at the Sun and wait for its cut, then fly to a
   // star about 1,000 pc off, to the Galaxy view, and back. Per leg: late (when the flight ends, how bright the
   // brightest star of a page the cut wants and has not got should show, of 255), fading (the most a star of a page
-  // that is in but still fading in lacks), the bytes, requests and time until the cut is in, and pop (the largest
-  // change of one star's shown value in 1/60 s caused by weights and gains). pop above 8, over the whole run, fails;
+  // that is in but still fading in lacks), inside (the share of the maps' light in the cells the camera is in, left out
+  // until their stars are in), the bytes, requests and time until the cut is in, and pop (the largest change of one
+  // star's, or one map cell's, shown value in 1/60 s caused by the weights). pop above 8, over the whole run, fails;
   // late is reported and fails nothing yet. The result is in mw.check and the console. ?line=5 paces the fetches at
   // 5 MiB/s, ?cap= caps the star budget, ?timing=frames steers it by the time between frames
   async function flightCheck() {
@@ -2702,7 +2723,7 @@ async function main() {
       await until(() => !flight && !anim);
       const ms = performance.now() - t1, L = p.late(cam.pos, ff[19]), budgetAt = Math.min(budget.limit, starCap);
       const settled = await until(() => p.settled, 300000);
-      legs.push({ name, flightMs: Math.round(ms), late: +L.late.toFixed(1), lateAt: L.at, fading: +L.fading.toFixed(1), latePages: L.pages, lateMB: +(L.bytes / 1048576).toFixed(1), budget: budgetAt,
+      legs.push({ name, flightMs: Math.round(ms), late: +L.late.toFixed(1), lateAt: L.at, fading: +L.fading.toFixed(1), inside: +L.inside.toFixed(4), latePages: L.pages, lateMB: +(L.bytes / 1048576).toFixed(1), budget: budgetAt,
         settled, fillMs: Math.round(performance.now() - t1), MB: +((p.stats.bytes - b0) / 1048576).toFixed(1), requests: p.stats.requests - r0,
         pop: +p.pop.pop.toFixed(2), popAt: p.pop.at });
     };

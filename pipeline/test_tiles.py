@@ -24,8 +24,8 @@ def made_up(n):
     return stars
 
 
-def tree(stars, **kw):
-    return T.sums(stars, T.build(stars, tile_stars=K, fold=FOLD, **kw), page_stars=PAGE)
+def tree(stars, grid=8, **kw):
+    return T.maps(stars, T.sums(stars, T.build(stars, tile_stars=K, fold=FOLD, **kw), page_stars=PAGE), grid=grid)
 
 
 def build_dir(out):
@@ -38,7 +38,9 @@ def from_disk(out):
     d = build_dir(out)
     head, tiles = T.read_index((d / "v" / "index.bin").read_bytes())
     for t in tiles:
-        t["stars"] = np.fromfile(d / "v" / f"{t['path']}.bin", dtype=T.STAR)
+        raw = (d / "v" / f"{t['path']}.bin").read_bytes()
+        t["map"] = T.read_map(raw[:t["map_bytes"]], t["map_cells"], head["bins"])
+        t["stars"] = np.frombuffer(raw, T.STAR, offset=t["map_bytes"])
     return head, tiles
 
 
@@ -117,6 +119,32 @@ with tempfile.TemporaryDirectory() as tmp:
             assert (c["stars"]["p"] & 0xFFFF).min() >= code[:K].max()                     # the parent took the brightest
         if kids:
             assert t["count"] >= K                                                        # a tile with children is full
+    # Each tile's map, from the files alone: every star of its cube (its own and all below) in the cell it lies in, by
+    # colour bin, to a half float's rounding; the light's place in each cell where the stars' light-weighted mean is
+    G, B = head["grid"], head["bins"]
+    assert (G, B) == (8, T.BINS) and all(t["map_bytes"] % 16 == 0 for t in read)
+    for i, t in enumerate(read):
+        inside = [t["stars"]]
+        stack = [c for c in range(len(read)) if read[c]["parent"] == i]
+        while stack:
+            c = stack.pop(); inside.append(read[c]["stars"]); stack += [k for k in range(len(read)) if read[k]["parent"] == c]
+        s = np.concatenate(inside)
+        p = np.stack([s["x"], s["y"], s["z"]], 1).astype(np.float64)
+        side = 2 * t["half"] / G
+        ijk = np.clip(np.ceil((p - (t["centre"] - t["half"])) / side) - 1, 0, G - 1).astype(np.int64)   # upper faces in, as octants
+        cell = (ijk[:, 0] * G + ijk[:, 1]) * G + ijk[:, 2]
+        light, colour = T.light_of(s["p"] & 0xFFFF), ((s["p"] >> 16) & 0xFF).astype(np.int64) * B // 256
+        cells, mask, place, got = t["map"]
+        assert np.array_equal(cells, np.unique(cell)) and len(cells) == t["map_cells"]
+        want = np.bincount(np.searchsorted(cells, cell) * B + colour, weights=light, minlength=len(cells) * B).reshape(-1, B)
+        assert np.array_equal(mask, (want > 0) @ (1 << np.arange(B)))
+        # a half float: 2^-11 of the value, or below 2^-14 of the scale its least step, 2^-24 of the scale
+        assert np.allclose(got * t["map_scale"], want[want > 0], rtol=2 ** -11, atol=2 ** -25 * t["map_scale"])
+        assert np.isclose(got.sum() * t["map_scale"], t["own"].sum() + t["below"].sum(), rtol=1e-3)
+        k = np.searchsorted(cells, cell)
+        mean = np.stack([np.bincount(k, weights=light * p[:, a]) for a in range(3)], 1) / np.bincount(k, weights=light)[:, None]
+        corner = (t["centre"] - t["half"]) + np.stack([cells // (G * G), cells // G % G, cells % G], 1) * side
+        assert (np.abs(corner + place / 255 * side - mean) <= side / 255).all()
     # The Sun is a third of the way along every cube that holds it, never near a face.
     for t in read:
         if all(abs(c) < t["half"] for c in t["centre"]):
@@ -171,4 +199,10 @@ fails("a star in two tiles passed the check", lambda: T.check(stars, broken, til
 broken = tree(stars)
 broken[3]["own"] = broken[3]["own"] * 1.001
 fails("light that does not add up passed the check", lambda: T.check(stars, broken, tile_stars=K, fold=FOLD, page_stars=PAGE), AssertionError)
+# Cells that held their lower faces (floor) would put the star on the root's middle planes in one cell of the root's map
+# and another of its child's: the check that a map less its stars and its children's maps is nothing fails
+kept_rule = T.cell_of
+T.cell_of = lambda pos, lo, side, grid: np.clip(np.floor((pos - lo) / side), 0, grid - 1).astype(np.int64)
+fails("maps whose cells disagree with the octants passed the check", lambda: T.check(stars, tree(stars), tile_stars=K, fold=FOLD, page_stars=PAGE), AssertionError)
+T.cell_of = kept_rule
 print("tiles: ok")
