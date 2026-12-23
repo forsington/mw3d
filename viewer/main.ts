@@ -1762,7 +1762,7 @@ async function main() {
     counter.sync(); updateCertaintyCount();
   }
   const counter = createCount(pool ? TILES_TIP : undefined, pool && pool.trees.some((t) => t.name === "e") ? {
-    label: "+ Estimated", tip: LAYER_TIP, on: estimatedOn, set: setEstimated,
+    tip: LAYER_TIP, on: estimatedOn, set: setEstimated,
   } : undefined);
   const countRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let countBusy = false, countAt = 0;

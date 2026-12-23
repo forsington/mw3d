@@ -9,8 +9,9 @@ export const TILES_TIP = "Stars with their centre on the screen, of all the star
 // as the menu writes star counts: millions with two decimals, smaller counts in full
 const said = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(2)} million` : n.toLocaleString("en-US");
 
-/** The Estimated layer's toggle (#99): under the counts, which follow it. */
-export type LayerToggle = { label: string; tip: string; on: () => boolean; set: (on: boolean) => void };
+/** The Estimated layer's toggle (#99): one pill reading "Measured + Estimated" under the counts, which follow it.
+ *  Off, Measured alone is lit; on, the whole pill is. */
+export type LayerToggle = { tip: string; on: () => boolean; set: (on: boolean) => void };
 
 export function createCount(tip = TIP, toggle?: LayerToggle) {
   const box = document.createElement("div"); box.id = "count"; box.className = "ui";
@@ -21,16 +22,15 @@ export function createCount(tip = TIP, toggle?: LayerToggle) {
   let btn: HTMLButtonElement | null = null;
   if (toggle) {
     btn = document.createElement("button");
-    btn.className = "ct-layer switch"; btn.dataset.tip = toggle.tip;
-    btn.setAttribute("role", "switch");
-    btn.innerHTML = `<span class="w"></span><span class="tg"></span>`;
-    btn.querySelector(".w")!.textContent = toggle.label;
+    btn.className = "ct-layer"; btn.dataset.tip = toggle.tip;
+    btn.setAttribute("aria-pressed", "false");
+    btn.innerHTML = `<span class="m">Measured</span> <span class="e">+ Estimated</span>`;
     btn.onclick = () => toggle.set(!toggle.on());
     box.append(btn);
   }
   document.body.append(box);
   const put = (e: HTMLElement, t: string) => { if (e.textContent !== t) e.textContent = t; };
-  const sync = () => { if (btn && toggle) { const on = toggle.on(); btn.classList.toggle("on", on); btn.setAttribute("aria-checked", String(on)); } };
+  const sync = () => { if (btn && toggle) { const on = toggle.on(); btn.classList.toggle("on", on); btn.setAttribute("aria-pressed", String(on)); } };
   sync();
   return {
     show(inView: number, inAll: number) { put(view, `${said(inView)} stars in view`); put(all, `${said(inAll)} in all`); },
