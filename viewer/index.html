@@ -171,6 +171,10 @@
   .mchart canvas { position: static; display: block; width: 100%; height: auto; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; cursor: crosshair; }
   .mfoot { display: flex; justify-content: space-between; align-items: center; min-height: 24px; margin-top: 4px; color: var(--dim); font-size: 12px; }
   .mfoot button { padding: 2px 10px; font-size: 12px; }
+  .mkey { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+  .mkey canvas { position: static; display: block; width: 100%; height: auto; cursor: ew-resize; touch-action: none; }
+  .mnone { display: flex; align-items: center; gap: 10px; padding: 2px 0 0; color: var(--dim); font-size: 12px; white-space: nowrap; }
+  .mnone i { width: 14px; height: 9px; border-radius: 3px; flex: none; background: #4a4a4a; }
   .mside { position: absolute; left: 9px; top: 7px; height: calc(100% - 42px); display: flex; flex-direction: column; justify-content: space-between; color: var(--dim); font-size: 11px; pointer-events: none; }
   #dock .dbtn.set:not(.on) { color: var(--ink); }
   #dock .dbtn.set::before { content: ""; position: absolute; left: 32%; right: 32%; top: -3px; height: 2px; border-radius: 1px;
@@ -386,7 +390,7 @@
     #fade { height: 220px; }
     /* maps on a phone: low, so the view shows above them */
     #maps { width: auto; padding: 10px 14px 6px; }
-    .mchoice { display: flex; } .mrow { flex: 1; width: auto; white-space: nowrap; }
+    .mchoice { display: grid; grid-template-columns: 1fr 1fr; column-gap: 22px; } .mrow { width: auto; white-space: nowrap; }
     .mtypes { display: grid; grid-template-columns: 1fr 1fr; column-gap: 22px; }
     .mchart { margin-top: 6px; }
   }

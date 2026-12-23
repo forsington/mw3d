@@ -12,6 +12,8 @@ const structures = resolve(process.env.ATLAS_STRUCTURES ?? resolve(data, "struct
 // #100: the tiles (?stars=tiles) from ATLAS_TILES, by default <data>/tiles: tiles.json and the build it names
 const tiles = resolve(process.env.ATLAS_TILES ?? resolve(data, "tiles"));
 const TILE_FILE = /^\/(tiles\.json|stars-[0-9a-f]{16}\/([a-z]\/(index\.bin|r[0-7]*\.(bin|t|c))|rows\.json))$/;   // a tree's folder: v, e; .c the short cards (#99)
+// prototype for 1.4's metallicity and age maps: pipeline/proto_maps14.py writes them to <data>/maps-1.4-proto/look
+const maps14 = resolve(data, "maps-1.4-proto/look");
 // the card and search server /api goes to: ATLAS_API, by default cards.py on its port
 const api = process.env.ATLAS_API ?? "http://127.0.0.1:5178";
 const here = fileURLToPath(new URL(".", import.meta.url));
@@ -27,6 +29,16 @@ export default defineConfig(({ command }) => ({
   build: { rolldownOptions: { input: pages } },
   plugins: [{ name: "structures", configureServer(s) {
     s.middlewares.use("/structures.json", (_req, res) => { res.setHeader("content-type", "application/json"); res.end(readFileSync(structures)); });
+    s.middlewares.use("/maps14", (req, res) => {
+      const name = (req.url ?? "").split("?")[0].replace(/^\//, "");
+      if (!/^(maps14\.json|mh\.bin|age\.bin)$/.test(name)) { res.statusCode = 404; return res.end(); }
+      const file = resolve(maps14, name);
+      let size: number;
+      try { size = statSync(file).size; } catch { res.statusCode = 404; return res.end(); }
+      res.setHeader("content-type", name.endsWith(".json") ? "application/json" : "application/octet-stream");
+      res.setHeader("content-length", String(size));
+      createReadStream(file).pipe(res);
+    });
     s.middlewares.use((req, res, next) => {
       const path = (req.url ?? "").split("?")[0], m = path === "/tiles.json" ? ["", "tiles.json"] : path.startsWith("/tiles/") ? TILE_FILE.exec(path.slice(6)) : null;
       if (!m) return next();
