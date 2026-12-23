@@ -73,19 +73,27 @@
     text-shadow: 0 0 2px #000, 0 0 6px rgba(0,0,0,0.9); cursor: default; }
   #count span { display: block; }
   #count .ct-all { color: #b4b4b4; }
-  /* #99: the Estimated layer's toggle, one pill under the counts (the owner's drawing, 2026-12-23). Off, Measured alone
-     is lit; on, the whole pill is */
-  #count .ct-layer { display: inline-flex; margin-top: 8px; padding: 0; overflow: hidden; font-size: 13px; line-height: 17px; white-space: nowrap;
-    color: #fff; background: rgba(6,6,6,0.55); border: 1px solid rgba(255,255,255,0.32); border-radius: 999px; }
-  #count .ct-layer span { display: block; }
-  #count .ct-layer .m { padding: 6px 4px 7px 17px; text-shadow: 0 0 7px rgba(255,255,255,0.55); }
-  /* the Measured fill ends at the centre of the + (--split, set by count.ts from the glyph) */
-  #count .ct-layer:not(.on) { background: linear-gradient(90deg, rgba(255,255,255,0.13) var(--split, 50%), rgba(6,6,6,0.55) var(--split, 50%)); }
-  #count .ct-layer .e { padding: 6px 17px 7px 0; color: var(--dim); }
-  #count .ct-layer:hover { border-color: rgba(255,255,255,0.6); }
-  #count .ct-layer:hover .e { color: #c8c8c8; }
-  #count .ct-layer.on { border-color: #fff; background: rgba(255,255,255,0.13); }
-  #count .ct-layer.on .e { color: #fff; text-shadow: 0 0 7px rgba(255,255,255,0.55); }
+  /* the atlas switch (count.ts; the owner, 2026-12-23): one pill of three, Light, Measured and Full, under the counts. The
+     one picked is lit as the pill's Measured half was; the others dim */
+  #count .ct-atlas { display: inline-flex; margin-top: 8px; overflow: hidden; font-size: 13px; line-height: 17px; white-space: nowrap;
+    background: rgba(6,6,6,0.55); border: 1px solid rgba(255,255,255,0.32); border-radius: 999px; }
+  #count .ct-atlas button { font: inherit; padding: 6px 11px 7px; margin: 0; border: 0; border-radius: 0; background: none;
+    color: var(--dim); cursor: pointer; }
+  #count .ct-atlas button:first-child { padding-left: 17px; }
+  #count .ct-atlas button:last-child { padding-right: 17px; }
+  #count .ct-atlas button:hover { color: #c8c8c8; }
+  #count .ct-atlas button.on { color: #fff; background: rgba(255,255,255,0.13); text-shadow: 0 0 7px rgba(255,255,255,0.55); cursor: default; }
+  #count .ct-atlas:hover { border-color: rgba(255,255,255,0.6); }
+  /* said once, before a first pick of Measured or Full: what it streams, Continue or Cancel */
+  #count .ct-note { margin: 8px 0 0 auto; width: 250px; padding: 10px 12px; white-space: normal; text-align: left; font-size: 13px;
+    line-height: 18px; text-shadow: none; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  #count .ct-note p { margin: 0 0 9px; }
+  #count .ct-acts { display: flex; gap: 8px; justify-content: flex-end; }
+  #count .ct-acts button { font: inherit; padding: 4px 13px 5px; color: #fff; background: rgba(6,6,6,0.55); border: 1px solid rgba(255,255,255,0.32);
+    border-radius: 999px; cursor: pointer; }
+  #count .ct-acts button:hover { border-color: rgba(255,255,255,0.6); }
+  #count .ct-acts .go { border-color: #fff; background: rgba(255,255,255,0.13); }
+  #count .hidden { display: none; }
   #tag a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
   body.sheet-open #count { right: 400px; }
   #dials { right: 14px; top: 50px; width: 240px; background: var(--panel); border: 1px solid var(--line);
@@ -394,8 +402,10 @@
     #dock { left: 0; right: 0; bottom: max(8px, env(safe-area-inset-bottom)); transform: none; flex-wrap: wrap; padding: 0 6px; box-sizing: border-box; }
     #dock .sep { display: none; }
     #count { top: calc(max(18px, env(safe-area-inset-top)) + 48px); }   /* under the distance, which takes the screen's width */
-    #count .ct-layer { margin-top: 6px; font-size: 12px; }
-    #count .ct-layer .m { padding: 5px 4px 6px 14px; } #count .ct-layer .e { padding: 5px 14px 6px 0; }
+    #count .ct-atlas { margin-top: 6px; font-size: 12px; }
+    #count .ct-atlas button { padding: 5px 9px 6px; }
+    #count .ct-atlas button:first-child { padding-left: 14px; } #count .ct-atlas button:last-child { padding-right: 14px; }
+    #count .ct-note { width: min(250px, calc(100vw - 44px)); font-size: 12px; }
     body.sheet-open #count { right: max(22px, env(safe-area-inset-right)); }   /* the sheet sits low on a phone */
     #search { order: 1; width: 100%; margin-bottom: 4px; }
     #search .list { width: 100%; box-sizing: border-box; }
@@ -513,6 +523,18 @@
       The Sun is the one exception, drawn so you can find it.</p>
     <p>The cloud is the part of the galaxy Gaia sees brighter than magnitude 14, cut short by dust.
       It is not the shape of the Milky Way.</p>
+  </section>
+
+  <section>
+    <h3>Light, Measured and Full</h3>
+    <p>The switch under the star count picks the stars. Light, where the first visit starts, is today’s
+      <span class="n">16.7 million</span> stars, read once (255 MB). After that the atlas opens on the stars you picked last;
+      if streaming fails on this device, it goes back to Light.</p>
+    <p>Measured streams <span class="n">111.7 million</span> stars from Gaia DR4, each placed by its own parallax, as you fly:
+      about 0.6 GB as it opens, then 0.1 to 0.2 GB a flight. Full adds <span class="n">983 million</span> Estimated stars,
+      whose parallax alone is too unsure. Their distance is Bailer-Jones et al. 2021’s estimate, made with a model of the
+      galaxy, and each card shows the range it may lie in. Full streams about 0.6 GB as it opens, then 0.1 to 0.5 GB a flight, the long ones the most.
+      A long session of flying around can use 3 GB or more in Measured, 5 GB or more in Full.</p>
   </section>
 
   <section>

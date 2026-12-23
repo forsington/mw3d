@@ -31,6 +31,18 @@ export function rangeOf(r: Rec): Range | null {
   return { near, d, far, estimated };
 }
 
+export type Kind = "Measured" | "Estimated" | "Uncertain";
+/** #99 far stars: what a star's distance rests on, for its card. Estimated: a catalogue's estimate. Measured: its own
+ *  parallax passes the atlas's bar (measured_placement); a record that does not say so is measured only by its tree
+ *  (fallback, the tree's name). Uncertain: placed by a parallax that misses the bar (a naked-eye star whose range has
+ *  a far end, or, in Light, any star past the slider's default). Never Measured with no far limit. */
+export function kindOf(r: Rec, g: Range | null, fallback: Kind = "Measured"): Kind {
+  if (g?.estimated || r.placement === "estimated") return "Estimated";
+  if (r.placement === "uncertain" || r.measured_placement === false) return "Uncertain";
+  if (g && !Number.isFinite(g.far)) return "Uncertain";
+  return r.measured_placement === true || r.placement === "measured" ? "Measured" : fallback;
+}
+
 /** Light-years for a bound: with enough digits that the two ends of a tight range differ. */
 function boundLy(pc: number, g: Range, lyOf: (pc: number) => string) {
   const rel = (g.far - g.near) / (2 * g.d);

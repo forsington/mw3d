@@ -11,6 +11,7 @@ imports open_atlas() from here.
   &rows=tiles         #100: the rows are in tile order, as the viewer knows them with ?stars=tiles: the cards are still
                       kept by row of stars.bin, and the row maps of the tiles' current build translate both ways. A Gaia
                       DR4 id of a star new in 1.4 (no card here) is found in the build's short cards (#99)
+                      A card says the star's row in the other order too, file_row or tile_row, for the atlas switch
 
 First run builds data/look/cards/ (the stars with a row column, small row groups, so one row
 reads fast) and data/look/names.json from the lists in data/look/sources (fetched if missing):
@@ -495,7 +496,7 @@ def open_atlas(memory_limit="6GB", threads=None):
             f = tiled().file_of(row)
             rec = card(f) if f is not None else None
             if rec:
-                rec["row"] = row
+                rec["row"], rec["file_row"] = row, f
             return rec
         if not 0 <= row < count:
             raise ValueError("row outside the atlas")
@@ -509,6 +510,10 @@ def open_atlas(memory_limit="6GB", threads=None):
                 rec.update({c: v for c, v in zip(vc, vr[0]) if v is not None})
         if "source_id" in rec:
             rec["source_id"] = str(rec["source_id"])  # beyond 2^53: a JSON number would round it
+        if rowmap is not None and "tile_row" not in rec:  # the atlas switch carries a star between stars.bin and the tiles
+            t = rowmap.tile_of(row)
+            if t is not None:
+                rec["tile_row"] = t
         hip = rec.get("hip")
         rec["names"] = [{k: e[k] for k in ("label", "long", "source", "id", "informal") if e.get(k)} for e in by_hip.get(hip, [])] if hip else []
         return rec

@@ -11,7 +11,7 @@ groups of files, the dedup by band, the trees one at a time) and skips it on the
 
 Reads data/gaia_source_all, data/bailer_jones (its files are named as gaia_source_all's, with the same stars),
 data/lmc_smc_members, the fetched bias rows, and today's atlas: data/stars/stars.parquet, data/look/stars.bin,
-data/look/star-types.bin and viewer/objects.json. Writes only inside data/layers-1.4: the build into
+data/look/star-types.bin and viewer/objects.json (ATLAS_STARS and ATLAS_LOOK: another data/stars and data/look). Writes only inside data/layers-1.4: the build into
 data/layers-1.4/g17 (or all), its working files into data/layers-1.4/work-g17 (or work-all), removed at the end.
 It stops before the disk would have less than FREE_FLOOR free, and says what it would need.
 
@@ -19,8 +19,13 @@ WHO IS IN WHICH LAYER. Words as in GLOSSARY.md.
 
   Measured (v)   a star the recipe's measured test passes (recipe.is_measured, recipe.placement_kind), from the full
                  fetch; and every star of today's atlas that passes it, or misses it and is a naked-eye star (V
-                 below 6.5: 272 today), with today's record unchanged. Today's Hipparcos stars stay as they are; the
-                 Gaia record a Hipparcos star stands in for is not drawn again.
+                 below 6.5, a Hipparcos star's by its Hipparcos V: today's column naked_eye), with today's record
+                 unchanged. Since #99's far stars that record places a naked-eye star that misses the bar by its
+                 parallax when the allowed error is smaller than it, else at its Bailer-Jones estimate, and its
+                 card says which (today's column placement: uncertain or estimated); a naked-eye star with neither
+                 is not in today's file (build_stars.py, recipe.naked_eye_kind). Before, they kept any
+                 parallax: R CrB stood at 25 kpc, 19 kpc above the disc, called Measured. Today's Hipparcos stars
+                 stay as they are; the Gaia record a Hipparcos star stands in for is not drawn again.
   Estimated (e)  a star that is not Measured, has a Bailer-Jones photogeometric distance and a positive corrected
                  parallax, as build_sample.py has it: placed at the estimate, within 25 kpc of the galactic centre,
                  with a G magnitude, and not a member of a Magellanic Cloud (Gaia's own list, probability 0.5 or
@@ -69,9 +74,9 @@ THE SHORT CARD. Beside each tile's <path>.bin and <path>.t, <path>.c holds 12 by
   u16  near: the nearer bound over the star's distance d, times 65535, rounded (1 to 65535; 0: none)
   u16  far: d over the farther bound, times 65535, rounded (1 to 65535; 0: no far limit)
   (little-endian). d is the length of the star's position in its record, sqrt(x^2 + y^2 + z^2) of its three float32,
-  so near = d * near / 65535 and far = d * 65535 / far. The bounds are its distance range (GLOSSARY.md): measured,
-  1000 / (corrected parallax +- its allowed error), as viewer/range.ts; estimated, Bailer-Jones' 16th and 84th
-  percentiles. A full card of today's atlas is found by the id: today's cards hold the source_id and the hip.
+  so near = d * near / 65535 and far = d * 65535 / far. The bounds are its distance range (GLOSSARY.md): measured
+  (and a naked-eye star placed by its parallax), 1000 / (corrected parallax +- its allowed error), as viewer/range.ts;
+  estimated (a naked-eye star of v at its estimate too), Bailer-Jones' 16th and 84th percentiles. A full card of today's atlas is found by the id: today's cards hold the source_id and the hip.
 
 THE BUILD FOLDER, in build_tiles.py's layout, with a second tree:
 
@@ -125,6 +130,9 @@ LAYERS = DATA / F.LAYERS
 INPUTS = LAYERS / "inputs"
 WORK = LAYERS / "work"
 GAIA, BJ, CLOUD_LIST = DATA / "gaia_source_all", DATA / "bailer_jones", DATA / "lmc_smc_members"
+# today's atlas: ATLAS_STARS and ATLAS_LOOK name a rebuilt one beside it (#99 far stars), as for build_stars.py and export.py
+TODAY_STARS = Path(os.environ.get("ATLAS_STARS") or DATA / "stars")
+TODAY_LOOK = Path(os.environ.get("ATLAS_LOOK") or DATA / "look")
 TWIN = INPUTS / "all_source_astrometry"
 
 LIMIT_BYTES = None                 # data/layers-1.4, working files included (--max-gb); none: the floor alone
@@ -445,8 +453,8 @@ def classify_group(args):
     gi, names, g_limit, work = args
     lk = {k: np.load(work / "lookups" / f"{k}.npy", mmap_mode="r") for k in
           ("twin_ids", "twin_bias", "cloud_ids", "today_ids", "today_status", "today_row")}
-    today_bin = np.memmap(DATA / "look" / "stars.bin", STAR, "r")
-    today_types = np.memmap(DATA / "look" / "star-types.bin", np.uint8, "r")
+    today_bin = np.memmap(TODAY_LOOK / "stars.bin", STAR, "r")
+    today_types = np.memmap(TODAY_LOOK / "star-types.bin", np.uint8, "r")
     tag = f"g{gi:04d}"
     Parts.forget(work / "parts", tag)
     parts = Parts(work / "parts", tag, pending=True)
@@ -553,12 +561,18 @@ def today_table():
     record, and the ids by which the build knows them. Read in batches into arrays made once (reading the columns whole
     held some 6 GB for a while); parallax_from is a code into t["parallax_from_names"]."""
     names = ["source_id", "hip", "catalogue", "measured_placement", "v_mag", "phot_g_mean_mag", "hip_hp_mag", "parallax_used",
-             "parallax_allowed_error", "allowed_relative_error", "ra_used", "dec_used", "parallax_from"]
-    f = pq.ParquetFile(DATA / "stars" / "stars.parquet")
+             "parallax_allowed_error", "allowed_relative_error", "ra_used", "dec_used", "parallax_from", "naked_eye",
+             "placement", "distance_near_pc", "distance_far_pc"]
+    f = pq.ParquetFile(TODAY_STARS / "stars.parquet")
+    missing = [c for c in ("naked_eye", "placement") if c not in f.schema_arrow.names]
+    if missing:
+        sys.exit(f"data/stars/stars.parquet has no {', '.join(missing)}: it predates #99's far stars (R CrB at 25 kpc). "
+                 "Rebuild it with build_stars.py, then viewer/export.py, star_types.py and cards.py --build")
     n = f.metadata.num_rows
     kinds = dict(has_sid=bool, source_id=np.int64, hip=np.int64, from_hip=bool, measured=bool, v_mag=np.float64,
                  parallax_used=np.float64, parallax_allowed_error=np.float64, allowed_relative_error=np.float64,
-                 ra_used=np.float64, dec_used=np.float64, g=np.float64, parallax_from=np.int16)
+                 ra_used=np.float64, dec_used=np.float64, g=np.float64, parallax_from=np.int16, naked_eye=bool,
+                 estimated=bool, near_pc=np.float64, far_pc=np.float64)
     t = {k: np.empty(n, v) for k, v in kinds.items()}
     labels = {}
     at = 0
@@ -572,6 +586,9 @@ def today_table():
         t["measured"][s_] = col("measured_placement", False)
         for k in ("v_mag", "parallax_used", "parallax_allowed_error", "allowed_relative_error", "ra_used", "dec_used"):
             t[k][s_] = col(k)
+        t["naked_eye"][s_] = col("naked_eye", False)
+        t["estimated"][s_] = pc.equal(b.column("placement"), "estimated").fill_null(False).to_numpy(zero_copy_only=False)
+        t["near_pc"][s_], t["far_pc"][s_] = col("distance_near_pc"), col("distance_far_pc")
         g = col("phot_g_mean_mag").astype(np.float64)
         t["g"][s_] = np.where(np.isfinite(g), g, col("hip_hp_mag").astype(np.float64))
         pf = pc.dictionary_encode(b.column("parallax_from").cast("string").fill_null("None"))
@@ -582,8 +599,9 @@ def today_table():
     pa.default_memory_pool().release_unused()            # Arrow keeps what the batches used, else
     t["parallax_from_names"] = np.array(sorted(labels, key=labels.get))
     has_sid = t["has_sid"]
-    with np.errstate(invalid="ignore"):
-        t["in_v"] = t["measured"] | (t["v_mag"] < NAKED_EYE_V)
+    # #99 far stars: a naked-eye star (by its Hipparcos V where it is a Hipparcos star, as build_stars.py has it) that
+    # misses the bar is in today's file at its estimate or at a bounded parallax, or not at all
+    t["in_v"] = t["measured"] | t["naked_eye"]
     # the id a star of v carries: a Hipparcos record its number, marked; any other its Gaia id
     t["card_id"] = np.where(t["in_v"] & t["from_hip"], HIP_MARK | t["hip"].astype(np.uint64),
                             np.where(has_sid, t["source_id"].astype(np.uint64), 0)).astype(np.uint64)
@@ -629,8 +647,8 @@ def build_sample_cloud_member():
 
 def today_v_rows(t, g_limit):
     """The PART rows of today's stars that stay in v: today's records, types and the short card."""
-    rec = np.memmap(DATA / "look" / "stars.bin", STAR, "r")
-    types = np.memmap(DATA / "look" / "star-types.bin", np.uint8, "r")
+    rec = np.memmap(TODAY_LOOK / "stars.bin", STAR, "r")
+    types = np.memmap(TODAY_LOOK / "star-types.bin", np.uint8, "r")
     assert len(rec) == len(types) == len(t["in_v"]), "today's stars.bin, star-types.bin and stars.parquet differ in length"
     with np.errstate(invalid="ignore"):
         bright = (t["g"] < g_limit) if g_limit is not None else np.ones(len(rec), bool)
@@ -642,6 +660,8 @@ def today_v_rows(t, g_limit):
         allowed = np.where(np.isfinite(t["parallax_allowed_error"][k_]), t["parallax_allowed_error"][k_],
                            t["allowed_relative_error"][k_] * plx)
         near, far = measured_bounds(plx, allowed)
+        est = t["estimated"][k_]                          # a naked-eye star at its estimate: the estimate's bounds
+        near, far = np.where(est, t["near_pc"][k_], near), np.where(est, t["far_pc"][k_], far)
         r_ = np.asarray(rec[k_])
         card = short_card(t["card_id"][k_], r_, near, far)
         o = out[a:a + len(k_)]
@@ -1543,8 +1563,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     twice = spill.no_id_twice()
     assert twice == 0, f"{twice:,} ids in two tiles"
     # today's stars of v: where the row map says, with today's records
-    rec_today = np.fromfile(DATA / "look" / "stars.bin", STAR)
-    types_today = np.fromfile(DATA / "look" / "star-types.bin", np.uint8)
+    rec_today = np.fromfile(TODAY_LOOK / "stars.bin", STAR)
+    types_today = np.fromfile(TODAY_LOOK / "star-types.bin", np.uint8)
     readback = read_rows(new / "v", found_today["v"][:, 1])
     same = (readback["rec"].tobytes() == rec_today[found_today["v"][:, 0]].tobytes())
     same_t = (readback["t"].tobytes() == types_today[found_today["v"][:, 0]].tobytes())
@@ -1564,7 +1584,7 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     left_reasons = {name_: by([code_], True) for code_, name_ in REASONS.items()}
     left_reasons["duplicate"] = summaries["v"]["dropped_as_duplicates"] + summaries["e"]["dropped_as_duplicates"]
     left_reasons_any = {name_: by_g([code_]) for code_, name_ in REASONS.items()}
-    named_hips = {e_["hip"] for e_ in json.loads((DATA / "look" / "names.json").read_text()) if e_.get("hip")}
+    named_hips = {e_["hip"] for e_ in json.loads((TODAY_LOOK / "names.json").read_text()) if e_.get("hip")}
     hip_rows = np.flatnonzero(np.isin(today["hip"], list(named_hips)))
     fate = lambda rows_: dict(v=int((to_tile[rows_] < v_stars).sum()),
                               e=int(((to_tile[rows_] != 0xFFFFFFFF) & (to_tile[rows_] >= v_stars)).sum()),
@@ -1580,7 +1600,7 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
         source=dict(gaia_source_all=dict(files=len(names), rows=int(counts.sum())), bailer_jones="photogeometric, r_med_photogeo "
                     "with r_lo_photogeo and r_hi_photogeo", bias="gaia_source_all, else all_source_astrometry (smallest parallax error)",
                     clouds="Gaia DR4 LmcSmcMembers, probability 0.5 or more", today=dict(stars=n_today,
-                    stars_bin_sha256=T.sha(DATA / "look" / "stars.bin"), star_types_sha256=T.sha(DATA / "look" / "star-types.bin"))),
+                    stars_bin_sha256=T.sha(TODAY_LOOK / "stars.bin"), star_types_sha256=T.sha(TODAY_LOOK / "star-types.bin"))),
         layers=dict(v=summaries["v"]["stars"], e=summaries["e"]["stars"]),
         v=dict(new_from_full_fetch=by([V], True), today_kept=tv["n"], today_kept_measured=tv["measured"],
                today_kept_naked_eye_unmeasured=tv["unmeasured"],

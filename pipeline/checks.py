@@ -8,6 +8,7 @@ the ESA archive or took them from the literature, and from the set on disk befor
 none of them was produced by this pipeline's present run.
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,9 +20,9 @@ import recipe as R
 
 HERE = Path(__file__).resolve().parent
 DATA = HERE.parent / "data"
-STARS = DATA / "stars" / "stars.parquet"
-HIP = DATA / "stars" / "hipparcos_objects.parquet"
-UNMEASURED = DATA / "stars" / "naked_eye_unmeasured.parquet"
+STARS = Path(os.environ.get("ATLAS_STARS") or DATA / "stars") / "stars.parquet"   # ATLAS_STARS: a build beside today's
+HIP = STARS.parent / "hipparcos_objects.parquet"
+UNMEASURED = STARS.parent / "naked_eye_unmeasured.parquet"
 CDN = "https://cdn.gea.esac.esa.int/Gaia/gdr4"
 
 # The stars on disk before ticket #15 (built 2026-12-18 with ticket #14's floor): their count, and a
@@ -34,6 +35,13 @@ CDN = "https://cdn.gea.esac.esa.int/Gaia/gdr4"
 # 6116651531139929600) are still drawn, measured, and the Gaia record of HIP 82817.
 MEASURED_SET_2026_12_18 = dict(count=15_716_933, xor=5881429066133129951,
                                source_ids=60996380727091648054005760, hips=18838030)
+# #99 far stars (2026-12-23) changed which record a Hipparcos star is drawn from: of two that pass the bar, the one whose
+# parallax is the larger multiple of its allowed error (before: the smaller allowed error), 33 stars, 7 more from
+# Hipparcos than from Gaia; and a variable star the brightness window missed takes its Gaia record (19, among them
+# R CrB, R Gem and L2 Pup), which then is one star, not two. The count stays; the records are these, taken from the
+# rebuilt file after checking every change against the old one star by star.
+MEASURED_SET = dict(count=15_716_933, xor=16010107113100889123, source_ids=60996364490839565099496064, hips=19355469)
+MEASURED_FROM_GAIA = 15_716_593   # 15,716,600 before #99's far stars
 FINGERPRINT = """SELECT COUNT(*),
     bit_xor(md5_number_lower(concat_ws('|', catalogue, CASE WHEN catalogue = 'Gaia DR4' THEN CAST(source_id AS VARCHAR) ELSE CAST(hip AS VARCHAR) END))),
     SUM(CASE WHEN catalogue = 'Gaia DR4' THEN source_id ELSE 0 END), SUM(CASE WHEN catalogue = 'Gaia DR4' THEN 0 ELSE hip END)"""
@@ -68,7 +76,7 @@ def main():
     con = duckdb.connect()
     con.execute("SET memory_limit = '4GB'")
     con.execute("SET enable_external_file_cache = false")
-    work = duckdb.connect(str(DATA / "build" / "work.duckdb"), read_only=True)
+    work = duckdb.connect(str(Path(os.environ.get("ATLAS_BUILD") or DATA / "build") / "work.duckdb"), read_only=True)
     work.execute("SET memory_limit = '4GB'")
     summary = json.loads((STARS.parent / "summary.json").read_text())
     q = lambda sql: con.execute(sql).fetchall()
@@ -96,14 +104,14 @@ def main():
     check("ticket #3's test alone, G < 14, binaries repaired from the binary tables", f"{got:,}", "964,108 (archive count)", abs(got - 964_108) <= 0.001 * 964_108)
     measured_from_gaia = q(f"SELECT COUNT(*) FROM '{STARS}' WHERE catalogue = 'Gaia DR4' AND measured_placement")[0][0]
     check(f"Gaia stars with a measured placement, with the floor of {1000 * summary['bias_floor_mas']:.0f} microarcseconds on the allowed error", f"{measured_from_gaia:,}",
-          "15,716,600 (ticket #14: 113,276 fewer than without the floor)", measured_from_gaia == 15_716_600)
+          f"{MEASURED_FROM_GAIA:,} (ticket #14: 113,276 fewer than without the floor; 7 fewer since #99's far stars)", measured_from_gaia == MEASURED_FROM_GAIA)
     below = q(f"SELECT COUNT(*) FILTER (WHERE NOT parallax_used >= 10 * parallax_allowed_error), COUNT(*) FILTER (WHERE parallax_allowed_error IS NULL) FROM '{STARS}' WHERE measured_placement")[0]
     check("stars with a measured placement whose parallax is below 10 times its allowed error, or that have no allowed error", f"{below[0]:,}, {below[1]:,}", "0, 0", below == (0, 0))
 
     # ---- certainty (tickets #13, #15)
     got = q(f"{FINGERPRINT} FROM '{STARS}' WHERE measured_placement")[0]
-    want = tuple(MEASURED_SET_2026_12_18.values())
-    check("stars with a measured placement (the slider's default, 10 percent) against the set on disk before ticket #15: count, and the records they are drawn from",
+    want = tuple(MEASURED_SET.values())
+    check("stars with a measured placement (the slider's default, 10 percent) against the set on disk before ticket #15, with #99's far stars: count, and the records they are drawn from",
           f"{got[0]:,}; fingerprint {'the same' if tuple(got) == want else 'differs'}", f"{want[0]:,}; the same", tuple(got) == want)
     bad = q(f"""SELECT COUNT(*) FROM '{STARS}' WHERE NOT (parallax_used > 0 AND parallax_allowed_error > 0
                 AND abs(allowed_relative_error * parallax_used / parallax_allowed_error - 1) < 1e-9)
@@ -231,9 +239,10 @@ def main():
     in_both = q(f"SELECT COUNT(*) FROM '{UNMEASURED}' AS u JOIN '{STARS}' AS s USING (hip)")[0][0]
     no_positive = q(f"""SELECT COUNT(*) FROM '{UNMEASURED}' AS u JOIN '{HIP}' AS h USING (hip) WHERE NOT u.drawn
                         AND NOT COALESCE(h.hip_work_plx > 0, false) AND NOT COALESCE(h.gaia_parallax - h.gaia_bias > 0, false)""")[0][0]
-    check("naked-eye stars that pass neither bar: drawn at their certainty, except those with no positive parallax in any record",
-          f"{unmeasured[0]:,} of {naked.get('neither', 0):,} listed; {unmeasured[1]:,} drawn ({in_both:,} found in the stars); {unmeasured[2]:,} not drawn, {no_positive:,} of them with no positive parallax",
-          "all; 261 drawn, 5 not (ticket #13)", unmeasured[0] == naked.get("neither", 0) and unmeasured[1] == in_both and unmeasured[0] - unmeasured[1] == unmeasured[2] == no_positive)
+    unbounded = q(f"SELECT COUNT(*) FROM '{UNMEASURED}' WHERE NOT drawn AND placement = 'left_out'")[0][0]
+    check("naked-eye stars that pass neither bar: drawn by a parallax whose range has a far end, else at an estimate, except those with neither or no positive parallax (#99 far stars)",
+          f"{unmeasured[0]:,} of {naked.get('neither', 0):,} listed; {unmeasured[1]:,} drawn ({in_both:,} found in the stars); {unmeasured[2]:,} not drawn: {no_positive:,} with no positive parallax, {unbounded:,} with no estimate and no bounded distance",
+          "all; 261 drawn, 5 not before #99's far stars (ticket #13)", unmeasured[0] == naked.get("neither", 0) and unmeasured[1] == in_both and unmeasured[0] - unmeasured[1] == unmeasured[2] == no_positive + unbounded)
     median = q(f"SELECT MEDIAN(allowed_relative_error) FROM '{UNMEASURED}' WHERE drawn")[0][0]
     note("of those drawn: median certainty", f"{100 * median:.0f} percent of the parallax", "13 percent with the better of the two parallaxes (ticket #13)")
 

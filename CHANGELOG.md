@@ -7,12 +7,16 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 ### New
 
 - **Two new maps, Metallicity and Age,** from Gaia DR4. Each has its scale, with how many stars are where on it, and the colour and brightness chart in its colours. Drag along the scale, or a box on the chart, to single stars out. Stars without a value are dimmed. Star sheets show both, with the Sun marked; a star's age comes with the range it lies in.
-- **Estimated stars, behind a toggle.** The atlas opens on the Measured stars, placed by their own parallax. A button under the star counter, "Measured + Estimated", adds the Estimated ones, whose parallax alone is too unsure: their distance is Bailer-Jones et al. 2021's estimate, and their card says so and shows the range it may lie in. They are drawn like any other star, and the counter follows the button.
-- **Any star by its Gaia DR4 id,** the new ones included. Searching for an Estimated star turns its layer on.
+- **Light, Measured and Full: a switch under the star counter.** Light, where the first visit opens, is today's 16.7 million stars, 255 MB read once; after that the atlas opens on the stars you picked last, or on Light if streaming failed. Measured streams 111.7 million stars, each placed by its own parallax, as you fly. Full adds 983 million Estimated ones, whose parallax alone is too unsure: their distance is Bailer-Jones et al. 2021's estimate, and their card says so and shows the range it may lie in. The first time you pick Measured or Full, the atlas says how much it streams. The camera and the star you picked stay as they were, and the counter follows the switch.
+- **Any star by its Gaia DR4 id,** in Measured and Full the new ones included. Searching for an Estimated star offers Full.
 
 ### Changed
 
 - **Exposure keeps rising as you pull out,** to the top of its slider 100,000 light-years from the Sun. It used to stop rising about 50,000 light-years out, a little more than half as bright as it is there now.
+
+### Fixed
+
+- **R Coronae Borealis is about 4,200 light-years away, not 81,500.** It was placed by Hipparcos's parallax, 0.04 ± 0.37 milliarcseconds, which bounds nothing, and called Measured. It now uses Gaia's parallax, which is good to within 43 percent. A naked-eye star whose parallax misses the bar of ten times its error is now labelled Uncertain, with its range. If its range has no far end, it goes to its Bailer-Jones estimate, labelled Estimated, or is left out (one star). A Hipparcos star takes whichever record, Hipparcos or Gaia, has the parallax that is the larger multiple of its error. Variable stars that Gaia saw fainter than Hipparcos did are matched to their Gaia record, so 19 of them are no longer drawn twice.
 
 ## 1.3 (2026-12-23)
 

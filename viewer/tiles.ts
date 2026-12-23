@@ -45,7 +45,29 @@
 import { checkedBuffer } from "./gpumem";
 
 const params = new URLSearchParams(location.search);
-export const TILES = params.get("stars") === "tiles";
+// Which stars the atlas draws (the owner, 2026-12-23): Light, today's 16.7 million from stars.bin; Measured, the tiles'
+// Measured tree; Full, the Measured and the Estimated trees. ?atlas=light|measured|full wins; ?stars=tiles (and &trees=)
+// still pick the tiles, for development; else the position last picked on the switch (count.ts), kept in localStorage,
+// and Light the first time. A kept streaming position whose data note was never continued opens on Light
+export type Atlas = "light" | "measured" | "full";
+const ATLAS_STORE = "mw-atlas";
+/** The positions whose data note (count.ts) was read and continued. */
+export const NOTES_STORE = "mw-data-note";
+const stored = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
+function kept(): Atlas {
+  const a = stored(ATLAS_STORE);
+  if (a !== "measured" && a !== "full") return "light";
+  let seen: unknown = [];
+  try { seen = JSON.parse(stored(NOTES_STORE) ?? "[]"); } catch { /* none read */ }
+  return Array.isArray(seen) && seen.includes(a) ? a : "light";
+}
+/** The position to open on next time: the one picked, or Light where streaming failed (the tiles unreadable, the GPU
+ *  lost or out of memory), so a device that cannot stream does not open on it again. */
+export function keepAtlas(a: Atlas) { try { localStorage.setItem(ATLAS_STORE, a); } catch { /* private mode: Light next time */ } }
+const atlasAsked = params.get("atlas");
+export const ATLAS: Atlas = atlasAsked === "light" || atlasAsked === "measured" || atlasAsked === "full" ? atlasAsked
+  : params.get("stars") === "tiles" ? (params.get("trees")?.split(",").includes("e") ? "full" : "measured") : kept();
+export const TILES = ATLAS !== "light";
 /** Added to /api/card and /api/search: the rows this viewer knows stars by are in tile order. */
 export const ROWS = TILES ? "&rows=tiles" : "";
 
@@ -396,7 +418,7 @@ function heap(size: number) {
 export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow: number) {
   // ---- every tree's tiles and pages, numbered one after another ----
   // the trees drawn: the Measured stars, and those ?trees= names (?trees=v,e); setTree turns one on or off
-  const asked = params.get("trees")?.split(",") ?? ["v"];
+  const asked = params.get("trees")?.split(",") ?? (ATLAS === "full" ? ["v", "e"] : ["v"]);
   const trees = b.trees, on = trees.map((t, i) => asked.includes(t.name) || (i === 0 && !params.has("trees")));
   let nT = 0, nP = 0;
   const tile0 = trees.map((t) => { const x = nT; nT += t.index.tiles.length; return x; });
