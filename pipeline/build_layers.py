@@ -1506,6 +1506,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     work = LAYERS / f"work-{label}"
     if fresh and work.exists():
         shutil.rmtree(work)
+    if fresh and (out / "stars.new").exists():     # a stopped build's unfinished trees; never a finished stars-<build>
+        shutil.rmtree(out / "stars.new")
     for sub in ("codes", "parts", "reports", "dedup"):
         (work / sub).mkdir(parents=True, exist_ok=True)
     Room.check(" before the build")
