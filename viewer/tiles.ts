@@ -498,7 +498,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     };
   }
   const cutP = new Int32Array(nP), cutK = new Float64Array(nP), aheadP = new Int32Array(nP), aheadK = new Float64Array(nP);
-  let nCut = 0, nAhead = 0, cutStars = 0, openPages = 0;
+  let nCut = 0, nAhead = 0, cutStars = 0, openPages = 0, flightRoom = 0;   // flightRoom: pages of the cut let go for a flight's end (#100)
   const wanted = new Uint32Array(nP), wantedAhead = new Uint32Array(nP);   // the frame a page was last in each cut
   const rank = new Int32Array(nP), rankAhead = new Int32Array(nP);         // and its place in that cut's order
   let stamp = 0;
@@ -795,6 +795,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     let i = 0, j = 0, f = 0;
     const next = (): number => {
       if (!opened) return i < openPages ? cutP[i++] : -1;   // before it opens, only what it opens on
+      while (flightRoom && i < nCut && wanted[cutP[i]] !== stamp) i++;   // let go for the flight's end
       if (flying) return j < nAhead ? aheadP[j++] : i < nCut ? cutP[i++] : -1;
       if (i < nCut && (j >= nAhead || cutK[i] >= aheadK[j])) return cutP[i++];
       if (j < nAhead) return aheadP[j++];
@@ -946,6 +947,22 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       return planes.every((n) => dot(n, rel) >= -R);
     };
     const vis1 = (t: number) => { if (Math.abs(vis[t]) !== stamp) vis[t] = inView(t) ? stamp : -stamp; return vis[t] > 0; };
+    // #100: on a flight, the end's cut is fetched first, but a page needs a slot, and when the cut here takes every slot
+    // a slot comes free only as a page of it fades out after the flight: the last page the end wants came 0.9 s late.
+    // So on a flight the end's pages not yet in get room from the pages of the cut here that are out of view and not
+    // wanted at the end, the dimmest first: they leave the cut (their light goes back to the maps, out of view too) and
+    // their slots go to the end's pages. Nothing in view leaves, so the flight's own view keeps every star it draws
+    flightRoom = 0;
+    if (v.flying && nAhead) {
+      let need = 0, room = free.length;
+      for (let k = 0; k < nAhead; k++) { const p = aheadP[k]; if (state[p] !== 2 && wanted[p] !== stamp) need++; }
+      if (need > room) for (const q of slotPage) if (q >= 0 && state[q] === 2 && wanted[q] !== stamp && wantedAhead[q] !== stamp && !listed[q] && !staged[q]) room++;
+      for (let k = nCut - 1; k >= 0 && need > room + flightRoom; k--) {
+        const p = cutP[k], t = pTile[p];
+        if (wantedAhead[p] === stamp || vis1(t) || pathTiles.includes(t)) continue;
+        wanted[p] = 0; cutStars -= pCount[p]; flightRoom++;
+      }
+    }
     // the maps' weights, in tile order, parents first: toward 1 once a map is here, its tree is on and its parent's is
     // in, never more than its parent's. A map's light moves between its own cells and its parent's, so its weight eases
     // as a page's does (ease): what comes in starts where it shows as one step, on the cells it comes to, and what goes
