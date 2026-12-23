@@ -16,6 +16,8 @@ A file that is already on disk is skipped, so a stopped run resumes where it lef
     uv run fetch_bulk.py sample_lmc_smc_members      # the thinned sample's three small tables,
     uv run fetch_bulk.py sample_dr3_neighbourhood    # see build_sample.py
     uv run fetch_bulk.py sample_all_source_astrometry
+    uv run fetch_bulk.py lmc_smc_members             # 1.4's layers, every star: see build_layers.py
+    uv run fetch_bulk.py layers_all_source_astrometry
 
 The filters fetch more than the atlas draws (see WHERE below); build_stars.py applies
 the final cut. Decisions and their reasons: tickets #2, #3, #8, #15, #95 and #99.
@@ -138,6 +140,17 @@ SAMPLE = "sample-1.4"
 SAMPLE_NEEDS_BIAS = DATA / SAMPLE / "work" / "needs_bias.parquet"
 THINNED = f"source_id % {THIN} = 0"
 
+# The full build of 1.4's two layers (build_layers.py) needs the same two small tables for every
+# star, not one in 53:
+#   - Gaia's whole list of Magellanic Cloud members (about 24 million rows, 4 GB read)
+#   - the bias of every star that has none in gaia_source_all. build_layers.py lists them, sorted;
+#     the list is about 90 million stars, too many to look up whole for every file, so each file
+#     is matched against the part of the list between its own smallest and largest source_id
+#     (ID_RANGE: the file's statistics give them)
+LAYERS = "layers-1.4"
+LAYERS_NEEDS_BIAS = DATA / LAYERS / "inputs" / "needs_bias.parquet"
+ID_RANGE = "{lo} AND {hi}"
+
 TABLES = {
     "gaia_source": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_WHERE),
     "gaia_source_uncertain": dict(path="GaiaSource", columns=GAIA_SOURCE_COLUMNS, where=GAIA_SOURCE_UNCERTAIN_WHERE),
@@ -153,6 +166,13 @@ TABLES = {
                                          where=f"source_id IN (SELECT source_id FROM read_parquet('{SAMPLE_NEEDS_BIAS}'))"),
     "all_source_astrometry": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
                                   where=ALL_SOURCE_WHERE),
+    "lmc_smc_members": dict(path="Performance_verification/LmcSmcMembers", columns="source_id, probability_lmc, probability_smc",
+                            where="true"),
+    "layers_all_source_astrometry": dict(
+        path="All-source/AllSourceAstrometry", folder=f"{LAYERS}/inputs/all_source_astrometry", columns=ALL_SOURCE_COLUMNS,
+        where=f"""tentative_parallax_bias IS NOT NULL AND source_id BETWEEN {ID_RANGE}
+                  AND source_id IN (SELECT source_id FROM read_parquet('{LAYERS_NEEDS_BIAS}') WHERE source_id BETWEEN {ID_RANGE})""",
+        id_range=True),
     "all_source_astrometry_uncertain": dict(path="All-source/AllSourceAstrometry", columns=ALL_SOURCE_COLUMNS,
                                             where=ALL_SOURCE_UNCERTAIN_WHERE),
     "nss_acceleration_astro": dict(path="Non-single_stars/NssAccelerationAstro", columns=NSS_COLUMNS,
@@ -297,7 +317,12 @@ def fetch_one(table, rel_path, out_dir):
             bytes_read = con.execute(
                 f"SELECT SUM(total_compressed_size) FROM parquet_metadata('{url}') "
                 f"WHERE path_in_schema IN ({wanted})").fetchone()[0]
-            con.execute(f"COPY (SELECT {spec['columns']} FROM read_parquet('{url}') WHERE {spec['where']}) "
+            where = spec["where"]
+            if spec.get("id_range"):     # the file's own smallest and largest source_id, from its statistics
+                lo, hi = con.execute(f"SELECT MIN(CAST(stats_min AS BIGINT)), MAX(CAST(stats_max AS BIGINT)) "
+                                     f"FROM parquet_metadata('{url}') WHERE path_in_schema = 'source_id'").fetchone()
+                where = where.format(lo=int(lo), hi=int(hi))
+            con.execute(f"COPY (SELECT {spec['columns']} FROM read_parquet('{url}') WHERE {where}) "
                         f"TO '{tmp}' (FORMAT parquet, COMPRESSION zstd)")
             rows_kept = con.execute(f"SELECT COUNT(*) FROM read_parquet('{tmp}')").fetchone()[0]
             tmp.rename(final)

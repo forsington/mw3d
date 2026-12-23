@@ -133,7 +133,7 @@ export function readIndex(b: ArrayBuffer): Index {
 export type Tree = { name: string; dir: string; index: Index };
 /** What a tree is called on a star's card. */
 export const TREE_NAMES: Record<string, string> = { v: "Measured", e: "Estimated" };
-export type Build = { base: string; trees: Tree[]; types: boolean };
+export type Build = { base: string; trees: Tree[]; types: boolean; todayStars: number | null };
 let build: Promise<Build> | null = null;
 /** The current build (tiles.json) and the index of every tree it names (trees, v alone when it names none). */
 export function openBuild(): Promise<Build> {
@@ -153,9 +153,34 @@ export function openBuild(): Promise<Build> {
       const was = trees[i - 1].index;
       if (trees[i].index.firstRow !== was.firstRow + was.stars) throw new Error(`tree ${names[i]} starts at row ${trees[i].index.firstRow}, not after ${names[i - 1]}'s`);
     }
-    return { base, trees, types: !!t.star_types };
+    // a build of 1.4's two layers says how many stars today's stars.bin has, for which its row maps are made (#99)
+    return { base, trees, types: !!t.star_types, todayStars: Number.isInteger(t.today_stars) ? t.today_stars : null };
   })();
 }
+/** A star's record and short card, read from its tile's files by range, for a star the cards' server has no card
+ *  for (#99: every star new in 1.4). The short card, <tree>/<tile>.c, is 12 bytes a star in the tile's order: its Gaia
+ *  DR4 id (bit 63 set: a Hipparcos number instead) and the two ends of its distance range as shares of the distance
+ *  its record gives (pipeline/build_layers.py). */
+export type StarCard = { x: number; y: number; z: number; p: number; id: string | null; hip: number | null; near: number; far: number };
+export async function starCard(b: Build, row: number): Promise<StarCard | null> {
+  const tree = b.trees.find((t) => row >= t.index.firstRow && row < t.index.firstRow + t.index.stars);
+  if (!tree) return null;
+  const ts = tree.index.tiles;
+  let lo = 0, hi = ts.length - 1;                // a tile's rows follow the one's before it in the index
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ts[m].row <= row) lo = m; else hi = m - 1; }
+  const k = row - ts[lo].row, url = tree.dir + ts[lo].path;
+  const part = async (ext: string, at: number, n: number) => {
+    const res = await fetch(url + ext, { headers: { Range: `bytes=${at}-${at + n - 1}` } });
+    if (!res.ok) throw new Error(`${url}${ext}: HTTP ${res.status}`);
+    const got = await res.arrayBuffer();
+    return new DataView(res.status === 206 ? got : got.slice(at, at + n));
+  };
+  const [r, c] = await Promise.all([part(".bin", tree.index.mapBytes[lo] + k * 16, 16), part(".c", k * 12, 12)]);
+  const x = r.getFloat32(0, true), y = r.getFloat32(4, true), z = r.getFloat32(8, true), d = Math.hypot(x, y, z);
+  const id = c.getBigUint64(0, true), n = c.getUint16(8, true), f = c.getUint16(10, true), hip = id >> 63n ? Number(id & 0x7fffffffffffffffn) : null;
+  return { x, y, z, p: r.getUint32(12, true), id: hip === null ? id.toString() : null, hip, near: n ? d * n / 65535 : NaN, far: f ? d * 65535 / f : Infinity };
+}
+
 /** stars.bin's row -> the row in tile order, for the rows objects.json names (rows.json); undefined for any other. */
 export async function tileRows(): Promise<Map<number, number>> {
   const b = await openBuild();
