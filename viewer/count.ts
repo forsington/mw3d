@@ -20,7 +20,10 @@ const NAMES: [Atlas, string][] = [["light", "Light"], ["measured", "Measured"], 
 function seen(): Atlas[] { try { return JSON.parse(localStorage.getItem(NOTES_STORE) ?? "[]"); } catch { return []; } }
 function see(a: Atlas) { try { localStorage.setItem(NOTES_STORE, JSON.stringify([...new Set([...seen(), a])])); } catch { /* private mode: asked again */ } }
 
-export function createCount(tip = TIP, sw?: AtlasSwitch) {
+/** A switch of its own under the atlas switch, on or off (#100's far looks, dev only, with &looks). */
+export type Toggle = { name: string; tip: string; on: () => boolean; set: (on: boolean) => void };
+
+export function createCount(tip = TIP, sw?: AtlasSwitch, toggles: Toggle[] = []) {
   const box = document.createElement("div"); box.id = "count"; box.className = "ui";
   const view = document.createElement("span"), all = document.createElement("span");
   all.className = "ct-all";
@@ -52,6 +55,17 @@ export function createCount(tip = TIP, sw?: AtlasSwitch) {
     }
     note = document.createElement("div"); note.className = "ct-note hidden";
     box.append(pill, note);
+  }
+  if (toggles.length) {
+    const col = document.createElement("div"); col.className = "ct-looks";
+    for (const t of toggles) {
+      const b = document.createElement("button");
+      b.textContent = t.name; b.dataset.tip = t.tip; b.setAttribute("role", "switch");
+      const show = () => { b.classList.toggle("on", t.on()); b.setAttribute("aria-checked", String(t.on())); };
+      b.onclick = () => { t.set(!t.on()); show(); };
+      show(); col.append(b);
+    }
+    box.append(col);
   }
   document.body.append(box);
   const put = (e: HTMLElement, t: string) => { if (e.textContent !== t) e.textContent = t; };
