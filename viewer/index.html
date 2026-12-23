@@ -84,6 +84,12 @@
   #count .ct-atlas button:hover { color: #c8c8c8; }
   #count .ct-atlas button.on { color: #fff; background: rgba(255,255,255,0.13); text-shadow: 0 0 7px rgba(255,255,255,0.55); cursor: default; }
   #count .ct-atlas:hover { border-color: rgba(255,255,255,0.6); }
+  /* #100, dev only (&looks): the far looks' two toggles, one under the other, lit when on */
+  #count .ct-looks { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-top: 8px; }
+  #count .ct-looks button { font: inherit; font-size: 13px; line-height: 17px; padding: 6px 15px 7px; margin: 0; color: var(--dim);
+    background: rgba(6,6,6,0.55); border: 1px solid rgba(255,255,255,0.32); border-radius: 999px; cursor: pointer; }
+  #count .ct-looks button:hover { color: #c8c8c8; border-color: rgba(255,255,255,0.6); }
+  #count .ct-looks button.on { color: #fff; background: rgba(255,255,255,0.13); text-shadow: 0 0 7px rgba(255,255,255,0.55); }
   /* said once, before a first pick of Measured or Full: what it streams, Continue or Cancel */
   #count .ct-note { margin: 8px 0 0 auto; width: 250px; padding: 10px 12px; white-space: normal; text-align: left; font-size: 13px;
     line-height: 18px; text-shadow: none; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
