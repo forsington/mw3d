@@ -37,6 +37,20 @@ uv run fetch_bulk.py ap_xp --max-output-gb 60 --min-free-gb 150              # 2
 
 Both were fetched on 2026-12-22 and read back: every file opened, every column read, the row counts equal to the manifests', no `source_id` twice. The sizes are file lengths; on disk the two folders stood at 202 GB after the fetch, because a file just written takes more than its length.
 
+The estimated layer's catalogue, Bailer-Jones et al. 2021, photogeometric ([#105](https://github.com/forsington/milkywayatlas/issues/105)), writes only to `data/bailer_jones/`. The file of each `gaia_source_all` file has the same name, and the same stars sorted by `source_id`, with a distance and its bounds; the header of `fetch_bailer_jones_all.py` explains the layout:
+
+```sh
+caffeinate -i uv run fetch_bailer_jones_all.py    # GAVO's dump, 53.5 GB read as a stream; 1,214,541,326 rows, 16.4 GB kept; 59 min
+```
+
+It reads GAVO's full table dump and keeps no copy of it. The dump has 1,467,744,818 rows, 1,346,621,631 of them with a photogeometric distance; both are the published counts. The rows go to DR4 through `Dr3Neighbourhood`'s probable match:
+- 1,181,989,289 rows go to an atlas star of the same number;
+- 32,552,037 go to an atlas star of another number;
+- 132,084,178 catalogue rows are no atlas star's match;
+- 3,873 DR3 stars are the match of two atlas stars.
+
+The rows of the thinned sample are identical to the TAP fetch's. An estimate is held by 97.6% of the atlas stars brighter than G 17, 93.8% from 17 to 19 and 69.0% fainter. Fetched on 2026-12-23. A rerun skips what is done and checks it again.
+
 For 1.4's prototype ([#99](https://github.com/forsington/milkywayatlas/issues/99)) there is a thinned sample of those two tables: one star in 53 (`source_id % 53 = 0`) of every star the atlas could place, by a measured placement or by a distance estimate, at three depths. It is written to `data/sample-1.4/` and nowhere else, and a depth is a data folder today's viewer and server draw. `build_sample.py` says who is in and what a depth's folder holds.
 
 ```sh
@@ -122,4 +136,4 @@ The structure markers read `data/structures/`, which the [structure-markers rese
 
 ## Credit
 
-Gaia data: ESA/Gaia/DPAC, [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/). Hipparcos data: ESA, same licence. Values are selected and transformed as described above. `CIE_xyz_1931_2deg.csv` is the CIE 1931 colour matching functions, used by the colour test.
+Gaia data: ESA/Gaia/DPAC, [CC BY-NC 3.0 IGO](https://creativecommons.org/licenses/by-nc/3.0/igo/). Hipparcos data: ESA, same licence. Distances of Bailer-Jones et al. 2021 (AJ 161, 147), from GAVO's data centre: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Values are selected and transformed as described above. `CIE_xyz_1931_2deg.csv` is the CIE 1931 colour matching functions, used by the colour test.
