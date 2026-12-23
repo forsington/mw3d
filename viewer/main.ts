@@ -20,6 +20,9 @@ import { createCount, TILES_TIP } from "./count";
 // 10 minutes, a move every 30 s (views, far stars, the Galaxy, flying by hand, maps on for part of it), took 2.1 GB
 // over the wire in Measured and 3.6 GB in Full; the owner's own 24 minutes, 7.1 GB. DATA on the switch's tooltips;
 // NOTE said once, before a first pick
+// PROTOTYPE (proto/far-looks): of tree e's stars, the share &nocentre leaves out of those behind the bulge (beyond 10 kpc,
+// |l| < 20, |b| < 15), and the share whose parallax error is over 100 % (&dimprior), by count over layers-1.4/all
+const FAR_SHARE = { centre: 0.761, prior: 0.369 };   // 3,992,489 of 5,245,947; 362,563,120 of 983,524,718
 const DATA = {
   measured: "About 0.6 GB as it opens, then 0.1 to 0.2 GB a flight.",
   full: "About 0.6 GB as it opens, then 0.1 to 0.5 GB a flight.",
@@ -854,7 +857,31 @@ async function main() {
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   // #100: the light of the stars the tiles do not draw, from their light maps (lightmap.ts)
-  const lightMap = pool ? createLightMap(device, COMMON, pool, colourBuf) : null;
+  // PROTOTYPE (proto/far-looks, never merged): two looks for the far Estimated stars, for the owner to choose between.
+  // &nocentre: tree e's stars behind the bulge (|l| < 20 deg, |b| < 15 deg, beyond 10 kpc) whose parallax error is over
+  // 100 % are not drawn; &tintcentre draws those same stars magenta instead. &dimprior[=k]: tree e's stars whose
+  // parallax error is over 100 %, placed by the model alone, at k of their light (0.35). The maps' glow cannot tell
+  // one star from another: the share of it those stars make up (by count, FAR_SHARE) comes off the cells concerned
+  const far = { nocentre: params.has("nocentre"), tint: params.has("tintcentre"), dim: params.has("dimprior") ? Number(params.get("dimprior")) || 0.35 : 0 };
+  const eTree = tileBuild?.trees.find((t) => t.name === "e");
+  const farOn = !!eTree && (far.nocentre || far.tint || far.dim > 0);
+  const E0 = eTree?.index.firstRow ?? 0, E1 = E0 + (eTree?.index.stars ?? 0), vTiles = tileBuild ? tileBuild.trees[0].index.tiles.length : 0;
+  const FAR_WGSL = `
+const FAR_E0 = ${E0}u; const FAR_E1 = ${E1}u; const FAR_VT = ${vTiles}u;
+fn farBox(p: vec3f) -> bool {
+  let d = length(p);
+  if (d <= 10000.0) { return false; }
+  return abs(atan2(p.y, p.x)) < 0.34906585 && abs(asin(clamp(p.z / d, -1.0, 1.0))) < 0.26179939;
+}
+`;
+  const farCell = (code: string) => !farOn ? code : FAR_WGSL + code.replace("/*far:cell*/", `
+  if (cell.tile >= FAR_VT) {
+    var fk = 1.0;
+    ${far.nocentre ? `if (farBox(cell.pos)) { fk *= ${1 - FAR_SHARE.centre}; }` : ""}
+    ${far.dim > 0 ? `fk *= ${1 - FAR_SHARE.prior * (1 - far.dim)};` : ""}
+    total *= fk; for (var k = 0u; k < 8u; k++) { R[k] *= fk; }
+  }`);
+  const lightMap = pool ? createLightMap(device, COMMON, pool, colourBuf, farCell) : null;
   const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
@@ -869,7 +896,21 @@ async function main() {
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
   // the same pass through the tiles' page lists
-  const SPLAT_T = pool ? pagedSplat(SPLAT) : "", PICK_T = pool ? pagedPick(PICK) : "";
+  const SPLAT_T = pool ? farStars(pagedSplat(SPLAT)) : "", PICK_T = pool ? pagedPick(PICK) : "";
+  function farStars(code: string) {
+    if (!farOn) return code;
+    const dM = far.dim > 0 ? Math.round(-2500 * Math.log10(far.dim)) : 0;
+    code = code.replace("\n  let st = stars[slot];", `
+  var st = stars[slot];
+  var farTint = false;
+  if (i >= FAR_E0 && i < FAR_E1 && (st.packed >> 24u) >= 219u) {   // tree e, parallax error over 100 % (q 219: 10^0.0)
+    ${far.nocentre ? "if (farBox(st.pos)) { return; }" : ""}
+    ${far.tint ? "if (farBox(st.pos)) { farTint = true; st.packed = (st.packed & 0xffff0000u) | u32(max(i32(st.packed & 0xffffu) - 1200, 0)); }" : ""}
+    ${dM ? `st.packed = (st.packed & 0xffff0000u) | min((st.packed & 0xffffu) + ${dM}u, 65535u);` : ""}
+  }`);
+    code = code.replace("var rgb = colours[ci].rgb;", "var rgb = select(colours[ci].rgb, vec3f(3.5, 0.0, 3.5), farTint);");
+    return FAR_WGSL + code;
+  }
   const splatPipeT = pool ? device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT_T }), entryPoint: "main" } }) : null;
   let splatGroupT: (s: Slab) => GPUBindGroup = () => { throw new Error("no tiles"); };
   // #100: the kept picture (still.ts): the staged pages drawn into the frame's light, the baked ones into a picture
