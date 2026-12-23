@@ -33,9 +33,15 @@ WHO IS IN WHICH LAYER. Words as in GLOSSARY.md.
                  the estimate as its distance; its certainty byte still says how well the parallax alone would
                  place it. A star of today's atlas that misses the bar and is not naked-eye goes here, where the
                  catalogue has it, whatever its own row of the full fetch says.
+  Members        a star of a cluster or galaxy of clusters.csv (clusters.py: its proper motion and parallax agree with
+                 the object's, or Gaia's list puts it in a Magellanic Cloud) is drawn at the object's distance, with
+                 its depth, and carries the object's range: in v when its own parallax passes the bar, else in e,
+                 whatever its estimate says, and whether or not it has one. The 25 kpc limit and the Cloud rule below
+                 are for the other stars: a galaxy's members are drawn out to Leo I, 254 kpc away. Today's stars of v
+                 that are members are moved along their line of sight to the object (members pass, then moved()).
   Left out       everything else, counted by reason: no parallax, no bias in either table, a corrected parallax not
-                 positive, not measured and no estimate, a Cloud member, beyond 25 kpc, no G magnitude, and a
-                 duplicate.
+                 positive, not measured and no estimate, a Cloud member (on Gaia's list, outside the Clouds'
+                 cones), beyond 25 kpc, no G magnitude, behind the bulge (only with --behind-bulge), and a duplicate.
   Duplicates     rows within 120 mas of each other are one object (ESA's known issues, as build_stars.py): of two
                  stars of either layer closer than that, a star of today's atlas stays over a new one, then a
                  measured one over an estimated one, then the smaller parallax error, then the smaller source_id.
@@ -43,7 +49,8 @@ WHO IS IN WHICH LAYER. Words as in GLOSSARY.md.
                  brighter build is the deeper build's stars brighter than its limit, exactly.
   G limit        --g L keeps the stars with G below L: Gaia's phot_g_mean_mag, for a Hipparcos record its Hp.
 
-THE PASSES. None holds a layer in memory: every pass works on a file, a sky band or a piece of a band of brightness
+THE PASSES. Before them, the members pass (members_pass) reads the row groups of gaia_source_all that a cluster's or
+galaxy's cone can reach and keeps its members by source_id. None holds a layer in memory: every pass works on a file, a sky band or a piece of a band of brightness
 at a time, and each stops itself past its cap of memory (WORKER_CAP, DEDUP_CAP, TREE_CAP), counted as the footprint:
 compressed and swapped memory included. The whole build stays under 8 GB (measured at G 17, 2026-12-23: the main
 process 1.1 GB with today's stars, a classify worker 0.3, a dedup worker 0.6, the tree pass 0.1 more).
@@ -119,6 +126,7 @@ import build_stars as B
 import build_tiles as T
 import fetch_bulk as F
 import recipe as R
+import clusters as S
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "viewer"))
@@ -136,7 +144,7 @@ TODAY_LOOK = Path(os.environ.get("ATLAS_LOOK") or DATA / "look")
 TWIN = INPUTS / "all_source_astrometry"
 
 LIMIT_BYTES = None                 # data/layers-1.4, working files included (--max-gb); none: the floor alone
-FREE_FLOOR = 120 * 2 ** 30         # the disk's free space, never less
+FREE_FLOOR = 80 * 2 ** 30          # the disk's free space, never less (the owner, 2026-12-23: was 120 GiB)
 GROUP_FILES = 32                   # files of gaia_source_all a classify job takes: what a stopped run keeps
 WORKERS = 4                        # classify and check processes: 4 x WORKER_CAP + the main process's 2 GB = 8 GB at most
 BAND_WORKERS = 2                   # dedup processes: each holds at most about 1.1 GB (DEDUP_CAP stops it at 2.5)
@@ -153,11 +161,16 @@ DUPLICATE_ARCSEC = 0.120
 
 # A row's code: which layer, or why it is left out (low six bits), and two flags.
 V, E, TODAY_V, TODAY_HIP = 0, 1, 2, 3
-NO_PARALLAX, NO_BIAS, NOT_POSITIVE, NO_ESTIMATE, CLOUDS, BEYOND, NO_G = 10, 11, 12, 13, 14, 15, 16
+NO_PARALLAX, NO_BIAS, NOT_POSITIVE, NO_ESTIMATE, CLOUDS, BEYOND, NO_G, BEHIND = 10, 11, 12, 13, 14, 15, 16, 17
 BRIGHT, TODAY = 0x40, 0x80        # brighter than the limit; a star of today's atlas
 REASONS = {NO_PARALLAX: "no_parallax", NO_BIAS: "no_bias_in_either_table", NOT_POSITIVE: "corrected_parallax_not_positive",
            NO_ESTIMATE: "not_measured_and_no_estimate", CLOUDS: "magellanic_clouds", BEYOND: "beyond_25_kpc",
-           NO_G: "no_g_magnitude"}
+           NO_G: "no_g_magnitude", BEHIND: "behind_the_bulge"}
+# Behind the bulge (#99 far stars, off unless --behind-bulge): an estimated star within BULGE_L and BULGE_B degrees of
+# the galactic centre's direction, whose corrected parallax is under its error (Bailer-Jones' prior alone places it),
+# placed farther than BULGE_DIST_PC: there the prior's bulge and the dust put faint stars behind the centre
+BEHIND_BULGE = os.environ.get("ATLAS_BEHIND_BULGE") == "1"     # read again by each spawned worker
+BULGE_L, BULGE_B, BULGE_DIST_PC = 20.0, 15.0, 10000.0
 # today's status of a Gaia id
 TV, THIP, TE = 1, 2, 3            # in v from today's record; the record a Hipparcos star of v stands in for; leaves v
 
@@ -167,6 +180,7 @@ SHORT = np.dtype([("id", "<u8"), ("near", "<u2"), ("far", "<u2")])
 STAR = T.STAR
 BUCKET_SHIFT = 6                   # partitions by magnitude code >> 6: 1,024 a tree
 G_BINS = (17.0, 19.0)              # counts are also kept by G: below 17, 17 to 19, 19 and fainter, none
+MEMBERS = ("member_ids", "member_obj", "member_dist", "member_near", "member_far")
 GAIA_COLUMNS = ["source_id", "ra", "dec", "parallax", "parallax_error", "tentative_parallax_bias", "astrometry_origin",
                 "ruwe", "bp_rp", "pseudocolour", "phot_g_mean_mag", "unreliable_astrometry", "ag", "ebpminrp"]
 
@@ -259,26 +273,34 @@ def measured_bounds(corrected, allowed):
 
 # ------------------------------------------------------------------------------------------------ classify
 
-def star_rows(g, bias, measured, estimate):
+def star_rows(g, bias, measured, estimate, member=None):
     """The PART rows of placed stars: g their gaia_source_all columns, bias the bias used, measured which are measured
     (the others are placed at estimate = (pc, lower, upper)). As build_sample.sample_columns, then viewer/export.py
-    and viewer/star_types.py."""
+    and viewer/star_types.py. member: (object, distance, near, far) from member_lookup; a member (object >= 0) is
+    drawn at its distance, with its object's range, whatever its own parallax or estimate says (clusters.py)."""
     est, lo, hi = estimate
+    if member is not None and (member[0] >= 0).any():
+        m = member[0] >= 0
+        est, lo, hi = (np.where(m, member[i + 1], a) for i, a in enumerate((est, lo, hi)))
+    else:
+        m = np.zeros(len(est), bool)
     plx, err = g["parallax"], g["parallax_error"]
-    cols = B.gaia_columns(dict(ra=g["ra"], dec=g["dec"], parallax=plx, parallax_error=err, bias=bias, bp_rp=g["bp_rp"],
-                               pseudocolour=g["pseudocolour"], phot_g_mean_mag=g["phot_g_mean_mag"]))
-    estimated = ~measured
+    with np.errstate(invalid="ignore", divide="ignore"):   # a member's parallax may not be positive: its object places it
+        cols = B.gaia_columns(dict(ra=g["ra"], dec=g["dec"], parallax=plx, parallax_error=err, bias=bias, bp_rp=g["bp_rp"],
+                                   pseudocolour=g["pseudocolour"], phot_g_mean_mag=g["phot_g_mean_mag"]))
+    estimated = ~measured | m
     distance = np.where(estimated, est, cols["distance_pc"])
     xyz = R.placement(g["ra"], g["dec"], distance)
     abs_mag_v = R.absolute_mag(cols["v_mag"].astype(float), distance).astype(np.float32)
     origin, ruwe, unreliable = g["astrometry_origin"], g["ruwe"], g["unreliable_astrometry"]
     rel = R.allowed_relative_error(plx, bias, err, origin, ruwe, unreliable)
+    rel = np.where(np.isfinite(rel), rel, 3.1)            # a member whose parallax is not positive: the least certain
     rec = export.pack(xyz[:, 0].astype(np.float32), xyz[:, 1].astype(np.float32), xyz[:, 2].astype(np.float32),
                       abs_mag_v, cols["colour_index"], rel, measured)
     types = star_types.type_bytes(rec["p"], np.nan_to_num(g["ag"].astype(np.float64)),
                                   np.nan_to_num(g["ebpminrp"].astype(np.float64)), abs_mag_v, cols["colour_index"])[0]
     m_near, m_far = measured_bounds(plx - bias, R.allowed_error(err, origin, ruwe, unreliable))
-    card = short_card(g["source_id"].astype(np.uint64), rec, np.where(measured, m_near, lo), np.where(measured, m_far, hi))
+    card = short_card(g["source_id"].astype(np.uint64), rec, np.where(measured & ~m, m_near, lo), np.where(measured & ~m, m_far, hi))
     out = np.empty(len(rec), PART)
     for k in STAR.names:
         out[k] = rec[k]
@@ -288,11 +310,12 @@ def star_rows(g, bias, measured, estimate):
     return out
 
 
-def classify(g, estimate, twin_bias, in_clouds, today, g_limit):
+def classify(g, estimate, twin_bias, in_clouds, today, g_limit, member=None):
     """Which layer each row of gaia_source_all goes to, or why it is left out. g: the row's columns (GAIA_COLUMNS, as
     numpy: floats NaN where null, astrometry_origin as strings, unreliable_astrometry as bool); estimate: the
     Bailer-Jones (pc, lower, upper), NaN where none; twin_bias: all_source_astrometry's bias, NaN where none;
-    in_clouds: on Gaia's list of Cloud members; today: today's status of the id (0, TV, THIP or TE).
+    in_clouds: on Gaia's list of Cloud members; today: today's status of the id (0, TV, THIP or TE); member: the row's
+    object and where it is drawn (member_lookup), none: no row is a member.
     Returns the codes, the PART rows of the placed stars brighter than the limit as {0: v, 1: e}, and what the
     recipe says of today's rows (for the checks)."""
     plx, err, tz = g["parallax"], g["parallax_error"], g["tentative_parallax_bias"]
@@ -310,15 +333,25 @@ def classify(g, estimate, twin_bias, in_clouds, today, g_limit):
     if placed.any():
         gc[placed] = np.linalg.norm(R.galactocentric(R.placement(g["ra"][placed], g["dec"][placed], distance[placed])), axis=1)
     G = g["phot_g_mean_mag"]
+    member = member if member is not None else (np.full(len(plx), -1),) + tuple(np.full(len(plx), np.nan) for _ in range(3))
+    is_m = member[0] >= 0
     code = np.where(kind == R.MEASURED, V, E).astype(np.uint8)
     with np.errstate(invalid="ignore"):
         code[placed & ~np.isfinite(G)] = NO_G
         code[placed & (gc > R.GALACTOCENTRIC_LIMIT_PC)] = BEYOND
         code[(kind == R.ESTIMATED) & in_clouds] = CLOUDS
+        if BEHIND_BULGE:
+            l, b = _lb(g["ra"], g["dec"])
+            code[(kind == R.ESTIMATED) & (np.abs((l + 180) % 360 - 180) < BULGE_L) & (np.abs(b) < BULGE_B)
+                 & ~(corrected > err) & (distance > BULGE_DIST_PC)] = BEHIND
         code[~placed] = NO_ESTIMATE
         code[~(corrected > 0)] = NOT_POSITIVE
         code[~np.isfinite(bias)] = NO_BIAS
         code[~np.isfinite(plx)] = NO_PARALLAX
+        # a member of a cluster or galaxy is drawn at its object's distance whatever its parallax or estimate says:
+        # in v when its own parallax passes the bar, else in e (clusters.py)
+        code[is_m] = np.where(measured[is_m], V, E)
+        code[is_m & ~np.isfinite(G)] = NO_G
         bright = (G < g_limit) if g_limit is not None else np.isfinite(G)
     code[today == TV] = TODAY_V
     code[today == THIP] = TODAY_HIP
@@ -326,11 +359,17 @@ def classify(g, estimate, twin_bias, in_clouds, today, g_limit):
     rows = {}
     if take.any():
         sub = {k: v[take] for k, v in g.items()}
-        part = star_rows(sub, bias[take], code[take] == V, tuple(a[take] for a in estimate))
+        part = star_rows(sub, bias[take], code[take] == V, tuple(a[take] for a in estimate), tuple(a[take] for a in member))
         for tree in (V, E):
             rows[tree] = part[code[take] == tree]
     code = code | np.where(bright, BRIGHT, 0).astype(np.uint8) | np.where(today > 0, TODAY, 0).astype(np.uint8)
-    return code, rows, dict(by_recipe=by_recipe, bias=bias)
+    return code, rows, dict(by_recipe=by_recipe, bias=bias, member=is_m & ((code & 0x3F) <= E))
+
+
+def _lb(ra, dec):
+    """Galactic longitude and latitude, degrees."""
+    u = R.placement(ra, dec, np.ones(len(ra)))
+    return np.degrees(np.arctan2(u[:, 1], u[:, 0])), np.degrees(np.arcsin(np.clip(u[:, 2], -1, 1)))
 
 
 def read_gaia(path):
@@ -423,7 +462,7 @@ def blank():
     return dict(files=0, rows=0, counts=np.zeros(1024, np.int64), hist=np.zeros(3600, np.int64), dec={},
                 light={V: 0.0, E: 0.0}, written={V: 0, E: 0}, idsum={V: 0, E: 0}, today_found=[], te_recipe_measured=0,
                 tv=dict(rows=0, recipe_not_measured=0, record_same=0, types_same=0), differs=[], not_measured=[],
-                differs_in={}, peak=0)
+                differs_in={}, peak=0, members={V: 0, E: 0})
 
 
 def merge(a, b):
@@ -444,6 +483,8 @@ def merge(a, b):
     for k, v in b["differs_in"].items():
         a["differs_in"][k] = a["differs_in"].get(k, 0) + v
     a["peak"] = max(a["peak"], b["peak"])
+    for t in (V, E):
+        a["members"][t] += b.get("members", {}).get(t, 0)
     return a
 
 
@@ -452,7 +493,7 @@ def classify_group(args):
     its report, reports/g<group>.pkl: a group with a report is finished, and a run that starts again skips it."""
     gi, names, g_limit, work = args
     lk = {k: np.load(work / "lookups" / f"{k}.npy", mmap_mode="r") for k in
-          ("twin_ids", "twin_bias", "cloud_ids", "today_ids", "today_status", "today_row")}
+          ("twin_ids", "twin_bias", "cloud_ids", "today_ids", "today_status", "today_row") + MEMBERS}
     today_bin = np.memmap(TODAY_LOOK / "stars.bin", STAR, "r")
     today_types = np.memmap(TODAY_LOOK / "star-types.bin", np.uint8, "r")
     tag = f"g{gi:04d}"
@@ -476,7 +517,8 @@ def classify_group(args):
         t_ids = np.asarray(lk["today_ids"][lo:hi])
         today = lookup(ids, t_ids, np.asarray(lk["today_status"][lo:hi]), 0).astype(np.uint8)
         today_row = lookup(ids, t_ids, np.asarray(lk["today_row"][lo:hi]), -1)
-        code, rows, info = classify(g, estimate, twin, clouds, today, g_limit)
+        member = member_lookup(ids, lk)
+        code, rows, info = classify(g, estimate, twin, clouds, today, g_limit, member)
         for tree, r in rows.items():
             parts.add(tree, r)
         (work / "codes" / (name + ".z")).write_bytes(zlib.compress(code.tobytes(), 1))
@@ -488,7 +530,8 @@ def classify_group(args):
         r.update(files=1, rows=n, counts=np.bincount((code.astype(np.int64) << 2) | g_bin(g["phot_g_mean_mag"]), minlength=1024),
                  dec={name: (float(dec.min()), float(dec.max()))} if len(dec) else {},
                  hist=np.bincount(np.clip(((g["dec"][bright] + 90) * 20).astype(np.int64), 0, 3599), minlength=3600),
-                 today_found=[ids[today > 0]], te_recipe_measured=int(((today == TE) & info["by_recipe"]).sum()))
+                 today_found=[ids[today > 0]], te_recipe_measured=int(((today == TE) & info["by_recipe"]).sum()),
+                 members={t: int((info["member"] & ((code & 0x3F) == t) & (code & BRIGHT > 0)).sum()) for t in (V, E)})
         for t, x in rows.items():
             r["light"][t] = float(T.light_of(x["p"] & 0xFFFF).sum())
             r["written"][t] = len(x)
@@ -620,9 +663,12 @@ def lookups(work):
                        ORDER BY source_id""").fetchnumpy()
     np.save(out / "twin_ids.npy", twin["source_id"].astype(np.int64))
     np.save(out / "twin_bias.npy", twin["tentative_parallax_bias"].astype(np.float64))
-    clouds = con.sql(f"""SELECT DISTINCT source_id FROM read_parquet('{CLOUD_LIST}/*.parquet')
-                         WHERE {build_sample_cloud_member()} ORDER BY source_id""").fetchnumpy()["source_id"]
+    cl = con.sql(f"""SELECT source_id, max(CASE WHEN NOT isnan(probability_lmc) AND probability_lmc >= 0.5 THEN 1 ELSE 2 END)
+                     AS which FROM read_parquet('{CLOUD_LIST}/*.parquet')
+                     WHERE {build_sample_cloud_member()} GROUP BY source_id ORDER BY source_id""").fetchnumpy()
+    clouds = cl["source_id"]
     np.save(out / "cloud_ids.npy", clouds.astype(np.int64))
+    np.save(out / "cloud_which.npy", cl["which"].astype(np.int8))    # 1 the LMC, 2 the SMC (clusters.py)
     n_twin, n_clouds = len(twin["source_id"]), len(clouds)
     con.close()                                           # its memory back before today's table is read
     del twin, clouds
@@ -640,13 +686,78 @@ def lookups(work):
     return t
 
 
+def members_pass(work, names, workers):
+    """The stars of the clusters and galaxies of clusters.csv (clusters.py says who is a member and where it is
+    drawn), by source_id, sorted, into the lookups: classify and today's rows of v both draw a member there. Reads only
+    the row groups of gaia_source_all a cone can reach (their footers' ra and dec)."""
+    out = work / "lookups"
+    if (out / "members.json").exists():
+        return json.loads((out / "members.json").read_text())
+    table = S.load()
+    step(f"members: the stars of {len(table['name']):,} clusters and galaxies (clusters.csv), {workers} processes")
+    t0 = time.time()
+    parts = []
+    n_in, n_field = np.zeros(len(table["name"])), np.zeros(len(table["name"]))
+    with mp.get_context("spawn").Pool(workers) as pool:
+        for k, r in enumerate(pool.imap(S._members_of_file, [(GAIA / n, S.TABLE, out) for n in names], chunksize=4)):
+            parts.append(r[:6])
+            n_in += r[6][0]
+            n_field += r[6][1]
+            if (k + 1) % 200 == 0:
+                print(f"  {k + 1:,}/{len(names):,} files, {sum(len(p[0]) for p in parts):,} members, {time.time() - t0:.0f} s", flush=True)
+    ids, obj, dist, near, far, listed = (np.concatenate([p[i] for p in parts]) for i in range(6))
+    # an object is kept when its members are mostly its own: the stars that pass its tests in its field, scaled to its
+    # cone, are at most a fifth of those that pass in its cone (clusters.py, PURITY_MIN). Gaia's list of the Clouds'
+    # members counts whatever the purity of the Clouds' other members
+    with np.errstate(divide="ignore", invalid="ignore"):
+        purity = np.where(n_in > 0, 1 - n_field / n_in, 0.0)
+    kept = purity >= S.PURITY_MIN
+    stay = kept[obj] | listed
+    ids, obj, dist, near, far = ids[stay], obj[stay], dist[stay], near[stay], far[stay]
+    order = np.argsort(ids, kind="stable")
+    ids, obj, dist, near, far = ids[order], obj[order], dist[order], near[order], far[order]
+    keep = np.r_[True, ids[1:] != ids[:-1]]           # an id in two files (none expected): its first
+    for name, a in zip(MEMBERS, (ids, obj, dist, near, far)):
+        np.save(out / f"{name}.npy", a[keep])
+    obj = obj[keep]
+    per = np.bincount(obj, minlength=len(table["name"]))
+    kinds = ("globular", "open", "galaxy")
+    summary = dict(objects=len(per), members=int(len(obj)), seconds=round(time.time() - t0), purity_min=S.PURITY_MIN,
+                   by_kind={k: int(per[table["kind"] == k].sum()) for k in kinds},
+                   objects_kept={k: int((kept & (table["kind"] == k)).sum()) for k in kinds},
+                   objects_dropped={k: int((~kept & (table["kind"] == k)).sum()) for k in kinds},
+                   cloud_list_members=int(listed.sum()), cloud_list=int(len(np.load(out / "cloud_ids.npy", mmap_mode="r"))),
+                   largest={str(table["name"][i]): int(per[i]) for i in np.argsort(per)[::-1][:25]},
+                   galaxies={str(table["name"][i]): dict(members=int(per[i]), purity=round(float(purity[i]), 3))
+                             for i in np.flatnonzero(table["kind"] == "galaxy")},
+                   dropped_largest={str(table["name"][i]): dict(passed=int(n_in[i]), field=round(float(n_field[i])),
+                                                                purity=round(float(purity[i]), 3))
+                                    for i in np.argsort(np.where(kept, -1, n_in))[::-1][:25] if not kept[i]})
+    (out / "members.json").write_text(json.dumps(summary, indent=1))
+    print(f"  {summary['members']:,} members: {summary['by_kind']}; objects kept {summary['objects_kept']}, dropped "
+          f"{summary['objects_dropped']} (purity under {S.PURITY_MIN}); {summary['seconds']} s; Gaia's Cloud list "
+          f"{summary['cloud_list_members']:,} of {summary['cloud_list']:,} members within the Clouds' cones", flush=True)
+    return summary
+
+
+def member_lookup(ids, lk):
+    """For each id: its object (-1: none), and where it is drawn (distance, near, far, pc)."""
+    lo, hi = np.searchsorted(lk["member_ids"], [ids.min(), ids.max() + 1]) if len(ids) else (0, 0)
+    keys = np.asarray(lk["member_ids"][lo:hi])
+    obj = lookup(ids, keys, np.asarray(lk["member_obj"][lo:hi]), -1)
+    vals = tuple(lookup(ids, keys, np.asarray(lk[k][lo:hi]), np.nan) for k in ("member_dist", "member_near", "member_far"))
+    return (obj,) + vals
+
+
 def build_sample_cloud_member():
     import build_sample
     return build_sample.CLOUD_MEMBER
 
 
-def today_v_rows(t, g_limit):
-    """The PART rows of today's stars that stay in v: today's records, types and the short card."""
+def today_v_rows(t, g_limit, lk=None):
+    """The PART rows of today's stars that stay in v: today's records, types and the short card. A member of a cluster
+    or galaxy (lk: the members lookups) is moved along its line of sight to where clusters.py draws it, its absolute
+    magnitude and type made again for that distance, and its card given its object's range."""
     rec = np.memmap(TODAY_LOOK / "stars.bin", STAR, "r")
     types = np.memmap(TODAY_LOOK / "star-types.bin", np.uint8, "r")
     assert len(rec) == len(types) == len(t["in_v"]), "today's stars.bin, star-types.bin and stars.parquet differ in length"
@@ -654,6 +765,7 @@ def today_v_rows(t, g_limit):
         bright = (t["g"] < g_limit) if g_limit is not None else np.ones(len(rec), bool)
     keep = np.flatnonzero(t["in_v"] & bright)
     out = np.empty(len(keep), PART)
+    moved_n = 0
     for a in range(0, len(keep), 1 << 21):                # in slices: what it holds beside out stays small
         k_ = keep[a:a + (1 << 21)]
         plx = t["parallax_used"][k_]
@@ -670,7 +782,35 @@ def today_v_rows(t, g_limit):
         for k in SHORT.names:
             o[k] = card[k]
         o["t"] = types[k_]
-    return out, keep, int((t["in_v"] & ~bright).sum())
+        if lk is not None:
+            sid = np.where(t["has_sid"][k_], t["source_id"][k_], -1)
+            obj, dist, m_near, m_far = member_lookup(sid, lk)
+            mm = np.flatnonzero(obj >= 0)
+            if len(mm):
+                o[mm] = moved(o[mm], dist[mm], m_near[mm], m_far[mm])
+                moved_n += len(mm)
+    return out, keep, int((t["in_v"] & ~bright).sum()), moved_n
+
+
+def moved(rows, dist, near, far):
+    """PART rows moved along their lines of sight to these distances: the magnitude code and the type made again for
+    the new distance (star_types.type_bytes's dust kept), the card given these bounds."""
+    rows = rows.copy()
+    d = np.sqrt(rows["x"].astype(np.float64) ** 2 + rows["y"].astype(np.float64) ** 2 + rows["z"].astype(np.float64) ** 2)
+    f = dist / d
+    for k in "xyz":
+        rows[k] = (rows[k] * f).astype(np.float32)
+    m = (rows["p"] & 0xFFFF) / 1000.0 - 15.0 - 5 * np.log10(f)
+    m16 = np.clip(np.round((m + 15.0) * 1000.0), 0, 65535).astype(np.uint32)
+    rows["p"] = (rows["p"] & np.uint32(0xFFFF0000)) | m16
+    k = rows["t"] >> 2
+    red = star_types.REDDEST * (k / 63.0) ** 2
+    c = ((rows["p"] >> 16) & 0xFF) / 255.0 * 5.6 - 0.6
+    m = (m16 / 1000.0 - 15.0)
+    rows["t"] = (star_types.star_type(m - star_types.DIM_PER_RED * red, c - red) | (k << 2)).astype(np.uint8)
+    card = short_card(rows["id"], rows, near, far)
+    rows["near"], rows["far"] = card["near"], card["far"]
+    return rows
 
 
 # ------------------------------------------------------------------------------------------------ dedup
@@ -1366,6 +1506,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     work = LAYERS / f"work-{label}"
     if fresh and work.exists():
         shutil.rmtree(work)
+    if fresh and (out / "stars.new").exists():     # a stopped build's unfinished trees; never a finished stars-<build>
+        shutil.rmtree(out / "stars.new")
     for sub in ("codes", "parts", "reports", "dedup"):
         (work / sub).mkdir(parents=True, exist_ok=True)
     Room.check(" before the build")
@@ -1373,7 +1515,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
         if not any(Path(need).glob("*.parquet")):
             sys.exit(f"{need} holds no files: see the steps at the top")
     names = sorted(p.name for p in GAIA.glob("*.parquet"))[:limit_files]
-    plan = dict(g_limit=g_limit, files=len(names), first=names[0], last=names[-1], group_files=GROUP_FILES)
+    plan = dict(g_limit=g_limit, files=len(names), first=names[0], last=names[-1], group_files=GROUP_FILES,
+                behind_bulge=BEHIND_BULGE, clusters=hashlib.sha256(S.TABLE.read_bytes()).hexdigest()[:16])
     if (work / "plan.json").exists() and json.loads((work / "plan.json").read_text()) != plan:
         sys.exit(f"{work} holds a stopped build of other files or another limit: run with --fresh")
     (work / "plan.json").write_text(json.dumps(plan))
@@ -1385,15 +1528,19 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
         (work / "lookups" / "done").write_text("")
     seconds["lookups"] = round(time.time() - started)
 
-    step("today's stars of v, with today's records")
-    tv_rows, tv_keep, tv_faint = today_v_rows(today, g_limit)
+    members = members_pass(work, names, workers)
+    lk = {k: np.load(work / "lookups" / f"{k}.npy", mmap_mode="r") for k in MEMBERS}
+    seconds["members"] = members["seconds"]
+
+    step("today's stars of v, with today's records (a member of a cluster or galaxy moved to it)")
+    tv_rows, tv_keep, tv_faint, tv_moved = today_v_rows(today, g_limit, lk)
     if not (work / "parts" / "today.done").exists():
         Parts.forget(work / "parts", "today")
         parts = Parts(work / "parts", "today", pending=True)
         parts.add(V, tv_rows)
         parts.close()
         (work / "parts" / "today.done").write_text("")
-    print(f"  {len(tv_rows):,} stars ({tv_faint:,} fainter than the limit)")
+    print(f"  {len(tv_rows):,} stars ({tv_faint:,} fainter than the limit; {tv_moved:,} moved to their cluster or galaxy)")
     # what the summary needs of them, and nothing more held while the classify workers run
     tv = dict(n=len(tv_rows), light=float(T.light_of(tv_rows["p"] & 0xFFFF).sum()),
               xor=int(np.bitwise_xor.reduce(tv_rows["id"])) if len(tv_rows) else 0,
@@ -1418,8 +1565,14 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
                 files0 += r["files"]
                 h = Room.check(" in classify")
                 if k == min(2 * workers, len(todo)) and k < len(todo):    # the first slice says what the whole takes
+                    # its partitions (parts/) and codes per file read, for the files still to read; then the trees,
+                    # which hold each row again as a record, a type byte and a short card, while the partitions stay
+                    # until the end (the tree pass' own Room.ahead checks again with the rows counted)
                     rate = (held(work) - held0) / (files0 - files_before)
-                    Room.ahead(rate * (len(names) - files0), "the rest of the classify pass")
+                    parts_now = held(work / "parts")
+                    parts_all = parts_now * len(names) / files0
+                    trees = 1.1 * parts_all * (STAR.itemsize + 1 + SHORT.itemsize) / PART.itemsize
+                    Room.ahead(rate * (len(names) - files0) + trees, "the rest of the classify pass and both trees")
                 if k % 10 == 0 or k == len(todo):
                     print(f"  {k}/{len(todo)} groups, {files0:,}/{len(names):,} files, {time.time() - t0:.0f} s; "
                           f"{LAYERS.name} holds {h / 1e9:.2f} GB", flush=True)
@@ -1566,8 +1719,21 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     rec_today = np.fromfile(TODAY_LOOK / "stars.bin", STAR)
     types_today = np.fromfile(TODAY_LOOK / "star-types.bin", np.uint8)
     readback = read_rows(new / "v", found_today["v"][:, 1])
-    same = (readback["rec"].tobytes() == rec_today[found_today["v"][:, 0]].tobytes())
-    same_t = (readback["t"].tobytes() == types_today[found_today["v"][:, 0]].tobytes())
+    # what each should hold: today's record, or, for a member of a cluster or galaxy, today's record moved to it
+    tr = found_today["v"][:, 0]
+    want = np.zeros(len(tr), PART)
+    for k_ in STAR.names:
+        want[k_] = rec_today[tr][k_]
+    want["t"] = types_today[tr]
+    obj_, dist_, mn_, mf_ = member_lookup(np.where(today["has_sid"][tr], today["source_id"][tr], -1), lk)
+    mm_ = np.flatnonzero(obj_ >= 0)
+    want[mm_] = moved(want[mm_], dist_[mm_], mn_[mm_], mf_[mm_])
+    want_rec = np.empty(len(tr), STAR)
+    for k_ in STAR.names:
+        want_rec[k_] = want[k_]
+    same = (readback["rec"].tobytes() == want_rec.tobytes())
+    same_t = (readback["t"].tobytes() == want["t"].tobytes())
+    del want, want_rec
     in_v_today = today["in_v"]
     with np.errstate(invalid="ignore"):
         bright_today = (today["g"] < g_limit) if g_limit is not None else np.ones(n_today, bool)
@@ -1602,6 +1768,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
                     clouds="Gaia DR4 LmcSmcMembers, probability 0.5 or more", today=dict(stars=n_today,
                     stars_bin_sha256=T.sha(TODAY_LOOK / "stars.bin"), star_types_sha256=T.sha(TODAY_LOOK / "star-types.bin"))),
         layers=dict(v=summaries["v"]["stars"], e=summaries["e"]["stars"]),
+        clusters=dict(members, drawn=dict(v=rep["members"][V] + tv_moved, e=rep["members"][E], today_v_moved=tv_moved),
+                      table=S.TABLE.name, behind_bulge=BEHIND_BULGE),
         v=dict(new_from_full_fetch=by([V], True), today_kept=tv["n"], today_kept_measured=tv["measured"],
                today_kept_naked_eye_unmeasured=tv["unmeasured"],
                dropped_as_duplicates=summaries["v"]["dropped_as_duplicates"]),
@@ -1637,7 +1805,7 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
                             "each map holds the light of its cube, and less its stars and its children's maps leaves only rounding",
                             "the trees hold the stars the classify pass wrote, less the duplicates, light for light",
                             "no id in two tiles of the two trees",
-                            "today's stars of v read back with today's records and star types"],
+                            "today's stars of v read back with today's records and star types (a member moved to its object)"],
                     today_v_records_same=bool(same), today_v_types_same=bool(same_t), today_v_missing=missing_v,
                     pairs_left_closer_than_120_mas=dcounts.get("pairs_left_in_core", 0)),
         seconds=seconds, peak_memory=dict(classify_workers_sum=peak_classify, dedup_band_worker=dcounts.get("peak", 0),
@@ -1701,7 +1869,12 @@ if __name__ == "__main__":
     parser.add_argument("--fresh", action="store_true", help="start over: forget what a stopped run finished")
     parser.add_argument("--max-gb", type=float, help="stop before data/layers-1.4 holds more than this")
     parser.add_argument("--workers", type=int, default=WORKERS)
+    parser.add_argument("--behind-bulge", action="store_true", help="leave out the estimated stars behind the bulge "
+                        "that Bailer-Jones' prior alone places there (off by default; #99 far stars)")
     args = parser.parse_args()
     if args.max_gb:
         LIMIT_BYTES = args.max_gb * 1e9
+    if args.behind_bulge:
+        os.environ["ATLAS_BEHIND_BULGE"] = "1"
+        BEHIND_BULGE = True
     needs() if args.stage == "needs" else build(args.g, args.out, workers=args.workers, limit_files=args.files, fresh=args.fresh)

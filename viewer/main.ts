@@ -35,6 +35,27 @@ const CARD_TIP = {
   u: "Uncertain: placed by its own parallax, which misses the atlas's bar of ten times its allowed error. The band is the range its distance lies in with about two chances in three.",
 };
 const KIND_TIP = { Measured: CARD_TIP.m, Estimated: CARD_TIP.e, Uncertain: CARD_TIP.u };
+// #99 far stars: a star of a cluster or galaxy is drawn at the object's distance (pipeline/clusters.py)
+const MEMBER_TIP = {
+  globular: "In a globular cluster: its proper motion and parallax agree with the cluster's, so it is drawn at the cluster's distance, known far better than its own. The band is the cluster's distance and depth.",
+  open: "In an open cluster: its proper motion and parallax agree with the cluster's, so it is drawn at the cluster's distance, known far better than its own. The band is the cluster's distance and depth.",
+  galaxy: "In a galaxy beyond the Milky Way's disc: its proper motion and parallax agree with the galaxy's, so it is drawn at the galaxy's distance, which its own parallax is far too small to give. The band is the galaxy's distance and depth.",
+} as Record<string, string>;
+type Cluster = { name: string; kind: string; u: number[]; cone: number; d: number; near: number; far: number };
+let clusters: Promise<Cluster[]> | null = null;
+/** The cluster or galaxy a star of the trees was drawn in, or null: its direction within the object's cone and its card's
+ *  range the object's (the build gives every member exactly that range; rounded to 1/65535 of the distance on the card). */
+async function memberOf(x: number, y: number, z: number, near: number, far: number): Promise<Cluster | null> {
+  if (!(near > 0) || !Number.isFinite(far)) return null;
+  clusters ??= import("./clusters.json").then((m) => m.default as Cluster[]);
+  const list = await clusters, d = Math.hypot(x, y, z);
+  for (const c of list) {
+    const cos = (x * c.u[0] + y * c.u[1] + z * c.u[2]) / d;
+    if (cos < Math.cos(c.cone * Math.PI / 180)) continue;
+    if (Math.abs(near / c.near - 1) < 1e-3 && Math.abs(far / c.far - 1) < 1e-3) return c;
+  }
+  return null;
+}
 import { createSolar } from "./solar";
 import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
@@ -754,9 +775,10 @@ function qFromRel(rel: number) {
 const STEPS = [1, 2, 5, 10, Infinity];
 // the Neighbourhood view (1.1): where the camera goes and what it looks at, in parsecs from the Sun
 const NEAR_FROM: V3 = [1221, -662, 576], NEAR_AT: V3 = [-250, 150, -40];
-// how far out the camera may go, in parsecs: 200,000 light-years from the Sun. The Galaxy, Top and Side views sit at
-// 50,000 light-years, well inside it
-const MAX_FROM_SUN = 200000 / PC_IN_LY;
+// how far out the camera may go, in parsecs: 1,000,000 light-years from the Sun, past Leo I (830,000 light-years, the
+// farthest galaxy the trees draw, #99 far stars), so it can be seen from outside. It was 200,000. The Galaxy, Top and
+// Side views sit at 50,000 light-years, well inside it
+const MAX_FROM_SUN = 1000000 / PC_IN_LY;
 
 async function main() {
   const canvas = document.getElementById("gpu") as HTMLCanvasElement;
@@ -2627,7 +2649,8 @@ fn farBox(p: vec3f) -> bool {
     const c = await starCard(tileBuild!, row).catch(() => null);
     if (!c) return { catalogue: "?", tree: name, error: `This ${name.toLowerCase()} star's card could not be read.` };
     const dist = Math.hypot(c.x, c.y, c.z);
-    return { treeOnly: true, tree: name, x: c.x, y: c.y, z: c.z, dist, abs_mag: (c.p & 0xffff) / 1000 - 15, colour_byte: (c.p >>> 16) & 255,
+    const member = await memberOf(c.x, c.y, c.z, c.near, c.far).catch(() => null);
+    return { treeOnly: true, tree: name, member, x: c.x, y: c.y, z: c.z, dist, abs_mag: (c.p & 0xffff) / 1000 - 15, colour_byte: (c.p >>> 16) & 255,
       source_id: c.id, hip: c.hip, range: c.near > 0 ? { near: c.near, d: dist, far: c.far, estimated: tree !== "v" } : null,
       ...(c.values ? { mh: c.values.mh, mh_from: c.values.mhFrom, age: c.values.age, age_lo: c.values.ageLo, age_hi: c.values.ageHi } : {}) };
   }
@@ -2643,7 +2666,8 @@ fn farBox(p: vec3f) -> bool {
     const id = r.source_id ? `Gaia DR4 ${esc(r.source_id)}` : r.hip ? `HIP ${r.hip}` : "";
     const link = r.source_id ? `https://gea.esac.esa.int/tap-server/tap/sync?REQUEST=doQuery&LANG=ADQL&FORMAT=csv&QUERY=${encodeURIComponent(`SELECT * FROM gaiadr4.gaia_source WHERE source_id = ${r.source_id}`)}` : "";
     return `<button class="x" title="Close">×</button><div class="t1"><b>${id || "A star"}</b></div>
-      <div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}"${tip(r.tree === TREE_NAMES.v ? CARD_TIP.m : CARD_TIP.e)}>${esc(r.tree)}</div>
+      ${r.member ? `<div class="t2 kind est"${tip(MEMBER_TIP[r.member.kind] ?? MEMBER_TIP.galaxy)}>In ${esc(r.member.name)}</div>`
+        : `<div class="t2 kind${r.tree === TREE_NAMES.v ? "" : " est"}"${tip(r.tree === TREE_NAMES.v ? CARD_TIP.m : CARD_TIP.e)}>${esc(r.tree)}</div>`}
       <div class="t2">${lyOf(r.dist)} ly</div>${r.range ? rangeSvg(r.range, lyOf) : ""}
       <div class="t2">absolute magnitude ${num(r.abs_mag, 1)}</div>
       ${treeValues(r)}

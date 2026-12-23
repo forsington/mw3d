@@ -30,6 +30,7 @@ def poor_fit(ruwe):
 
 
 GALACTOCENTRIC_LIMIT_PC = 25000.0   # ticket #13: stars placed farther than this from the galactic centre are left out
+                                    # (#99: not a cluster's or galaxy's members, which clusters.py places)
 
 
 def allowed_error(parallax_error, origin, ruwe, unreliable=False):

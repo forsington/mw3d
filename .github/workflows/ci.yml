@@ -34,6 +34,9 @@ jobs:
       - name: Star build tests
         run: uv run test_stars.py
         working-directory: pipeline
+      - name: Cluster and galaxy member tests
+        run: uv run test_clusters.py
+        working-directory: pipeline
       - name: Fetch tests
         run: uv run test_fetch_bulk.py
         working-directory: pipeline

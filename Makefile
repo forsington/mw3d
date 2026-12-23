@@ -21,6 +21,7 @@ check:
 	cd viewer && pnpm install && pnpm check
 	cd pipeline && uv run test_recipe.py
 	cd pipeline && uv run test_stars.py
+	cd pipeline && uv run test_clusters.py
 	cd pipeline && uv run test_fetch_bulk.py
 	cd pipeline && uv run test_sample.py
 	cd pipeline && uv run test_tiles.py
