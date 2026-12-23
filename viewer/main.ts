@@ -12,6 +12,7 @@ import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
+import { createCount } from "./count";
 import { createSolar } from "./solar";
 import { createStar, TAKE } from "./star";
 import { createMaps } from "./maps";
@@ -248,7 +249,7 @@ struct Star { pos: vec3f, packed: u32 };
 @group(0) @binding(4) var<storage, read> hues: array<vec4f, 256>;      // by certainty, luminance 1
 // close stars (look follow-up): the brightest few are drawn by the sprite pass instead
 struct Sprite { px: vec2f, flux: f32, rpx: f32, rgb: vec3f, dist: f32, w: f32, id: u32, p0: f32, p1: f32 };
-struct Sprites { count: atomic<u32>, p0: u32, p1: u32, p2: u32, items: array<Sprite, 64> };
+struct Sprites { count: atomic<u32>, p0: u32, p1: u32, inView: atomic<u32>, items: array<Sprite, 64> };   // inView: #119's counter
 @group(0) @binding(5) var<storage, read_write> sprites: Sprites;
 /*map:bindings*/
 const SPRITE_FADE = 10.0;  // brighter than magnitude -2.5, brighter than any star in the Sun's sky: the dot starts handing over to the sprite
@@ -316,15 +317,28 @@ fn splat(p: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
   }
 }
 
+// #119: the stars in view, counted in the workgroup's memory and added up once a workgroup, not once a star
+var<workgroup> inViewHere: atomic<u32>;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) id: vec3u) {
-  let t = id.x + id.y * frame.row;
+fn main(@builtin(global_invocation_id) id: vec3u, @builtin(local_invocation_index) li: u32) {
+  draw(id.x + id.y * frame.row);
+  workgroupBarrier();
+  if (li == 0u) { let n = atomicLoad(&inViewHere); if (n > 0u) { atomicAdd(&sprites.inView, n); } }
+}
+
+fn draw(t: u32) {
   if (t >= frame.count) { return; }
   let i = starRow(t);
   if (i == NO_ROW) { return; }
   let st = stars[i];
   let q = st.packed >> 24u;
   if (q > frame.maxQ) { return; }
+  // in view (#119): a star of the drawn run, at its catalogue place, with its centre on the screen. Faint ones count:
+  // together they are the Milky Way's glow
+  if (t < frame.drawn) {
+    let s = project(st.pos);
+    if (s.z > 0.0 && s.x >= -0.5 && s.y >= -0.5 && s.x < frame.screen.x - 0.5 && s.y < frame.screen.y - 0.5) { atomicAdd(&inViewHere, 1u); }
+  }
   let M = f32(st.packed & 0xffffu) / 1000.0 - 15.0;
   let ci = (st.packed >> 16u) & 0xffu;
   let rel = pow(10.0, f32(q) / 255.0 * 3.5 - 3.0);
@@ -1580,6 +1594,10 @@ async function main() {
   const t0 = performance.now();
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
+  // #119: the stars in view, from the splat pass, read back four times a second without waiting on the GPU
+  const counter = createCount(where);
+  const countRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  let countBusy = false, countAt = 0;
   let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
 
   function frame(now: number) {
@@ -1654,6 +1672,7 @@ async function main() {
     enc.clearBuffer(lightBuf!);
     enc.clearBuffer(histBuf);
     enc.clearBuffer(spriteBuf, 0, 4);   // the count; star.ts writes the two after it
+    enc.clearBuffer(spriteBuf, 12, 4);  // the stars in view (#119)
     // #76: near a black hole the frame's stars are the sky its light bends round, drawn aside first
     const aside = bh!.begin(enc, fdata, gx, gy, W, H);
     const cp = enc.beginComputePass(tsQuery ? { timestampWrites: { querySet: tsQuery, beginningOfPassWriteIndex: 0 } } : {});
@@ -1674,6 +1693,8 @@ async function main() {
     const picked = encodePick(enc, gx, gy);
     const hr = histRead.find((h) => !h.busy);
     if (hr) enc.copyBufferToBuffer(histBuf, 0, hr.buf, 0, 65 * 4);
+    const doCount = !countBusy && now - countAt > 250;
+    if (doCount) { enc.copyBufferToBuffer(spriteBuf, 12, countRead, 0, 4); countAt = now; }
     const doTs = tsQuery && !tsBusy;
     if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 2, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 16); }
     device.queue.submit([enc.finish()]);
@@ -1687,6 +1708,14 @@ async function main() {
         const h = new Uint32Array(hr.buf.getMappedRange().slice(0));
         hr.buf.unmap(); hr.busy = false;
         autoExpose(h);
+      });
+    }
+    if (doCount) {
+      countBusy = true;
+      countRead.mapAsync(GPUMapMode.READ).then(() => {
+        const n = new Uint32Array(countRead.getMappedRange())[0];
+        countRead.unmap(); countBusy = false;
+        counter.show(n, drawnCount());
       });
     }
     if (doTs) {
