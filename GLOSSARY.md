@@ -77,5 +77,5 @@ The pages drawn from where the camera is: pages in order of how bright the brigh
 _Avoid_: Level of detail, LOD
 
 **Gain**:
-How much brighter the stars drawn in one octant of a tile are shown, so that together they carry the light of the stars of that octant that are not drawn. No gain lifts a star past the brightness at which a single star can be told apart.
+How much brighter the stars drawn in one octant of a tile are shown, so that together they carry the light of the stars of that octant that are not drawn. No gain lifts a star past the brightness at which a single star can be told apart; the light it would add past that is drawn as a faint disc round the star, unresolved light.
 _Avoid_: Weight (a page's weight is its fade in or out)

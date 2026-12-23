@@ -49,6 +49,12 @@ const FADE = 1.17;                         // a page's shown light changes by at
 // star is never a point at all (pagedSplat checks the shader still says so). In the frame's units: flux times exposure
 const KNEE = 0.16;
 export const POINT_FROM = KNEE * Math.exp(-0.7);
+// The light a gain would add past the limit is not dropped: it is drawn as what it stands for, unresolved light, spread
+// round the star in a smooth disc whose middle adds at most SPREAD times the limit to a pixel (?spread=, 0 drops it as
+// before, to compare). The disc is (1 - (r/R)^2)^2, R at least SPREAD_MIN pixels and at most SPREAD_MAX; light that
+// would need a wider one is drawn at the widest, a little brighter in the middle
+const SPREAD = params.has("spread") ? Math.max(0, Number(params.get("spread"))) : 0.25;
+const SPREAD_MIN = 2, SPREAD_MAX = 48;
 // ?seen=16: the limit as it was before 1.3's look, the brightness at which a star's light in one pixel shows that many
 // of 255, to compare
 const SEEN = Number(params.get("seen")) || 0;
@@ -146,7 +152,7 @@ fn lift(e: u32, g: f32, b: f32) -> f32 { return max(b, min(b * g, abs(pages[e].l
 `;
 // the splat's own: with the check on, the largest gain shown on any star (the light buffer's last word) and on any star
 // shown brighter than lim, one that can be told apart (the word before it), as float bits: positive floats order so
-const SEEN_GAIN = /* wgsl */`
+const SEEN_GAIN = () => /* wgsl */`
 fn liftSeen(e: u32, g: f32, b: f32) -> f32 {
   let s = lift(e, g, b);
   if (pages[e].lim < 0.0 && b > 0.0) {
@@ -157,6 +163,31 @@ fn liftSeen(e: u32, g: f32, b: f32) -> f32 {
   }
   return s;
 }
+// a star of brightness b lifted by its gain g: the star as lift() draws it, then what the gain would add past the
+// limit spread round it (SPREAD)
+fn splatLifted(e: u32, g: f32, p: vec3f, b: f32, keep: f32, rgb: vec3f, salt: u32) {
+  let s = liftSeen(e, g, b);
+  splat(p, s, keep, rgb, salt);
+  let x = (b * g - s) * keep;
+  if (SPREAD_PEAK <= 0.0 || x <= 0.0) { return; }
+  let c = project(p);
+  if (c.z <= 0.0) { return; }
+  // the disc (1 - q^2)^2 holds pi R^2 / 3 times its middle
+  let peak = SPREAD_PEAK * abs(pages[e].lim);
+  let R = clamp(sqrt(3.0 * x / (3.14159265 * peak)), ${SPREAD_MIN}.0, ${SPREAD_MAX}.0);
+  if (c.x < -R || c.y < -R || c.x > frame.screen.x + R || c.y > frame.screen.y + R) { return; }
+  let mid = 3.0 * x / (3.14159265 * R * R);
+  let lo = vec2i(ceil(c.xy - R)); let hi = vec2i(floor(c.xy + R));
+  for (var y = lo.y; y <= hi.y; y++) {
+    for (var xx = lo.x; xx <= hi.x; xx++) {
+      let q = length(vec2f(f32(xx), f32(y)) - c.xy) / R;
+      if (q >= 1.0) { continue; }
+      let w = 1.0 - q * q;
+      addPx(xx, y, rgb * (mid * w * w), salt + 977u + u32((y - lo.y) * 197 + (xx - lo.x)) * 3u);
+    }
+  }
+}
+const SPREAD_PEAK: f32 = ${SPREAD};
 `;
 function swap(code: string, from: string, to: string, times: number) {
   const n = code.split(from).length - 1;
@@ -175,7 +206,7 @@ export function pagedSplat(code: string) {
   swap(code, `const KNEE: f32 = ${KNEE};`, "", 1);
   swap(code, "let point = smoothstep(-0.7, 0.7, log(b / KNEE));", "", 1);
   code = swap(code, STARS_AT, STARS_AT + PAGED, 1);
-  code = swap(code, LIGHT_AT, LIGHT_AT + SEEN_GAIN, 1);
+  code = swap(code, LIGHT_AT, LIGHT_AT + SEEN_GAIN(), 1);
   code = swap(code, `
   let t = id.x + id.y * frame.row;
   if (t >= frame.count) { return; }
@@ -190,8 +221,8 @@ export function pagedSplat(code: string) {
   let st = stars[slot];
   let gain = gainOf(e, st.pos);`, 1);
   code = swap(code, LIGHT, LIGHT + " * pages[e].weight", 3);
-  code = swap(code, "splat(p, flux * frame.exposure / f32(k), keep,", "splat(p, liftSeen(e, gain, flux * frame.exposure / f32(k)), keep,", 1);
-  return swap(code, "splat(p, flux * frame.exposure, keep, rgb, salt);", "splat(p, liftSeen(e, gain, flux * frame.exposure), keep, rgb, salt);", 1);
+  code = swap(code, "splat(p, flux * frame.exposure / f32(k), keep,", "splatLifted(e, gain, p, flux * frame.exposure / f32(k), keep,", 1);
+  return swap(code, "splat(p, flux * frame.exposure, keep, rgb, salt);", "splatLifted(e, gain, p, flux * frame.exposure, keep, rgb, salt);", 1);
 }
 /** main.ts's PICK through a page list: it finds the row in tile order, and weighs a star as it is drawn. */
 export function pagedPick(code: string) {
