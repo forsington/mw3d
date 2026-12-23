@@ -24,7 +24,7 @@ export function createCount(tip = TIP, toggle?: LayerToggle) {
     btn = document.createElement("button");
     btn.className = "ct-layer"; btn.dataset.tip = toggle.tip;
     btn.setAttribute("aria-pressed", "false");
-    btn.innerHTML = `<span class="m">Measured</span> <span class="e">+ Estimated</span>`;
+    btn.innerHTML = `<span class="m">Measured</span><span class="e">+&nbsp;Estimated</span>`;
     btn.onclick = () => toggle.set(!toggle.on());
     box.append(btn);
   }
