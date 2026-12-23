@@ -3,8 +3,52 @@
 // baseline; then the published values, the source and the links. No tabs. Phones get the same pane, full screen.
 // Black and white, except what is drawn in space (the star, the Sun), the temperature bar (star colour) and how
 // sure the distance is (green, sure, to red, unsure: the same stops as the legend, the About chart and the shader).
+// 1.3: the small card's fly-to button sits in the head (#84); a star with a real picture shows either the drawn
+// star or the picture, at a switch, and the Sun has a sheet of its own, with its pictures (#88, pictures.ts).
 
 import { isWhiteDwarf, planetsOf } from "./objects";
+import { pictureOf, type Picture } from "./pictures";
+import { PLANETS, planetEcl, centuries, julian } from "./ephem";
+
+// ---------- the Sun's own values (#118) ----------
+// Published values, each from its source; the few worked out from them say how. The Sun's sheet and its small card
+// draw on these, and the sheet lists the sources in its Source table.
+export const SUN = {
+  R_KM: 695700,            // nominal solar radius, IAU 2015 Resolution B3 (Prša et al. 2016, AJ 152, 41)
+  T: 5772,                 // nominal effective temperature, IAU 2015 B3
+  L_W: 3.828e26,           // nominal luminosity, IAU 2015 B3
+  GM: 1.3271244e20,        // nominal mass parameter, m³/s², IAU 2015 B3
+  S: 1361,                 // nominal total solar irradiance at 1 AU, W/m², IAU 2015 B3; measured 1360.8 ± 0.5 (Kopp & Lean 2011)
+  RE_KM: 6378.1, GME: 3.986004e14,   // Earth's nominal equatorial radius and mass parameter, IAU 2015 B3
+  G: 6.6743e-11,           // CODATA 2018
+  V: -26.74, MV: 4.83,     // seen from Earth and at 10 pc, V: NASA Sun Fact Sheet (D. R. Williams, NSSDCA); the atlas's 4.83 throughout
+  MBOL: 4.74,              // absolute bolometric magnitude, IAU 2015 Resolution B2
+  TYPE: "G2 V",            // NASA Sun Fact Sheet
+  AGE_MYR: 4567.3, AGE_ERR: 0.16,   // the oldest solids in meteorites, Pb-Pb: Connelly et al. 2012, Science 338, 651
+  X: 0.7438, Y: 0.2423, Z: 0.0139, XYZ_ERR: [0.0054, 0.0054, 0.0006],   // surface, by mass: Asplund, Amarsi & Grevesse 2021, A&A 653, A141
+  // sidereal rotation, (14.37 − 2.33 sin²φ − 1.56 sin⁴φ)°/day, and the period adopted at 16° latitude, 609.12 h: NASA Sun Fact Sheet
+  ROT: [14.37, -2.33, -1.56], ROT_16: 609.12 / 24,
+  CYCLE_YR: 11,            // the sunspot cycle: Hathaway 2015, Living Reviews in Solar Physics 12, 4
+  AU_M: 149597870700, C: 299792458,  // IAU 2012 Resolution B2, exact; the speed of light, exact
+  R0_ERR: 31,              // pc, on the distance to the galaxy's centre (8,122 pc, GRAVITY Collaboration 2018, A&A 615, L15)
+  Z_ERR: 0.3,              // pc, on the height above the plane (20.8 pc, Bennett & Bovy 2019, MNRAS 482, 1417)
+  // Sagittarius A*'s motion across the sky, mas/yr: Reid & Brunthaler 2020, ApJ 892, 39. It is the Sun's own motion round
+  // the centre seen from here, so the Sun's speed is 4.74 × μ × R0.
+  MU_SGR: 6.411, MU_ERR: 0.008,
+  UVW: [11.1, 12.24, 7.25],   // km/s, toward the centre, along the rotation, up: Schönrich, Binney & Dehnen 2010, MNRAS 403, 1829
+  THIN_PC: 300,            // the thin disc's scale height: Bland-Hawthorn & Gerhard 2016, ARA&A 54, 529
+  UNIVERSE_GYR: 13.8,      // 13.787 ± 0.020 Gyr: Planck Collaboration 2020, A&A 641, A6
+} as const;
+export const sunMass = () => SUN.GM / SUN.G;                       // kg
+export const sunLightMinutes = () => SUN.AU_M / SUN.C / 60;        // 8.32
+export const sunSpeed = (R0: number) => 4.740470446 * SUN.MU_SGR * R0 / 1000;   // km/s; 4.7405 km/s is 1 AU/yr
+// Earth's distance from the Sun now, in AU, and its year's nearest and farthest, from JPL's elements the atlas places
+// the planets with
+function earthAu(): { now: number; near: number; far: number } {
+  const E = PLANETS.find((p) => p.name === "Earth")!, T = centuries(julian(Date.now()));
+  const a = E.el[0] + E.rate[0] * T, e = E.el[1] + E.rate[1] * T;
+  return { now: Math.hypot(...planetEcl(E, T)), near: a * (1 - e), far: a * (1 + e) };
+}
 
 type Rec = Record<string, any>;
 type Facts = {
@@ -19,6 +63,7 @@ export type SheetCtx = {
   esc: (s: unknown) => string; num: (v: number, d?: number) => string; sig: (v: number, n?: number) => string;
   lyOf: (pc: number) => string; pctStr: (r: number) => string; swatch: (r: Rec) => string;
   T_of: (ci: number) => number; R0: number;
+  fly: string;   // the small card's fly-to button, as markup
 };
 
 // how sure the distance is: 0.1% → 10% → 300% on a log scale, 10% at 57%
@@ -198,11 +243,12 @@ export function createSheet(ctx: SheetCtx) {
     ends: ["0.1%", "300%"], tipText: k.how["How sure"] });
   const sizeStrip = (k: Read) => strip({ lo: 0.01, hi: 1000, log: true, value: k.R ?? undefined, dot: k.col, refs: [{ v: 1, label: "Sun", colour: sunCol }],
     ends: ["1/100", "1,000 × Sun"], tipText: k.how["Size"] });
-  const tempStrip = (r: Rec, k: Read) => {
+  // ci: the star's colour index; none for the Sun itself, which then needs no mark of its own
+  const tempStrip = (col: string, ci?: number, tipText?: string) => {
     // the colours the atlas draws stars in, coolest on the left: orange, white, then blue
     const stops: [string, number][] = []; for (let i = 0; i <= 16; i++) stops.push([swatch({ colour_index: -0.6 + (i / 16) * 5.6 }), (i / 16) * 100]);
-    return strip({ lo: -0.6, hi: 5, flip: true, value: r.colour_index ?? 0.82, grad: stops, dot: k.col, refs: [{ v: 0.82, label: "Sun", colour: "#fff" }],
-      ends: [`${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K, cooler`, `hotter, ${Math.round(T_of(-0.6) / 1000)},000 K`], tipText: k.how["Temperature"] });
+    return strip({ lo: -0.6, hi: 5, flip: true, value: ci ?? 0.82, grad: stops, dot: col, refs: ci === undefined ? [] : [{ v: 0.82, label: "Sun", colour: "#fff" }],
+      ends: [`${(Math.round(T_of(5) / 100) * 100).toLocaleString("en")} K, cooler`, `hotter, ${Math.round(T_of(-0.6) / 1000)},000 K`], tipText });
   };
   const seenStrip = (r: Rec, k: Read) => strip({ lo: -2, hi: 14, flip: true, value: r.v_mag, shade: [-2, 6.5], dot: k.col, refs: [{ v: 6.5, label: "eye limit" }],
     ends: ["V 14, fainter", "brighter, V −2"], tipText: k.how["Brightness seen from the Sun"] });
@@ -243,37 +289,107 @@ export function createSheet(ctx: SheetCtx) {
       <text x="${cx}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="middle">centre</text>
       <text x="${W - 4}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="end">l ${num((k.l * 180 / Math.PI + 360) % 360, 0)}°, b ${num(k.b * 180 / Math.PI, 0)}°</text></svg>`;
   }
-  function galaxyChart(r: Rec, k: Read) {
-    const H = W / 2, d = Math.hypot(r.x, r.y), local = d < 1500;
+  // sun: the Sun's own sheet, which shows the whole galaxy and the Sun in it
+  function galaxyChart(r: Rec, col: string, fromCentre: number, sun = false) {
+    const H = W / 2, d = Math.hypot(r.x, r.y), local = !sun && d < 1500;
     const ext = local ? Math.max(50, d * 1.6) : 16000;      // half the height, pc
     const cx0 = local ? 0 : ctx.R0, s = (H / 2 - 4) / ext;
     const P = (x: number, y: number) => [W / 2 - y * s, H / 2 + 2 - (x - cx0) * s];  // toward the centre is up
     const [ux, uy] = P(0, 0), [gx, gy] = P(ctx.R0, 0), [sx, sy] = P(r.x, r.y);
     return `<svg class="viz" viewBox="0 0 ${W} ${H + 14}"${tip(local
       ? `Seen from above the galaxy, the Sun in the middle and the galaxy's centre straight up.`
-      : `Seen from above the galaxy, its centre in the middle. The star is ${lyOf(k.fromCentre)} light-years from the centre.`)}>
+      : `Seen from above the galaxy, its centre in the middle. The ${sun ? "Sun" : "star"} is ${lyOf(fromCentre)} light-years from the centre.`)}>
       <rect x="0.5" y="2.5" width="${W - 1}" height="${H - 1}" rx="8" fill="rgba(255,255,255,0.025)" stroke="rgba(255,255,255,0.12)"/>
       ${local ? `<line x1="${ux}" y1="${uy}" x2="${ux}" y2="8" stroke="rgba(255,255,255,0.3)" stroke-dasharray="2 3"/><text x="${ux + 5}" y="14" fill="#8c8c8c" font-size="9.5">to the centre</text>`
               : `<circle cx="${gx}" cy="${gy}" r="${15000 * s}" fill="none" stroke="rgba(255,255,255,0.14)"/><circle cx="${gx}" cy="${gy}" r="2" fill="#8c8c8c"/>`}
-      <circle cx="${ux}" cy="${uy}" r="3" fill="none" stroke="${sunCol}" stroke-width="1.2"/>
-      <circle cx="${sx}" cy="${sy}" r="4.5" fill="${k.col}" stroke="#fff" stroke-width="1"/>
+      ${sun ? "" : `<circle cx="${ux}" cy="${uy}" r="3" fill="none" stroke="${sunCol}" stroke-width="1.2"/>`}
+      <circle cx="${sx}" cy="${sy}" r="4.5" fill="${col}" stroke="#fff" stroke-width="1"/>
       <text x="4" y="${H + 12}" fill="#8c8c8c" font-size="10">${local ? "the Sun in the middle" : "the centre in the middle"}</text>
       <text x="${W - 4}" y="${H + 12}" fill="#8c8c8c" font-size="10" text-anchor="end">${lyOf(ext * 2)} ly top to bottom</text></svg>`;
   }
 
   // ---------- the top: the star next to the Sun ----------
-  function nextToSun(k: Read) {
+  // A star with a real picture (#88) shows one of two things in the area at the top, never both: the star drawn
+  // beside the Sun, as every other star's sheet has it, or the picture alone, with its credit, the publisher's own
+  // wording, linking to the picture's page. Two words above the area switch between them (the owner, 2026-12-22: the
+  // picture beside the drawing was cramped). The area keeps one height, so nothing under it moves.
+  const OPENS_ON: "picture" | "size" = "picture";   // which of the two a sheet opens on: the one line to change
+  let top: { of: string; on: "picture" | "size" } = { of: "", on: OPENS_ON };   // kept while one star's sheet is redrawn
+  // a film plays silently in a loop; with reduced motion asked for, its last frame stands still
+  const still = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+  // The Sun has several pictures, one in each kind of light. They share the one place: a line under it names the
+  // light, and the arrows either side of it, or a tap on the picture, step to the next. The one that shows is kept
+  // while the sheet is redrawn.
+  let stepped: Picture | null = null, view = 0;
+  const arrow = (d: string) => `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;
+  function twoStates(drawing: string, p: Picture) {
+    if (top.of !== p.page) top = { of: p.page, on: OPENS_ON };
+    const v = p.views?.[view % p.views.length];
+    if (v) stepped = p;
+    // the picture is fetched, and the film started, when it first shows
+    const media = p.film && !still()
+      ? `<video src="${p.film}" poster="${p.still}" aria-label="${esc(p.alt)}" ${top.on === "picture" ? "autoplay" : `preload="none"`} loop muted playsinline disablepictureinpicture></video>`
+      : `<img src="${v ? v.still : p.still}" alt="${esc(v ? `${p.alt}. ${v.light}` : p.alt)}" decoding="async" loading="lazy">`;
+    const word = (id: "size" | "picture", text: string) => `<button data-top="${id}" aria-pressed="${top.on === id}">${text}</button>`;
+    return `<div class="sh-switch">${word("size", "Size")}${word("picture", "Picture")}</div>
+      <div class="sh-area" data-top="${top.on}">
+        <div class="sh-size">${drawing}</div>
+        <div class="sh-pict">
+          <div class="sh-frame">${v ? `<button class="prev" title="Previous picture">${arrow("M10 3 5 8l5 5")}</button>` : ""}<div class="sh-pic${v ? " steps" : ""}">${media}</div>${v ? `<button class="next" title="Next picture">${arrow("M6 3l5 5-5 5")}</button>` : ""}</div>
+          ${v ? `<div class="sh-light" aria-live="polite">${esc(v.light)}</div>` : ""}
+          <div class="sh-credit"><a href="${p.page}" target="_blank" rel="noopener">${esc(p.credit)}</a></div>
+        </div>
+      </div>`;
+  }
+  // after the sheet's markup is in the page: the two words switch the area, and the Sun's arrows, its picture and the
+  // arrow keys step through its pictures
+  function wire(root: HTMLElement) {
+    const area = root.querySelector<HTMLElement>(".sh-area");
+    if (!area) return;
+    const words = [...root.querySelectorAll<HTMLButtonElement>(".sh-switch button")], film = area.querySelector("video");
+    for (const t of words) t.addEventListener("click", () => {
+      top.on = t.dataset.top as typeof OPENS_ON;
+      area.dataset.top = top.on;
+      for (const o of words) o.setAttribute("aria-pressed", String(o === t));
+      if (film) { if (top.on === "picture") film.play().catch(() => {}); else film.pause(); }
+    });
+    const img = area.querySelector<HTMLImageElement>(".sh-pic.steps img"), label = area.querySelector(".sh-light");
+    const p = stepped, views = p?.views;
+    if (!img || !label || !p || !views) return;
+    const load = (i: number) => { const im = new Image(); im.src = views[(i + views.length) % views.length].still; return im; };
+    const go = (d: number) => {
+      view = (view + d + views.length) % views.length;
+      const v = views[view];
+      // the picture and its line change together, once the next picture has arrived: the place is never empty
+      load(view).decode().catch(() => {}).then(() => {
+        if (views[view] !== v) return;
+        img.src = v.still; img.alt = `${p.alt}. ${v.light}`; label.textContent = v.light;
+        load(view + d);   // the one after it, ready for the next step
+      });
+    };
+    area.querySelector(".prev")!.addEventListener("click", () => go(-1));
+    area.querySelector(".next")!.addEventListener("click", () => go(1));
+    img.parentElement!.addEventListener("click", () => go(1));
+    area.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); go(e.key === "ArrowLeft" ? -1 : 1);
+    });
+    img.addEventListener("load", () => load(view + 1), { once: true });
+  }
+  function nextToSun(k: Read, pic: Picture | null) {
     // the two discs to scale, the bigger one D across; no star disc when its size is not known
-    const D = 120, R = k.R, big = Math.max(1, R ?? 1);
+    const D = 120, xSunDisc = W * 0.3, xStar = W * 0.7;
+    const R = k.R, big = Math.max(1, R ?? 1);
     const dsun = Math.max(1.5, D / big), ds = R === null ? 0 : Math.max(1.5, D * (R / big));
     const star = R === null
-      ? `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
-         <text x="${W * 0.7}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
-      : `<circle cx="${W * 0.7}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
-    const discs = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
-      <circle cx="${W * 0.3}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
-      <text x="${W * 0.3}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
-      <text x="${W * 0.7}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
+      ? `<circle cx="${xStar}" cy="${D / 2 + 2}" r="${D / 4}" fill="none" stroke="rgba(255,255,255,0.25)" stroke-dasharray="3 4"/>
+         <text x="${xStar}" y="${D / 2 + 6}" fill="#8c8c8c" font-size="11" text-anchor="middle">size N/A</text>`
+      : `<circle cx="${xStar}" cy="${D / 2 + 2}" r="${ds / 2}" fill="${k.col}"/>`;
+    const svg = `<svg class="viz" viewBox="0 0 ${W} ${D + 26}"${tip(R === null ? `${k.size.why}.` : `To scale: ${xSun(R)} times the Sun's radius.${k.size.pub ? ` ${k.size.pub.note}.` : ""}`)}>
+      <circle cx="${xSunDisc}" cy="${D / 2 + 2}" r="${dsun / 2}" fill="${sunCol}"/>${star}
+      <text x="${xSunDisc}" y="${D + 20}" fill="#8c8c8c" font-size="11" text-anchor="middle">Sun</text>
+      <text x="${xStar}" y="${D + 20}" fill="#d0d0d0" font-size="11" text-anchor="middle">${esc(k.f.title)}</text></svg>`;
+    const discs = pic ? twoStates(svg, pic) : svg;
     // one shared axis, × Sun, for size, temperature and light
     const lo = -4, hi = 6, X = (v: number) => 92 + (Math.min(hi, Math.max(lo, Math.log10(v))) - lo) / (hi - lo) * (W - 170);
     const rows: [string, number | null, string][] = [
@@ -304,29 +420,156 @@ export function createSheet(ctx: SheetCtx) {
       ${ps.map(([n, P, re, me, k, yr, how]) => `<tr><td${tip(how)}>${esc(n)}</td><td class="n">${orbit(P)}</td><td class="n">${size(re)}</td><td class="n">${mass(me, k)}</td><td class="n">${yr ?? ""}</td></tr>`).join("")}</table>`;
   }
 
+  const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
+  // the head: the name, and at its right the small card's fly-to button (#84)
+  const head = (col: string, title: string, sub: string) => `<button class="x" title="Close (Esc)">×</button>
+      <div class="sh-head"><span class="dot" style="background:${col}"></span><div><h2>${esc(title)}</h2>${sub}</div>${ctx.fly}</div>`;
+
   function html(r: Rec) {
     const k = read(r), { f } = k;
-    const row = (label: string, value: string, chart: string, t = "") => `<section class="sh-row"><div class="sh-v"${tip(t)}><span>${label}</span><b>${value}</b></div>${chart}</section>`;
     const pub = ctx.published(r);
-    return `<button class="x" title="Close (Esc)">×</button>
-      <div class="sh-head"><span class="dot" style="background:${k.col}"></span><div><h2>${esc(f.title)}</h2>
-      ${f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : ""}</div></div>
-      ${nextToSun(k)}
+    return `${head(k.col, f.title, f.others.length || isWhiteDwarf(r.row) ? `<div class="sh-sub">${[...(isWhiteDwarf(r.row) ? ["White dwarf"] : []), ...f.others].map(esc).join(", ")}</div>` : "")}
+      ${nextToSun(k, pictureOf(r))}
       ${row("Distance", `${lyOf(f.d)} ly <i>${sig(f.d, 4)} pc</i>`, distStrip(r, k), k.how["Distance"])}
       ${row("How sure", `within ${pctStr(f.rel)}`, certStrip(k))}
       ${row("Size", k.R === null ? "N/A" : `${xSun(k.R)} × Sun`, k.R === null ? ""
         : sizeStrip(k) + (k.size.pub ? `<div class="sh-na"${tip(k.size.pub.ref)}>${esc(k.size.pub.note)}</div>` : ""), k.R === null ? `${k.size.why}.` : k.how["Size"])}
-      ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(r, k) : "")}
+      ${row("Temperature", Number.isFinite(k.size.T) ? Kfmt(k.T) : "N/A", Number.isFinite(k.size.T) ? tempStrip(k.col, r.colour_index ?? 0.82, k.how["Temperature"]) : "")}
       ${row("Brightness seen from here", `V ${num(r.v_mag, 2)} <i>${k.eye}</i>`, seenStrip(r, k))}
       ${row(k.size.total ? "Light it gives out" : "Light it gives out, visible", `${xSun(k.L)} × Sun`, lumStrip(k))}
       ${row("Parallax", `${num(f.plx, 3)} mas <i>± ${num(f.allowed, 3)}</i>`, plxChart(r, k))}
       ${row("In the sky", `l ${num((k.l * 180 / Math.PI + 360) % 360, 1)}°, b ${num(k.b * 180 / Math.PI, 1)}°`, skyChart(k))}
-      ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k))}
+      ${row("In the galaxy", `${lyOf(k.fromCentre)} ly from the centre`, galaxyChart(r, k.col, k.fromCentre))}
       ${planets(r)}
       <h3>Raw data</h3><div class="sh-rows">${ctx.derived(r, f).map(([l, v, h]) => `<div class="sh-v"${tip(h.replace(/<[^>]+>/g, ""))}><span>${l}</span><b>${v}</b></div>`).join("")}</div>
       ${pub.length ? `<h3>Published values</h3><table class="sh-pub">${pub.map(([l, v, e, u]) => `<tr><td>${l}</td><td class="n">${v}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>` : ""}
       <h3>Source</h3><table class="sh-src">${ctx.provenance(r, f).map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
       <div class="sh-links">${f.links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("")}</div>`;
   }
-  return { html };
+
+  // What the Sun is made of, by mass: one bar, each part as wide as its share. Grey, not coloured: no part of it is
+  // drawn as it looks.
+  function mixChart(parts: [string, number][], tipText: string) {
+    const shades = ["rgba(255,255,255,0.6)", "rgba(255,255,255,0.3)", "#fff"];
+    let x = 4;
+    const bars = parts.map(([, f], i) => { const w = f * (W - 8), r = `<rect x="${x}" y="9" width="${Math.max(1.5, w)}" height="6" fill="${shades[i]}"/>`; x += w; return r; }).join("");
+    const pc = (f: number) => `${num(f * 100, 1)}%`;
+    return `<svg class="viz" viewBox="0 -8 ${W} 44"${tip(tipText)}><clipPath id="shg${++gid}"><rect x="4" y="9" width="${W - 8}" height="6" rx="3"/></clipPath>
+      <g clip-path="url(#shg${gid})">${bars}</g>
+      <text x="4" y="33" fill="#8c8c8c" font-size="10">${parts[0][0]} ${pc(parts[0][1])}</text>
+      <text x="${W - 4}" y="33" fill="#8c8c8c" font-size="10" text-anchor="end">${parts[1][0]} ${pc(parts[1][1])}, ${parts[2][0]} ${pc(parts[2][1])}</text></svg>`;
+  }
+
+  // The Sun's sheet (#88, #118): its picture or its drawn disc, then the rows every star sheet has where they apply to
+  // the Sun, each drawn on the same kind of scale, then what is known only for the Sun, the published values and their
+  // sources. No catalogue places the Sun, so there is no parallax or "how sure". zSun: its height over the plane, pc.
+  function sunHtml(zSun: number) {
+    const fromCentre = Math.hypot(ctx.R0, zSun), lyz = zSun * 3.2615637771674333;
+    // the Sun's disc as wide as it is drawn beside a star no bigger than itself
+    const disc = `<svg class="viz" viewBox="0 0 ${W} 124"><circle cx="${W / 2}" cy="62" r="60" fill="${sunCol}"/></svg>`;
+    const earth = earthAu(), mins = sunLightMinutes(), M = sunMass(), v = sunSpeed(ctx.R0);
+    const orbitMyr = 2 * Math.PI * ctx.R0 * 3.0856775814913673e13 / v / 3.15576e13;   // pc in km, Myr in s
+    const rot = (deg: number) => { const s = Math.sin(deg * Math.PI / 180) ** 2; return 360 / (SUN.ROT[0] + SUN.ROT[1] * s + SUN.ROT[2] * s * s); };
+    const ten = (x: number) => { const e = Math.floor(Math.log10(x)); return `${(x / 10 ** e).toFixed(3)} × 10${String(e).replace(/\d/g, (d) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+d])}`; };
+    const g = SUN.GM / (SUN.R_KM * 1e3) ** 2, rho = M / (4 / 3 * Math.PI * (SUN.R_KM * 1e3) ** 3);
+    const [U, V, Wz] = SUN.UVW;
+    const pub: [string, string, string, string][] = [
+      ["Radius, nominal", SUN.R_KM.toLocaleString("en"), "", "km"],
+      ["Temperature, nominal", SUN.T.toLocaleString("en"), "", "K"],
+      ["Light, nominal", ten(SUN.L_W), "", "W"],
+      ["GM, nominal", ten(SUN.GM), "", "m³/s²"],
+      ["Mass, GM ÷ G", ten(M), "", "kg"],
+      ["Light reaching Earth", SUN.S.toLocaleString("en"), "", "W/m²"],
+      ["Seen from Earth", `V ${num(SUN.V, 2)}`, "", ""],
+      ["At 10 pc", `V ${num(SUN.MV, 2)}`, "", ""],
+      ["At 10 pc, all light", num(SUN.MBOL, 2), "", "bolometric"],
+      ["Spectral type", SUN.TYPE, "", ""],
+      ["Pull at the surface", num(g, 0), "", "m/s²"],
+      ["Mean density", (Math.round(rho / 10) * 10).toLocaleString("en"), "", "kg/m³"],
+      ["Age", num(SUN.AGE_MYR, 2), num(SUN.AGE_ERR, 2), "million years"],
+      ["Hydrogen, by mass", num(SUN.X, 4), num(SUN.XYZ_ERR[0], 4), ""],
+      ["Helium, by mass", num(SUN.Y, 4), num(SUN.XYZ_ERR[1], 4), ""],
+      ["Heavier elements, by mass", num(SUN.Z, 4), num(SUN.XYZ_ERR[2], 4), ""],
+      ["Turn, at 16° latitude", num(SUN.ROT_16, 2), "", "days"],
+      ["Sunspot cycle", `about ${SUN.CYCLE_YR}`, "", "years"],
+      ["Distance from Earth, 1 AU", (SUN.AU_M / 1000).toLocaleString("en", { maximumFractionDigits: 1 }), "", "km"],
+      ["To the galaxy's centre", ctx.R0.toLocaleString("en"), String(SUN.R0_ERR), "pc"],
+      ["Height above the plane", num(zSun, 1), num(SUN.Z_ERR, 1), "pc"],
+      ["Sagittarius A* in our sky", num(SUN.MU_SGR, 3), num(SUN.MU_ERR, 3), "mas/yr"],
+      ["Against its neighbours", `${U}, ${V}, ${Wz}`, "", "km/s, U V W"],
+    ];
+    const src: [string, string][] = [
+      ["Nominal values", "IAU 2015 Resolution B3 (Prša et al. 2016, AJ 152, 41): radius, temperature, light, GM, light reaching Earth"],
+      ["Bolometric", "IAU 2015 Resolution B2"],
+      ["Fact sheet", "NASA Sun Fact Sheet (D. R. Williams, NSSDCA): brightness, spectral type, turn"],
+      ["Mass", "GM ÷ G, G from CODATA 2018"],
+      ["Light at Earth", "Kopp and Lean 2011, Geophysical Research Letters 38, L01706"],
+      ["Age", "Connelly et al. 2012, Science 338, 651"],
+      ["Made of", "Asplund, Amarsi and Grevesse 2021, A&amp;A 653, A141"],
+      ["Sunspot cycle", "Hathaway 2015, Living Reviews in Solar Physics 12, 4"],
+      ["AU", "IAU 2012 Resolution B2"],
+      ["Earth today", "JPL, Approximate Positions of the Planets (E. M. Standish)"],
+      ["Centre", "GRAVITY Collaboration 2018, A&amp;A 615, L15"],
+      ["Height", "Bennett and Bovy 2019, MNRAS 482, 1417"],
+      ["Speed", "Reid and Brunthaler 2020, ApJ 892, 39"],
+      ["Motion", "Schönrich, Binney and Dehnen 2010, MNRAS 403, 1829"],
+      ["Thin disc", "Bland-Hawthorn and Gerhard 2016, ARA&amp;A 54, 529"],
+      ["Full Moon", "NASA Moon Fact Sheet (D. R. Williams, NSSDCA)"],
+      ["Universe", "Planck Collaboration 2020, A&amp;A 641, A6"],
+    ];
+    const links: [string, string][] = [["NASA Sun Fact Sheet", "https://nssdc.gsfc.nasa.gov/planetary/factsheet/sunfact.html"],
+      ["IAU 2015 Resolution B3 (arXiv)", "https://arxiv.org/abs/1605.09788"]];
+    return `${head(sunCol, "Sun", "")}
+      <section class="sh-sun">${twoStates(disc, pictureOf({ sun: true })!)}</section>
+      ${row("Distance from Earth", `1 AU <i>${num(mins, 1)} light-minutes</i>`,
+        strip({ lo: 0.98, hi: 1.02, value: earth.now, band: [earth.near, earth.far], refs: [{ v: 1, label: "1 AU" }], ends: ["0.98 AU", "1.02 AU"],
+          tipText: `The mark is Earth today, ${num(earth.now, 3)} AU from the Sun. The band is its year: ${num(earth.near, 3)} AU in early January, ${num(earth.far, 3)} AU in early July. From JPL's orbital elements for Earth, as the atlas places the planets.` }),
+        `The astronomical unit, 149,597,870,700 m exactly (IAU 2012 Resolution B2). Light crosses it in ${Math.round(SUN.AU_M / SUN.C)} seconds.`)}
+      ${row("Size", `${SUN.R_KM.toLocaleString("en")} km <i>${Math.round(SUN.R_KM / SUN.RE_KM)} × Earth</i>`,
+        strip({ lo: 0.01, hi: 1000, log: true, value: 1, dot: sunCol, ends: ["1/100", "1,000 × Sun"],
+          tipText: `Where the Sun sits among stars: white dwarfs are about a hundredth of it, the largest red supergiants over a thousand times.` }),
+        `Radius, the nominal value of IAU 2015 Resolution B3. Earth's equator is 6,378.1 km from its centre (the same resolution).`)}
+      ${row("Temperature", `${Kfmt(T_SUN)} <i>${SUN.TYPE}</i>`, tempStrip(sunCol),
+        `At the surface: the nominal effective temperature of IAU 2015 Resolution B3. Spectral type G2 V, a main-sequence star, burning hydrogen in its core (NASA Sun Fact Sheet).`)}
+      ${row("Brightness seen from Earth", `V ${num(SUN.V, 2)}`,
+        strip({ lo: -28, hi: 7, flip: true, value: SUN.V, shade: [-28, 6.5], dot: sunCol,
+          refs: [{ v: 6.5, label: "eye limit" }, { v: -1.44, label: "Sirius" }, { v: -12.74, label: "full Moon" }], ends: ["V 7, fainter", "brighter, V −28"],
+          tipText: `Sirius, the brightest star at night, is V −1.44 (Hipparcos, as its own sheet gives it); the full Moon V −12.74 (NASA Moon Fact Sheet).` }),
+        `V magnitude seen from Earth, NASA Sun Fact Sheet. Set 10 pc away the Sun would be V ${num(SUN.MV, 2)}, the brightness every star's light is measured against in the atlas.`)}
+      ${row("Light it gives out", `${ten(SUN.L_W)} W`,
+        strip({ lo: 1e-4, hi: 1e6, log: true, value: 1, dot: sunCol, ends: ["1/10,000", "1,000,000 × Sun"],
+          tipText: `Where the Sun sits among stars: red dwarfs give out a ten-thousandth of its light, the brightest stars a million times.` }),
+        `In all wavelengths, the nominal luminosity of IAU 2015 Resolution B3: absolute bolometric magnitude ${num(SUN.MBOL, 2)} (IAU 2015 Resolution B2). At Earth that is ${SUN.S.toLocaleString("en")} W on each square metre facing the Sun (IAU 2015 B3; measured 1,360.8 ± 0.5 by Kopp and Lean 2011).`)}
+      ${row("Mass", `${ten(M)} kg <i>${(Math.round(SUN.GM / SUN.GME / 1000) * 1000).toLocaleString("en")} × Earth</i>`,
+        strip({ lo: 0.08, hi: 100, log: true, value: 1, dot: sunCol, ends: ["0.08", "100 × Sun"],
+          tipText: `Where the Sun sits among stars: from about 0.08 Suns, the least that burns hydrogen, to over a hundred.` }),
+        `GM, the nominal mass parameter of IAU 2015 Resolution B3, ${ten(SUN.GM)} m³/s², divided by G (CODATA 2018).`)}
+      ${row("Age", `${num(SUN.AGE_MYR / 1000, 2)} billion years`,
+        strip({ lo: 0, hi: SUN.UNIVERSE_GYR, value: SUN.AGE_MYR / 1000, dot: sunCol, ends: ["0", `${SUN.UNIVERSE_GYR} billion years, the universe`],
+          tipText: `The universe is 13.8 billion years old (Planck Collaboration 2020).` }),
+        `The oldest solids in meteorites, the first to form round the young Sun, dated by their lead: 4,567.30 ± 0.16 million years (Connelly et al. 2012). The only star whose age is known from rock.`)}
+      ${row("Turns once in", `${num(SUN.ROT_16, 1)} days <i>at 16° latitude</i>`,
+        strip({ lo: 22, hi: 36, value: SUN.ROT_16, band: [rot(0), rot(90)], refs: [{ v: rot(0), label: "equator" }, { v: rot(90), label: "poles" }], ends: ["22 days", "36 days"],
+          tipText: `The Sun is not solid: its equator turns once in ${num(rot(0), 1)} days, its poles in ${num(rot(90), 1)}. The mark is the period at 16°, where sunspots are most often seen.` }),
+        `Against the stars, from (14.37 − 2.33 sin² latitude − 1.56 sin⁴ latitude) degrees a day (NASA Sun Fact Sheet).`)}
+      ${row("Made of", `${Math.round(SUN.X * 100)}% hydrogen, ${Math.round(SUN.Y * 100)}% helium`,
+        mixChart([["hydrogen", SUN.X], ["helium", SUN.Y], ["heavier", SUN.Z]],
+          `By mass, at the surface today: hydrogen ${SUN.X}, helium ${SUN.Y}, everything heavier ${SUN.Z} (Asplund, Amarsi and Grevesse 2021).`),
+        `Every other star's metallicity is measured against the Sun's: by definition the Sun's [Fe/H] is 0.`)}
+      ${row("Sunspot cycle", `about ${SUN.CYCLE_YR} years`, "",
+        `Sunspots and flares come and go over about ${SUN.CYCLE_YR} years (Hathaway 2015).`)}
+      ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true),
+        `${ctx.R0.toLocaleString("en")} ± ${SUN.R0_ERR} pc to Sagittarius A*, from the stars that orbit it (GRAVITY Collaboration 2018).`)}
+      ${row("Above the galaxy's plane", `${Math.round(lyz)} ly <i>${num(zSun, 1)} pc</i>`,
+        strip({ lo: -3000, hi: 3000, value: lyz, band: [-SUN.THIN_PC * 3.2615637771674333, SUN.THIN_PC * 3.2615637771674333], dot: sunCol,
+          refs: [{ v: 0, label: "the plane" }], ends: ["3,000 ly below", "3,000 ly above"],
+          tipText: `The band is the thin disc, where most of the disc's stars are: their number falls by e every ${Math.round(SUN.THIN_PC * 3.2615637771674333 / 10) * 10} light-years (${SUN.THIN_PC} pc) from the plane (Bland-Hawthorn and Gerhard 2016).` }),
+        `${num(zSun, 1)} ± ${num(SUN.Z_ERR, 1)} pc north of the plane, from the stars' density either side of it in Gaia DR2 (Bennett and Bovy 2019).`)}
+      ${row("Round the galaxy", `${Math.round(v)} km/s <i>once in ${Math.round(orbitMyr / 10) * 10} million years</i>`, "",
+        `From Sagittarius A*'s motion across our sky, ${SUN.MU_SGR} ± ${SUN.MU_ERR} mas a year (Reid and Brunthaler 2020), which is our own motion round it, times the distance to it. Of that, ${V} km/s is the Sun running ahead of its neighbours; it also moves ${U} km/s toward the centre and ${Wz} km/s north, out of the plane (Schönrich, Binney and Dehnen 2010).`)}
+      <h3>Published values</h3><table class="sh-pub">${pub.map(([l, val, e, u]) => `<tr><td>${l}</td><td class="n">${val}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>
+      <h3>Source</h3><table class="sh-src">${src.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <div class="sh-links">${links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("")}</div>`;
+  }
+  return { html, sunHtml, wire };
 }
