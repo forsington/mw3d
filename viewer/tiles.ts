@@ -181,13 +181,15 @@ export async function starCard(b: Build, row: number): Promise<StarCard | null> 
   return { x, y, z, p: r.getUint32(12, true), id: hip === null ? id.toString() : null, hip, near: n ? d * n / 65535 : NaN, far: f ? d * 65535 / f : Infinity };
 }
 
-/** stars.bin's row -> the row in tile order, for the rows objects.json names (rows.json); undefined for any other. */
-export async function tileRows(): Promise<Map<number, number>> {
+/** stars.bin's row -> the row in tile order, for the rows objects.json names (rows.json); undefined for any other. And
+ *  the rows the build left out on purpose (#99: a two-layer build lists them in left_out; a star the recipe leaves out
+ *  is not drawn, which is no reason to rebuild). */
+export async function tileRows(): Promise<{ rows: Map<number, number>; leftOut: Set<number> }> {
   const b = await openBuild();
   const res = await fetch(b.base + "rows.json");
   if (!res.ok) throw new Error(`${b.base}rows.json: HTTP ${res.status}`);
-  const r: { file: number[]; tiles: number[] } = await res.json();
-  return new Map(r.file.map((f, i) => [f, r.tiles[i]]));
+  const r: { file: number[]; tiles: number[]; left_out?: number[] } = await res.json();
+  return { rows: new Map(r.file.map((f, i) => [f, r.tiles[i]])), leftOut: new Set(r.left_out ?? []) };
 }
 
 // ---------- the passes, reading through the page list ----------

@@ -25,7 +25,7 @@ let OBJ: Objects | null = null;
 let wdRows: Set<number> | null = null;
 export const objectsReady: Promise<Objects> = import("./objects.json").then(async (m) => {
   OBJ = m.default as unknown as Objects;
-  if (TILES) OBJ = inTileOrder(OBJ, await tileRows().catch((e) => { console.error(e); return new Map<number, number>(); }));
+  if (TILES) OBJ = inTileOrder(OBJ, await tileRows().catch((e) => { console.error(e); return { rows: new Map<number, number>(), leftOut: new Set<number>() }; }));
   wdRows = new Set(OBJ.white_dwarfs.map((w) => w[0]));
   return OBJ;
 });
@@ -33,16 +33,17 @@ export const planetsOf = (row: number): Planet[] | null => OBJ?.planets[String(r
 export const isWhiteDwarf = (row: number) => !!wdRows?.has(row);
 
 /** The same objects, their rows in tile order. A row the build does not know (objects.json newer than the tiles) is
- *  dropped: a host or white dwarf then matches no star, a black hole keeps its own place. */
-function inTileOrder(o: Objects, rows: Map<number, number>): Objects {
+ *  dropped: a host or white dwarf then matches no star, a black hole keeps its own place. So is a row the build left
+ *  out on purpose (leftOut), and that one without a warning. */
+function inTileOrder(o: Objects, { rows, leftOut }: { rows: Map<number, number>; leftOut: Set<number> }): Objects {
   const missing = new Set<number>();
-  const to = (r: number) => { const t = rows.get(r); if (t === undefined) missing.add(r); return t ?? -1; };
+  const to = (r: number) => { const t = rows.get(r); if (t === undefined && !leftOut.has(r)) missing.add(r); return t ?? -1; };
   const out: Objects = {
     ...o,
     hosts: o.hosts.map(([r, ...rest]) => [to(r), ...rest]),
     planets: Object.fromEntries(Object.entries(o.planets).map(([r, p]) => [String(to(Number(r))), p])),
     white_dwarfs: o.white_dwarfs.map(([r, ...rest]) => [to(r), ...rest]),
-    black_holes: o.black_holes.map((b) => b.row === null ? b : { ...b, row: rows.get(b.row) ?? (missing.add(b.row), null) }),
+    black_holes: o.black_holes.map((b) => b.row === null ? b : { ...b, row: rows.get(b.row) ?? (leftOut.has(b.row) || missing.add(b.row), null) }),
   };
   if (missing.size) console.warn(`${missing.size} rows of objects.json are not in the tiles' rows.json: rebuild the tiles`);
   return out;
