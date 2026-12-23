@@ -94,6 +94,7 @@ const KEEP_FADE = 1.025;
 // the most cells the maps hold on the GPU (#100): 8.4 million, 1 GiB with their remainders; ?cells= sets fewer, to check
 // the budget. Past 60 % of it, maps leave
 const MAX_CELLS = Math.min(1 << 23, Number(params.get("cells")) || 1 << 23);
+const LEAVE_CELLS = 1 << 19;   // the most cells of maps sent leaving in one scan (#100)
 const NO_ROOM = new Error("no room for the tile's map yet");
 /** Runs of records in one buffer: a run freed is reused, first fit, else a run goes at the end. */
 function runs() {
@@ -611,7 +612,8 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // star's share is rounded the same way both times, so a page that comes and goes leaves nothing behind. The kept
   // picture's pages go the same way into a part of their own (Dk), taken off where the picture covers the cell. So the
   // work here grows with the pages and maps that change, not with the cells or the tiles there are.
-  type TileMap = { n: number; cells: Uint16Array; L: Float32Array; pos: Float32Array; base: number; rec: ArrayBuffer; up: boolean };
+  // lmax: the light of the map's brightest cell (mapBrightest's bound)
+  type TileMap = { n: number; cells: Uint16Array; L: Float32Array; pos: Float32Array; base: number; rec: ArrayBuffer; up: boolean; lmax: number };
   const maps: (TileMap | null)[] = new Array(nT).fill(null);
   const mapped: number[] = [];             // tiles with a map, in tile order (a parent before its children)
   const mw = new Float32Array(nT), mwWas = new Float32Array(nT);   // a map's weight
@@ -684,7 +686,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       for (let k = 0; k < 4; k++) ru[o + 4 + k] = hv[2 * k] | (hv[2 * k + 1] << 16);
       ru[o + 8] = 0xffffffff; ru[o + 9] = t;
     }
-    maps[t] = { n, cells, L, pos, base, rec, up: false };
+    let lmax = 0;
+    for (let i = 0; i < n; i++) { let l = 0; for (let k = 0; k < 8; k++) l += L[i * 8 + k]; lmax = Math.max(lmax, l); }
+    maps[t] = { n, cells, L, pos, base, rec, up: false, lmax };
     addChunks(t);
     let lo2 = 0, hi2 = mapped.length;
     while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (mapped[m] < t) lo2 = m + 1; else hi2 = m; }
@@ -717,9 +721,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       else if (stamp - goneAt[t] >= 2) { dropMap(t); dropped++; }
     }
     if (dropped) { let o = 0; for (const t of mapped) if (maps[t]) mapped[o++] = t; mapped.length = o; }
-    // a few times a second: past the budget, the maps that may leave, out of view first, then the farthest
+    // once a second: past the budget, the maps that may leave, out of view first, then the farthest
     const budget = mapBudget(flying);
-    if (cellRuns.held <= budget || ++leaveScan % 15) return;
+    if (cellRuns.held <= budget || ++leaveScan % 60) return;
     let over = cellRuns.held - Math.floor(budget * 0.85);
     for (const t of mapped) if (leaving[t]) over -= maps[t]!.n;
     if (over <= 0) return;
@@ -728,7 +732,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       may.push(t); key.set(t, (vis1(t) ? 1 : 0) * 1e30 + 1 / Math.max(near2(t, P), NEAR));
     }
     may.sort((a, c) => key.get(a)! - key.get(c)!);
-    for (const t of may) { if (over <= 0) break; leaving[t] = 1; over -= maps[t]!.n; }
+    // at most LEAVE_CELLS a scan: the maps leaving are read each frame (quiet), and a few at a time keep that small
+    let marked = 0;
+    for (const t of may) { if (over <= 0 || marked >= LEAVE_CELLS) break; leaving[t] = 1; over -= maps[t]!.n; marked += maps[t]!.n; }
   }
   function dropMap(t: number) {
     const M = maps[t]!;
@@ -1122,7 +1128,14 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     // showed on the flight to the Galaxy view
     const goNow = !v.flying || cellRuns.held > mapBudget(true);
     const fpx0 = v.H / (2 * v.tanY);
-    const floorOf = (t: number) => { const b = mapBrightest(t, P, v.exposure, fpx0); return Math.min(1 / 64, b > 0 ? C.one / b : 1); };
+    // a map's floor is 1/64 whenever even the bound on its brightest cell shows as less than 64 steps: then its cells
+    // are not read (the floors read every cell of a map coming or going, each frame: 7 ms frames on a flight with maps
+    // leaving and coming back, #100)
+    const floorOf = (t: number) => {
+      const M = maps[t];
+      if (M && M.lmax * 100 * v.exposure / Math.max(4 * near2(t, P), (2 * tHalf[t] / tGrid[t] * fpx0) ** 2) <= 64 * C.one) return 1 / 64;
+      const b = mapBrightest(t, P, v.exposure, fpx0); return Math.min(1 / 64, b > 0 ? C.one / b : 1);
+    };
     for (const t of mapped) {
       mwWas[t] = mw[t];
       const q = tParent[t], up = q < 0 ? 1 : mw[q];
