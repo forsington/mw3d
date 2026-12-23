@@ -224,6 +224,7 @@ struct Frame {
   background: vec4f,
   camRight: vec4f, camUp: vec4f, camFwd: vec4f,   // the camera's axes in world space, so a globe stays put as the view turns; .w: camera low part
   drawn: u32, extra: u32, sun: u32, close: u32,     // close: the star drawn by star.ts (#69), or none. issue #28: count = drawn + 2, see starRow
+  looks: u32, lp0: u32, lp1: u32, lp2: u32,         // the far looks' toggles (&looks, FAR_LOOKS): 1 hide behind the centre, 2 dim
 };
 // a point relative to the camera, exact near the camera: (p - high) is exact there, then the low part comes off
 // (p - high) is exact near the camera; the low part then comes off. The compiler must not regroup this as
@@ -721,6 +722,12 @@ fn Ld0(L: f32) -> f32 { return 0.0; }
 
 // ---------- page state ----------
 const params = new URLSearchParams(location.search);
+// #100, dev only: the far looks' toggles, shown with &looks (&looks=hide,dim starts with them on). FAR_SHARE: of tree
+// e's stars, the share Hide leaves out of those behind the bulge, and the share whose parallax error is over 100 %,
+// by count over layers-1.4/all (3,992,489 of 5,245,947; 362,563,120 of 983,524,718)
+const FAR_SHARE = { centre: 0.761, prior: 0.369 };
+const FAR_DIM = 0.35;
+const looks = (() => { const v = (params.get("looks") ?? "").split(","); return { on: params.has("looks"), hide: v.includes("hide"), dim: v.includes("dim") }; })();
 // ?record, for record-video.mjs: the seed of each star's random rounding is held, so the rounding goes with the star and
 // not with the frame. On screen the grain it leaves changes sixty times a second and the eye averages it out; in the film
 // it was noise in every pixel of every frame, which no bitrate a page can load keeps sharp
@@ -876,8 +883,34 @@ async function main() {
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   // #100: the light of the stars the tiles do not draw, from their light maps (lightmap.ts)
-  const lightMap = pool ? createLightMap(device, COMMON, pool, colourBuf) : null;
-  const frameBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  // #100, dev only (&looks): two looks for the far Estimated stars, for the owner to try live and choose between.
+  // Hide: tree e's stars behind the bulge (|l| < 20 deg, |b| < 15 deg, beyond 10 kpc) whose parallax error is over
+  // 100 % are not drawn. Dim: tree e's stars whose parallax error is over 100 %, placed by the model alone, at 0.35 of
+  // their light. Both reach the drawn stars and the maps' glow; a map cannot tell one star from another, so the share
+  // of its light those stars make up (by count, FAR_SHARE) comes off the cells concerned. Without &looks the shaders
+  // are as they were
+  const eTree = tileBuild?.trees.find((t) => t.name === "e");
+  const farOn = !!pool && !!eTree && looks.on;
+  const farCell = (code: string) => !farOn ? code : farWgsl() + code.replace("/*far:cell*/", `
+  if (frame.looks != 0u && cell.tile >= FAR_VT) {
+    var fk = 1.0;
+    if ((frame.looks & 1u) != 0u && farBox(cell.pos)) { fk *= ${(1 - FAR_SHARE.centre).toFixed(4)}; }
+    if ((frame.looks & 2u) != 0u) { fk *= ${(1 - FAR_SHARE.prior * (1 - FAR_DIM)).toFixed(4)}; }
+    total *= fk; for (var k = 0u; k < 8u; k++) { R[k] *= fk; }
+  }`);
+  function farWgsl() {
+    const E0 = eTree!.index.firstRow, E1 = E0 + eTree!.index.stars, vTiles = tileBuild!.trees[0].index.tiles.length;
+    return `
+const FAR_E0 = ${E0}u; const FAR_E1 = ${E1}u; const FAR_VT = ${vTiles}u;
+fn farBox(p: vec3f) -> bool {
+  let d = length(p);
+  if (d <= 10000.0) { return false; }
+  return abs(atan2(p.y, p.x)) < 0.34906585 && abs(asin(clamp(p.z / d, -1.0, 1.0))) < 0.26179939;
+}
+`;
+  }
+  const lightMap = pool ? createLightMap(device, COMMON, pool, colourBuf, farCell) : null;
+  const frameBuf = device.createBuffer({ size: 224, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const histBuf = device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
   const histRead = [0, 1, 2].map(() => ({ buf: device.createBuffer({ size: 65 * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let tsQuery: GPUQuerySet | null = null, tsResolve: GPUBuffer | null = null, tsRead: GPUBuffer | null = null, tsBusy = false;
@@ -891,7 +924,19 @@ async function main() {
 
   const splatPipe = device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT }), entryPoint: "main" } });
   // the same pass through the tiles' page lists
-  const SPLAT_T = pool ? pagedSplat(SPLAT) : "", PICK_T = pool ? pagedPick(PICK) : "";
+  const SPLAT_T = pool ? farStars(pagedSplat(SPLAT)) : "", PICK_T = pool ? pagedPick(PICK) : "";
+  function farStars(code: string) {
+    if (!farOn) return code;
+    const dM = Math.round(-2500 * Math.log10(FAR_DIM));   // M codes are thousandths of a magnitude
+    const from = "\n  let st = stars[slot];";
+    if (code.split(from).length !== 2) throw new Error("The far looks no longer fit the star shader (main.ts)");
+    return farWgsl() + code.replace(from, `
+  var st = stars[slot];
+  if (frame.looks != 0u && i >= FAR_E0 && i < FAR_E1 && (st.packed >> 24u) >= 219u) {   // tree e, parallax error over 100 % (q 219: 10^0.0)
+    if ((frame.looks & 1u) != 0u && farBox(st.pos)) { return; }
+    if ((frame.looks & 2u) != 0u) { st.packed = (st.packed & 0xffff0000u) | min((st.packed & 0xffffu) + ${dM}u, 65535u); }
+  }`);
+  }
   const splatPipeT = pool ? device.createComputePipeline({ layout: "auto", compute: { module: device.createShaderModule({ code: SPLAT_T }), entryPoint: "main" } }) : null;
   let splatGroupT: (s: Slab) => GPUBindGroup = () => { throw new Error("no tiles"); };
   // #100: the kept picture (still.ts): the staged pages drawn into the frame's light, the baked ones into a picture
@@ -1761,7 +1806,7 @@ async function main() {
   }
 
   // ---------- frame ----------
-  const fdata = new ArrayBuffer(208);
+  const fdata = new ArrayBuffer(224);
   const ff = new Float32Array(fdata), fu = new Uint32Array(fdata);
   let lastT = performance.now(), frameN = 0, gpuMs = 0, intervals: number[] = [];
   // for headless checks (#100): the GPU time of recent frames, and the light the star pass added up in one frame
@@ -1876,7 +1921,12 @@ async function main() {
     },
     notes: { measured: `Measured ${NOTE.measured}`, full: `Full ${NOTE.full}` },
     pick: pickAtlas,
-  });
+  }, farOn ? [
+    { name: "Hide faint stars behind the centre", tip: "Estimated stars more than 10 kpc away behind the bulge (within 20° of the centre in longitude, 15° in latitude) whose parallax error is over 100 %: placed by the model alone, not drawn.",
+      on: () => looks.hide, set: (v) => { looks.hide = v; } },
+    { name: "Dim model-placed stars", tip: "Estimated stars whose parallax error is over 100 %, placed by the model alone, at 0.35 of their light.",
+      on: () => looks.dim, set: (v) => { looks.dim = v; } },
+  ] : []);
   function pickAtlas(a: Atlas) {
     if (a === atlasNow) return;
     keepAtlas(a);   // the next visit opens on it
@@ -1986,7 +2036,7 @@ async function main() {
     if (pool) {
       budget.frame(now, intervals[intervals.length - 1], shown, !pool.opened);
       rest = { pos: [...cam.pos], r: [...r], u: [...u], f: [...f], tanY: Math.tan(cam.fov / 2), W, H, exposure: ff[19], dt, limit: Math.min(budget.limit, starCap), budgetMs: budget.budget,
-        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box} ${pool.treesOn.join()}`,
+        sig: `${look.key} ${certainty} ${certaintyColour} ${maps!.state.on} ${maps!.state.box} ${pool.treesOn.join()} ${looks.hide} ${looks.dim}`,
         // no kept picture near a black hole (its own pictures of the sky sharpen at rest), with a star-type map on, or
         // in a look whose stars move every frame
         allowed: !bh!.near() && !maps!.state.on && maps!.state.box === null && certainty !== 1 };
@@ -2011,6 +2061,7 @@ async function main() {
     // several AU, which near a star is most of the distance to it
     { const B = basis(); ff.set([...B.r, cam.pos[0] - high[0], ...B.u, cam.pos[1] - high[1], ...B.f, cam.pos[2] - high[2]], 36); }
     star!.place(W, H); fu[51] = star!.row();
+    fu[52] = (looks.hide ? 1 : 0) | (looks.dim ? 2 : 0);
     const c1 = performance.now();
     device.queue.writeBuffer(frameBuf, 0, fdata);
     pool?.flush();
