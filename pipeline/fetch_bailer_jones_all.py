@@ -722,7 +722,7 @@ def step_check(files):
     if missing:
         problems.append(f"{len(missing)} files of gaia_source_all have none here: {missing[:5]}")
     result["problems"] = problems
-    if not problems:
+    if not problems and WORK.exists():
         shutil.rmtree(WORK)
     size = FolderGuard(OUT).on_disk()
     result["folder_bytes"], result["free_bytes"] = size, shutil.disk_usage(OUT).free
