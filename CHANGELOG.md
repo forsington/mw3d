@@ -8,12 +8,14 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 
 - **Exposure keeps rising as you pull out,** to the top of its slider 100,000 light-years from the Sun. It used to stop rising about 50,000 light-years out, a little more than half as bright as it is there now.
 
-## 1.3 (unreleased)
+## 1.3 (2026-12-23)
 
 ### New
 
 - **Real pictures of stars.** The star sheets of Betelgeuse, Antares, π¹ Gruis and R Doradus show the star's surface as telescopes have seen it, with its credit. R Doradus's is a film from ALMA. Two words at the top of the sheet switch between the picture and the star drawn beside the Sun.
-- **A sheet for the Sun,** with five pictures from NASA's Solar Dynamics Observatory, each in a different light. Step through them with the arrows beside the picture, a tap on it or the arrow keys.
+- **A sheet for the Sun,** with five pictures from NASA's Solar Dynamics Observatory, each in a different light. Step through them with the arrows beside the picture, a tap on it or the arrow keys. Its distance through the year, size, brightness, light, mass, age, rotation and what it is made of, drawn as every star's values are, with the published figures and their sources below.
+- **Jets from black holes.** GRS 1915+105, Cygnus X-1, V404 Cygni and MAXI J1820+070 throw out jets, a steady beam with knots travelling out along it, pointing the way radio telescopes have seen them.
+- **A star counter** at the top right: how many stars are in view, and how many there are in all.
 - **Fly to a star from its sheet,** with the same button as on the small card.
 - **Variable stars by name.** Search finds R Doradus, RR Lyrae and some 6,000 more by their names as variable stars, and their sheets are titled by them.
 - **A logo:** the Sun as a white dot in a black circle with 33 rays. It stands beside the title, in browser tabs and on phone home screens.
@@ -22,8 +24,9 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 
 - **Stars look more like the night sky.** They are points of light whose brightness follows their magnitude, with a faint glow round the brightest, in every view. The bloom and lens of 1.2 are gone, and with them the two Glow dials. The landing page's picture and the film for browsers without WebGPU show the new look.
 - **Black holes up close are sharper and faster.** Light that has gone all the way round a hole shows as a thin ring at the edge of its shadow. The far side of a disc of gas shows as it was a moment earlier, because its light takes longer to arrive. When you hold still, the picture sharpens.
+- **The film for browsers without WebGPU** is sharp on Retina screens and flies between the views instead of cutting. Phones get a smaller copy.
 - R Doradus and π¹ Gruis have a published size in place of N/A.
-- The credits page lists each picture with its paper and licence.
+- The credits page lists each picture, the jets' sources and the Sun's published values.
 
 ### Fixed
 

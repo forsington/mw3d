@@ -9,6 +9,47 @@
 import { isWhiteDwarf, planetsOf } from "./objects";
 import { rangeOf, rangeSvg } from "./range";
 import { pictureOf, type Picture } from "./pictures";
+import { PLANETS, planetEcl, centuries, julian } from "./ephem";
+
+// ---------- the Sun's own values (#118) ----------
+// Published values, each from its source; the few worked out from them say how. The Sun's sheet and its small card
+// draw on these, and the sheet lists the sources in its Source table.
+export const SUN = {
+  R_KM: 695700,            // nominal solar radius, IAU 2015 Resolution B3 (Prša et al. 2016, AJ 152, 41)
+  T: 5772,                 // nominal effective temperature, IAU 2015 B3
+  L_W: 3.828e26,           // nominal luminosity, IAU 2015 B3
+  GM: 1.3271244e20,        // nominal mass parameter, m³/s², IAU 2015 B3
+  S: 1361,                 // nominal total solar irradiance at 1 AU, W/m², IAU 2015 B3; measured 1360.8 ± 0.5 (Kopp & Lean 2011)
+  RE_KM: 6378.1, GME: 3.986004e14,   // Earth's nominal equatorial radius and mass parameter, IAU 2015 B3
+  G: 6.6743e-11,           // CODATA 2018
+  V: -26.74, MV: 4.83,     // seen from Earth and at 10 pc, V: NASA Sun Fact Sheet (D. R. Williams, NSSDCA); the atlas's 4.83 throughout
+  MBOL: 4.74,              // absolute bolometric magnitude, IAU 2015 Resolution B2
+  TYPE: "G2 V",            // NASA Sun Fact Sheet
+  AGE_MYR: 4567.3, AGE_ERR: 0.16,   // the oldest solids in meteorites, Pb-Pb: Connelly et al. 2012, Science 338, 651
+  X: 0.7438, Y: 0.2423, Z: 0.0139, XYZ_ERR: [0.0054, 0.0054, 0.0006],   // surface, by mass: Asplund, Amarsi & Grevesse 2021, A&A 653, A141
+  // sidereal rotation, (14.37 − 2.33 sin²φ − 1.56 sin⁴φ)°/day, and the period adopted at 16° latitude, 609.12 h: NASA Sun Fact Sheet
+  ROT: [14.37, -2.33, -1.56], ROT_16: 609.12 / 24,
+  CYCLE_YR: 11,            // the sunspot cycle: Hathaway 2015, Living Reviews in Solar Physics 12, 4
+  AU_M: 149597870700, C: 299792458,  // IAU 2012 Resolution B2, exact; the speed of light, exact
+  R0_ERR: 31,              // pc, on the distance to the galaxy's centre (8,122 pc, GRAVITY Collaboration 2018, A&A 615, L15)
+  Z_ERR: 0.3,              // pc, on the height above the plane (20.8 pc, Bennett & Bovy 2019, MNRAS 482, 1417)
+  // Sagittarius A*'s motion across the sky, mas/yr: Reid & Brunthaler 2020, ApJ 892, 39. It is the Sun's own motion round
+  // the centre seen from here, so the Sun's speed is 4.74 × μ × R0.
+  MU_SGR: 6.411, MU_ERR: 0.008,
+  UVW: [11.1, 12.24, 7.25],   // km/s, toward the centre, along the rotation, up: Schönrich, Binney & Dehnen 2010, MNRAS 403, 1829
+  THIN_PC: 300,            // the thin disc's scale height: Bland-Hawthorn & Gerhard 2016, ARA&A 54, 529
+  UNIVERSE_GYR: 13.8,      // 13.787 ± 0.020 Gyr: Planck Collaboration 2020, A&A 641, A6
+} as const;
+export const sunMass = () => SUN.GM / SUN.G;                       // kg
+export const sunLightMinutes = () => SUN.AU_M / SUN.C / 60;        // 8.32
+export const sunSpeed = (R0: number) => 4.740470446 * SUN.MU_SGR * R0 / 1000;   // km/s; 4.7405 km/s is 1 AU/yr
+// Earth's distance from the Sun now, in AU, and its year's nearest and farthest, from JPL's elements the atlas places
+// the planets with
+function earthAu(): { now: number; near: number; far: number } {
+  const E = PLANETS.find((p) => p.name === "Earth")!, T = centuries(julian(Date.now()));
+  const a = E.el[0] + E.rate[0] * T, e = E.el[1] + E.rate[1] * T;
+  return { now: Math.hypot(...planetEcl(E, T)), near: a * (1 - e), far: a * (1 + e) };
+}
 
 type Rec = Record<string, any>;
 type Facts = {
@@ -393,17 +434,129 @@ export function createSheet(ctx: SheetCtx) {
       <div class="sh-links">${f.links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("")}</div>`;
   }
 
-  // The Sun's sheet (#88): its drawn disc beside its picture, then what its small card says, with the same charts.
-  // No catalogue places the Sun, so there is no distance, parallax or source to show. zSun: its height over the plane, pc.
+  // What the Sun is made of, by mass: one bar, each part as wide as its share. Grey, not coloured: no part of it is
+  // drawn as it looks.
+  function mixChart(parts: [string, number][], tipText: string) {
+    const shades = ["rgba(255,255,255,0.6)", "rgba(255,255,255,0.3)", "#fff"];
+    let x = 4;
+    const bars = parts.map(([, f], i) => { const w = f * (W - 8), r = `<rect x="${x}" y="9" width="${Math.max(1.5, w)}" height="6" fill="${shades[i]}"/>`; x += w; return r; }).join("");
+    const pc = (f: number) => `${num(f * 100, 1)}%`;
+    return `<svg class="viz" viewBox="0 -8 ${W} 44"${tip(tipText)}><clipPath id="shg${++gid}"><rect x="4" y="9" width="${W - 8}" height="6" rx="3"/></clipPath>
+      <g clip-path="url(#shg${gid})">${bars}</g>
+      <text x="4" y="33" fill="#8c8c8c" font-size="10">${parts[0][0]} ${pc(parts[0][1])}</text>
+      <text x="${W - 4}" y="33" fill="#8c8c8c" font-size="10" text-anchor="end">${parts[1][0]} ${pc(parts[1][1])}, ${parts[2][0]} ${pc(parts[2][1])}</text></svg>`;
+  }
+
+  // The Sun's sheet (#88, #118): its picture or its drawn disc, then the rows every star sheet has where they apply to
+  // the Sun, each drawn on the same kind of scale, then what is known only for the Sun, the published values and their
+  // sources. No catalogue places the Sun, so there is no parallax or "how sure". zSun: its height over the plane, pc.
   function sunHtml(zSun: number) {
-    const fromCentre = Math.hypot(ctx.R0, zSun);
+    const fromCentre = Math.hypot(ctx.R0, zSun), lyz = zSun * 3.2615637771674333;
     // the Sun's disc as wide as it is drawn beside a star no bigger than itself
     const disc = `<svg class="viz" viewBox="0 0 ${W} 124"><circle cx="${W / 2}" cy="62" r="60" fill="${sunCol}"/></svg>`;
+    const earth = earthAu(), mins = sunLightMinutes(), M = sunMass(), v = sunSpeed(ctx.R0);
+    const orbitMyr = 2 * Math.PI * ctx.R0 * 3.0856775814913673e13 / v / 3.15576e13;   // pc in km, Myr in s
+    const rot = (deg: number) => { const s = Math.sin(deg * Math.PI / 180) ** 2; return 360 / (SUN.ROT[0] + SUN.ROT[1] * s + SUN.ROT[2] * s * s); };
+    const ten = (x: number) => { const e = Math.floor(Math.log10(x)); return `${(x / 10 ** e).toFixed(3)} × 10${String(e).replace(/\d/g, (d) => "⁰¹²³⁴⁵⁶⁷⁸⁹"[+d])}`; };
+    const g = SUN.GM / (SUN.R_KM * 1e3) ** 2, rho = M / (4 / 3 * Math.PI * (SUN.R_KM * 1e3) ** 3);
+    const [U, V, Wz] = SUN.UVW;
+    const pub: [string, string, string, string][] = [
+      ["Radius, nominal", SUN.R_KM.toLocaleString("en"), "", "km"],
+      ["Temperature, nominal", SUN.T.toLocaleString("en"), "", "K"],
+      ["Light, nominal", ten(SUN.L_W), "", "W"],
+      ["GM, nominal", ten(SUN.GM), "", "m³/s²"],
+      ["Mass, GM ÷ G", ten(M), "", "kg"],
+      ["Light reaching Earth", SUN.S.toLocaleString("en"), "", "W/m²"],
+      ["Seen from Earth", `V ${num(SUN.V, 2)}`, "", ""],
+      ["At 10 pc", `V ${num(SUN.MV, 2)}`, "", ""],
+      ["At 10 pc, all light", num(SUN.MBOL, 2), "", "bolometric"],
+      ["Spectral type", SUN.TYPE, "", ""],
+      ["Pull at the surface", num(g, 0), "", "m/s²"],
+      ["Mean density", (Math.round(rho / 10) * 10).toLocaleString("en"), "", "kg/m³"],
+      ["Age", num(SUN.AGE_MYR, 2), num(SUN.AGE_ERR, 2), "million years"],
+      ["Hydrogen, by mass", num(SUN.X, 4), num(SUN.XYZ_ERR[0], 4), ""],
+      ["Helium, by mass", num(SUN.Y, 4), num(SUN.XYZ_ERR[1], 4), ""],
+      ["Heavier elements, by mass", num(SUN.Z, 4), num(SUN.XYZ_ERR[2], 4), ""],
+      ["Turn, at 16° latitude", num(SUN.ROT_16, 2), "", "days"],
+      ["Sunspot cycle", `about ${SUN.CYCLE_YR}`, "", "years"],
+      ["Distance from Earth, 1 AU", (SUN.AU_M / 1000).toLocaleString("en", { maximumFractionDigits: 1 }), "", "km"],
+      ["To the galaxy's centre", ctx.R0.toLocaleString("en"), String(SUN.R0_ERR), "pc"],
+      ["Height above the plane", num(zSun, 1), num(SUN.Z_ERR, 1), "pc"],
+      ["Sagittarius A* in our sky", num(SUN.MU_SGR, 3), num(SUN.MU_ERR, 3), "mas/yr"],
+      ["Against its neighbours", `${U}, ${V}, ${Wz}`, "", "km/s, U V W"],
+    ];
+    const src: [string, string][] = [
+      ["Nominal values", "IAU 2015 Resolution B3 (Prša et al. 2016, AJ 152, 41): radius, temperature, light, GM, light reaching Earth"],
+      ["Bolometric", "IAU 2015 Resolution B2"],
+      ["Fact sheet", "NASA Sun Fact Sheet (D. R. Williams, NSSDCA): brightness, spectral type, turn"],
+      ["Mass", "GM ÷ G, G from CODATA 2018"],
+      ["Light at Earth", "Kopp and Lean 2011, Geophysical Research Letters 38, L01706"],
+      ["Age", "Connelly et al. 2012, Science 338, 651"],
+      ["Made of", "Asplund, Amarsi and Grevesse 2021, A&amp;A 653, A141"],
+      ["Sunspot cycle", "Hathaway 2015, Living Reviews in Solar Physics 12, 4"],
+      ["AU", "IAU 2012 Resolution B2"],
+      ["Earth today", "JPL, Approximate Positions of the Planets (E. M. Standish)"],
+      ["Centre", "GRAVITY Collaboration 2018, A&amp;A 615, L15"],
+      ["Height", "Bennett and Bovy 2019, MNRAS 482, 1417"],
+      ["Speed", "Reid and Brunthaler 2020, ApJ 892, 39"],
+      ["Motion", "Schönrich, Binney and Dehnen 2010, MNRAS 403, 1829"],
+      ["Thin disc", "Bland-Hawthorn and Gerhard 2016, ARA&amp;A 54, 529"],
+      ["Full Moon", "NASA Moon Fact Sheet (D. R. Williams, NSSDCA)"],
+      ["Universe", "Planck Collaboration 2020, A&amp;A 641, A6"],
+    ];
+    const links: [string, string][] = [["NASA Sun Fact Sheet", "https://nssdc.gsfc.nasa.gov/planetary/factsheet/sunfact.html"],
+      ["IAU 2015 Resolution B3 (arXiv)", "https://arxiv.org/abs/1605.09788"]];
     return `${head(sunCol, "Sun", "")}
       <section class="sh-sun">${twoStates(disc, pictureOf({ sun: true })!)}</section>
-      ${row("Temperature", Kfmt(T_SUN), tempStrip(sunCol))}
-      ${row("Brightness at 10 pc", "V 4.83", "")}
-      ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true))}`;
+      ${row("Distance from Earth", `1 AU <i>${num(mins, 1)} light-minutes</i>`,
+        strip({ lo: 0.98, hi: 1.02, value: earth.now, band: [earth.near, earth.far], refs: [{ v: 1, label: "1 AU" }], ends: ["0.98 AU", "1.02 AU"],
+          tipText: `The mark is Earth today, ${num(earth.now, 3)} AU from the Sun. The band is its year: ${num(earth.near, 3)} AU in early January, ${num(earth.far, 3)} AU in early July. From JPL's orbital elements for Earth, as the atlas places the planets.` }),
+        `The astronomical unit, 149,597,870,700 m exactly (IAU 2012 Resolution B2). Light crosses it in ${Math.round(SUN.AU_M / SUN.C)} seconds.`)}
+      ${row("Size", `${SUN.R_KM.toLocaleString("en")} km <i>${Math.round(SUN.R_KM / SUN.RE_KM)} × Earth</i>`,
+        strip({ lo: 0.01, hi: 1000, log: true, value: 1, dot: sunCol, ends: ["1/100", "1,000 × Sun"],
+          tipText: `Where the Sun sits among stars: white dwarfs are about a hundredth of it, the largest red supergiants over a thousand times.` }),
+        `Radius, the nominal value of IAU 2015 Resolution B3. Earth's equator is 6,378.1 km from its centre (the same resolution).`)}
+      ${row("Temperature", `${Kfmt(T_SUN)} <i>${SUN.TYPE}</i>`, tempStrip(sunCol),
+        `At the surface: the nominal effective temperature of IAU 2015 Resolution B3. Spectral type G2 V, a main-sequence star, burning hydrogen in its core (NASA Sun Fact Sheet).`)}
+      ${row("Brightness seen from Earth", `V ${num(SUN.V, 2)}`,
+        strip({ lo: -28, hi: 7, flip: true, value: SUN.V, shade: [-28, 6.5], dot: sunCol,
+          refs: [{ v: 6.5, label: "eye limit" }, { v: -1.44, label: "Sirius" }, { v: -12.74, label: "full Moon" }], ends: ["V 7, fainter", "brighter, V −28"],
+          tipText: `Sirius, the brightest star at night, is V −1.44 (Hipparcos, as its own sheet gives it); the full Moon V −12.74 (NASA Moon Fact Sheet).` }),
+        `V magnitude seen from Earth, NASA Sun Fact Sheet. Set 10 pc away the Sun would be V ${num(SUN.MV, 2)}, the brightness every star's light is measured against in the atlas.`)}
+      ${row("Light it gives out", `${ten(SUN.L_W)} W`,
+        strip({ lo: 1e-4, hi: 1e6, log: true, value: 1, dot: sunCol, ends: ["1/10,000", "1,000,000 × Sun"],
+          tipText: `Where the Sun sits among stars: red dwarfs give out a ten-thousandth of its light, the brightest stars a million times.` }),
+        `In all wavelengths, the nominal luminosity of IAU 2015 Resolution B3: absolute bolometric magnitude ${num(SUN.MBOL, 2)} (IAU 2015 Resolution B2). At Earth that is ${SUN.S.toLocaleString("en")} W on each square metre facing the Sun (IAU 2015 B3; measured 1,360.8 ± 0.5 by Kopp and Lean 2011).`)}
+      ${row("Mass", `${ten(M)} kg <i>${(Math.round(SUN.GM / SUN.GME / 1000) * 1000).toLocaleString("en")} × Earth</i>`,
+        strip({ lo: 0.08, hi: 100, log: true, value: 1, dot: sunCol, ends: ["0.08", "100 × Sun"],
+          tipText: `Where the Sun sits among stars: from about 0.08 Suns, the least that burns hydrogen, to over a hundred.` }),
+        `GM, the nominal mass parameter of IAU 2015 Resolution B3, ${ten(SUN.GM)} m³/s², divided by G (CODATA 2018).`)}
+      ${row("Age", `${num(SUN.AGE_MYR / 1000, 2)} billion years`,
+        strip({ lo: 0, hi: SUN.UNIVERSE_GYR, value: SUN.AGE_MYR / 1000, dot: sunCol, ends: ["0", `${SUN.UNIVERSE_GYR} billion years, the universe`],
+          tipText: `The universe is 13.8 billion years old (Planck Collaboration 2020).` }),
+        `The oldest solids in meteorites, the first to form round the young Sun, dated by their lead: 4,567.30 ± 0.16 million years (Connelly et al. 2012). The only star whose age is known from rock.`)}
+      ${row("Turns once in", `${num(SUN.ROT_16, 1)} days <i>at 16° latitude</i>`,
+        strip({ lo: 22, hi: 36, value: SUN.ROT_16, band: [rot(0), rot(90)], refs: [{ v: rot(0), label: "equator" }, { v: rot(90), label: "poles" }], ends: ["22 days", "36 days"],
+          tipText: `The Sun is not solid: its equator turns once in ${num(rot(0), 1)} days, its poles in ${num(rot(90), 1)}. The mark is the period at 16°, where sunspots are most often seen.` }),
+        `Against the stars, from (14.37 − 2.33 sin² latitude − 1.56 sin⁴ latitude) degrees a day (NASA Sun Fact Sheet).`)}
+      ${row("Made of", `${Math.round(SUN.X * 100)}% hydrogen, ${Math.round(SUN.Y * 100)}% helium`,
+        mixChart([["hydrogen", SUN.X], ["helium", SUN.Y], ["heavier", SUN.Z]],
+          `By mass, at the surface today: hydrogen ${SUN.X}, helium ${SUN.Y}, everything heavier ${SUN.Z} (Asplund, Amarsi and Grevesse 2021).`),
+        `Every other star's metallicity is measured against the Sun's: by definition the Sun's [Fe/H] is 0.`)}
+      ${row("Sunspot cycle", `about ${SUN.CYCLE_YR} years`, "",
+        `Sunspots and flares come and go over about ${SUN.CYCLE_YR} years (Hathaway 2015).`)}
+      ${row("In the galaxy", `${lyOf(fromCentre)} ly from the centre`, galaxyChart({ x: 0, y: 0 }, sunCol, fromCentre, true),
+        `${ctx.R0.toLocaleString("en")} ± ${SUN.R0_ERR} pc to Sagittarius A*, from the stars that orbit it (GRAVITY Collaboration 2018).`)}
+      ${row("Above the galaxy's plane", `${Math.round(lyz)} ly <i>${num(zSun, 1)} pc</i>`,
+        strip({ lo: -3000, hi: 3000, value: lyz, band: [-SUN.THIN_PC * 3.2615637771674333, SUN.THIN_PC * 3.2615637771674333], dot: sunCol,
+          refs: [{ v: 0, label: "the plane" }], ends: ["3,000 ly below", "3,000 ly above"],
+          tipText: `The band is the thin disc, where most of the disc's stars are: their number falls by e every ${Math.round(SUN.THIN_PC * 3.2615637771674333 / 10) * 10} light-years (${SUN.THIN_PC} pc) from the plane (Bland-Hawthorn and Gerhard 2016).` }),
+        `${num(zSun, 1)} ± ${num(SUN.Z_ERR, 1)} pc north of the plane, from the stars' density either side of it in Gaia DR2 (Bennett and Bovy 2019).`)}
+      ${row("Round the galaxy", `${Math.round(v)} km/s <i>once in ${Math.round(orbitMyr / 10) * 10} million years</i>`, "",
+        `From Sagittarius A*'s motion across our sky, ${SUN.MU_SGR} ± ${SUN.MU_ERR} mas a year (Reid and Brunthaler 2020), which is our own motion round it, times the distance to it. Of that, ${V} km/s is the Sun running ahead of its neighbours; it also moves ${U} km/s toward the centre and ${Wz} km/s north, out of the plane (Schönrich, Binney and Dehnen 2010).`)}
+      <h3>Published values</h3><table class="sh-pub">${pub.map(([l, val, e, u]) => `<tr><td>${l}</td><td class="n">${val}</td><td class="n e">${e ? "± " + e : ""}</td><td class="u">${u}</td></tr>`).join("")}</table>
+      <h3>Source</h3><table class="sh-src">${src.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("")}</table>
+      <div class="sh-links">${links.map(([t, u]) => `<a href="${u}" target="_blank" rel="noopener">${esc(t)} ↗</a>`).join("")}</div>`;
   }
   return { html, sunHtml, wire };
 }

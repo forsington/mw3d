@@ -210,18 +210,26 @@ const LIGHT = "pow(10.0, -0.4 * M) * 100.0";
  *  star's light is its own times its page's weight. */
 export function pagedSplat(code: string) {
   code = swap(code, STARS_AT, STARS_AT + PAGED, 1);
+  // t is the thread's place in the page list: the tiles dispatch one row of workgroups, pages times 32
   code = swap(code, `
-  let t = id.x + id.y * frame.row;
+fn draw(t: u32) {
   if (t >= frame.count) { return; }
   let i = starRow(t);
   if (i == NO_ROW) { return; }
   let st = stars[i];`, `
-  let e = id.x >> 13u;
-  let k = id.x & 8191u;
+fn draw(t: u32) {
+  let e = t >> 13u;
+  let k = t & 8191u;
   if (k >= pages[e].count) { return; }
   let i = pages[e].row + k;
   let slot = pages[e].start + k;
   let st = stars[slot];`, 1);
+  // in view (#119): every star of a page the cut draws counts, a page fading in or out too, while its weight is above 0
+  code = swap(code, `
+  if (t < frame.drawn) {
+    let s = project(st.pos);`, `
+  if (pages[e].weight > 0.0) {
+    let s = project(st.pos);`, 1);
   return swap(code, LIGHT, LIGHT + " * pages[e].weight", 3);
 }
 /** main.ts's PICK through a page list: it finds the row in tile order, and weighs a star as it is drawn. */

@@ -30,6 +30,7 @@ const B_FAR = 2e5;                          // past this a ray bends by a hundre
 const B_LEAST = 0.002;                      // the row aimed nearest the hole's middle
 const REACH = 16;                           // no gas is drawn farther out than this, in Rs
 const REACH_THICK = 13;                     // and the thick flow no farther out than this
+const REACH_JET = 3000;                     // #101: a jet's light is followed along the bent path out to here; beyond, straight
 const ACROSS = 256;                         // samples along a path
 const LO = 2048;                            // what the coarse 16-bit number left out is stored times this
 
@@ -42,11 +43,14 @@ const fallB = (j: number) => BC / (1 + Math.exp(G0 + j * DL));
 const PASS = Math.ceil(Math.log(B_FAR / E0) / DL) + 1;
 const PASS_NEAR = Math.ceil(Math.log((REACH / Math.sqrt(1 - 1 / REACH) - BC) / E0) / DL) + 1;
 const FALL = Math.floor((Math.log((BC - B_LEAST) / B_LEAST) - G0) / DL) + 1;
-const DOWN = Math.max(PASS_NEAR, FALL);
+// #101: rows of rays that pass within reach of a jet. The picture is as tall as the rays that fall in need anyway, so
+// these rows cost no memory: they were empty before
+const PASS_JET = Math.max(PASS_NEAR, Math.min(FALL, Math.ceil(Math.log((REACH_JET - BC) / E0) / DL) + 1));
+const DOWN = Math.max(PASS_JET, FALL);
 const LINE = Math.max(PASS, FALL);
 
 // what the shader needs to find its way in the two textures
-export const PATHS = { BC, E0, DL, G0, REACH, ACROSS, LO, PASS, PASS_NEAR, FALL, DOWN, LINE };
+export const PATHS = { BC, E0, DL, G0, REACH, REACH_JET, ACROSS, LO, PASS, PASS_NEAR, PASS_JET, FALL, DOWN, LINE };
 
 // ---------- the mathematics ----------
 // Carlson's symmetric elliptic integral of the first kind, by duplication (Carlson 1995, Numerical Algorithms 10, 13)
@@ -185,7 +189,7 @@ export async function bakePaths(rest: () => Promise<void>): Promise<Paths> {
     // from the closest approach out to REACH, on either side
     passing[i * 3 + 1] = R.turn > 1 / REACH ? toTurn(b, R, 1 / REACH) : 0;
     passing[i * 3 + 2] = R.turn > 1 / REACH_THICK ? toTurn(b, R, 1 / REACH_THICK) : 0;
-    if (i >= PASS_NEAR) continue;
+    if (i >= PASS_JET) continue;
     // the path from far away in to its closest approach: the way out again is its mirror image
     const us = new Float64Array(ACROSS), ss = new Float64Array(ACROSS), row = i * ACROSS * 4;
     sampled(b, whole, (k, u, s) => { us[k] = u; ss[k] = s; });
