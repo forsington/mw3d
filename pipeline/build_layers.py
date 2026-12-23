@@ -1563,8 +1563,14 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
                 files0 += r["files"]
                 h = Room.check(" in classify")
                 if k == min(2 * workers, len(todo)) and k < len(todo):    # the first slice says what the whole takes
+                    # its partitions (parts/) and codes per file read, for the files still to read; then the trees,
+                    # which hold each row again as a record, a type byte and a short card, while the partitions stay
+                    # until the end (the tree pass' own Room.ahead checks again with the rows counted)
                     rate = (held(work) - held0) / (files0 - files_before)
-                    Room.ahead(rate * (len(names) - files0), "the rest of the classify pass")
+                    parts_now = held(work / "parts")
+                    parts_all = parts_now * len(names) / files0
+                    trees = 1.1 * parts_all * (STAR.itemsize + 1 + SHORT.itemsize) / PART.itemsize
+                    Room.ahead(rate * (len(names) - files0) + trees, "the rest of the classify pass and both trees")
                 if k % 10 == 0 or k == len(todo):
                     print(f"  {k}/{len(todo)} groups, {files0:,}/{len(names):,} files, {time.time() - t0:.0f} s; "
                           f"{LAYERS.name} holds {h / 1e9:.2f} GB", flush=True)
