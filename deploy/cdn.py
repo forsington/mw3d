@@ -24,7 +24,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 LOOK = ROOT / "data" / "look"
 # the large files; the rest (JSON, cards) stays on the site's own server
 FILES = {"stars.bin": "application/octet-stream", "star-types.bin": "application/octet-stream",
-         "atlas.mp4": "video/mp4", "atlas.webm": "video/webm", "atlas-poster.jpg": "image/jpeg"}
+         "atlas.mp4": "video/mp4", "atlas.webm": "video/webm",
+         "atlas-phone.mp4": "video/mp4", "atlas-phone.webm": "video/webm", "atlas-poster.jpg": "image/jpeg"}
 CACHE = "public, max-age=31536000, immutable"
 
 
