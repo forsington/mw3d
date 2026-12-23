@@ -690,9 +690,11 @@ let certaintyColour = false; // variant D's toggle
 let markersOpen = false;
 const cameraExposure = () => 2500 * Math.pow(1 + len3(cam.pos) / 500, 0.75);
 const EXP_TOP = 3.44; // the owner, twice: the slider stops at 60 % of 60 % of the first range (10^2 to 10^6)
-// following the camera, by distance from the Sun: at the Sun the bottom of the range (10^2) looks best, pulled far out
-// about 10^2.96 (the owner, 2026-12-19); reached at about 15 kpc
-const cameraExposureD = () => Math.min(Math.pow(10, 2.96), 100 * Math.pow(1 + len3(cam.pos) / 500, 0.64));
+// following the camera, by distance from the Sun: at the Sun the bottom of the range (10^2) looks best. It keeps
+// rising all the way out and reaches the slider's top at the farthest the camera may go (the owner, 2026-12-23; it
+// used to stop at 10^2.96). The Galaxy, Top and Side views, 50,000 ly out, sit near 10^3.03
+const cameraExposureD = () =>
+  Math.min(Math.pow(10, EXP_TOP), 100 * Math.pow(1 + len3(cam.pos) / 500, (EXP_TOP - 2) / Math.log10(1 + MAX_FROM_SUN / 500)));
 let markersOn: Record<MarkerKey, boolean> = { ...look.markers };
 let showDials = false;
 let structs: ReturnType<typeof createStructures> | undefined;

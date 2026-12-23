@@ -2,6 +2,12 @@
 
 What changed in each release of the Milky Way Atlas, newest first. Plans for each release are in [`releases/`](releases/).
 
+## 1.3.1 (unreleased)
+
+### Changed
+
+- **Exposure keeps rising as you pull out**, all the way to the top of its slider at the farthest the camera goes. It used to stop rising about 50,000 light-years out.
+
 ## 1.3 (2026-12-23)
 
 ### New
