@@ -43,7 +43,14 @@
 // Slot 0 of the first slab holds the Sun, listed as a page of one star whose row is the one after the last star's.
 
 const params = new URLSearchParams(location.search);
-export const TILES = params.get("stars") === "tiles";
+// Which stars the atlas draws (the owner, 2026-12-23): Light, today's 16.7 million from stars.bin, what every visit opens
+// on; Measured, the tiles' Measured tree; Full, the Measured and the Estimated trees. ?atlas=light|measured|full; without
+// it, ?stars=tiles (and &trees=) still pick the tiles, for development
+export type Atlas = "light" | "measured" | "full";
+const atlasAsked = params.get("atlas");
+export const ATLAS: Atlas = atlasAsked === "measured" || atlasAsked === "full" ? atlasAsked
+  : atlasAsked === null && params.get("stars") === "tiles" ? (params.get("trees")?.split(",").includes("e") ? "full" : "measured") : "light";
+export const TILES = ATLAS !== "light";
 /** Added to /api/card and /api/search: the rows this viewer knows stars by are in tile order. */
 export const ROWS = TILES ? "&rows=tiles" : "";
 
@@ -360,7 +367,7 @@ function heap(size: number) {
 export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow: number) {
   // ---- every tree's tiles and pages, numbered one after another ----
   // the trees drawn: the Measured stars, and those ?trees= names (?trees=v,e); setTree turns one on or off
-  const asked = params.get("trees")?.split(",") ?? ["v"];
+  const asked = params.get("trees")?.split(",") ?? (ATLAS === "full" ? ["v", "e"] : ["v"]);
   const trees = b.trees, on = trees.map((t, i) => asked.includes(t.name) || (i === 0 && !params.has("trees")));
   let nT = 0, nP = 0;
   const tile0 = trees.map((t) => { const x = nT; nT += t.index.tiles.length; return x; });

@@ -7,8 +7,8 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 ### New
 
 - **Two new maps, Metallicity and Age,** from Gaia DR4. Each has its scale, with how many stars are where on it, and the colour and brightness chart in its colours. Drag along the scale, or a box on the chart, to single stars out. Stars without a value are dimmed. Star sheets show both, with the Sun marked; a star's age comes with the range it lies in.
-- **Estimated stars, behind a toggle.** The atlas opens on the Measured stars, placed by their own parallax. A button under the star counter, "Measured + Estimated", adds the Estimated ones, whose parallax alone is too unsure: their distance is Bailer-Jones et al. 2021's estimate, and their card says so and shows the range it may lie in. They are drawn like any other star, and the counter follows the button.
-- **Any star by its Gaia DR4 id,** the new ones included. Searching for an Estimated star turns its layer on.
+- **Light, Measured and Full: a switch under the star counter.** Light, where every visit opens, is today's 16.7 million stars, 255 MB read once. Measured streams 111.7 million stars, each placed by its own parallax, as you fly. Full adds 983 million Estimated ones, whose parallax alone is too unsure: their distance is Bailer-Jones et al. 2021's estimate, and their card says so and shows the range it may lie in. The first time you pick Measured or Full, the atlas says how much it streams. The camera and the star you picked stay as they were, and the counter follows the switch.
+- **Any star by its Gaia DR4 id,** in Measured and Full the new ones included. Searching for an Estimated star offers Full.
 
 ### Changed
 
