@@ -363,7 +363,7 @@ def classify(g, estimate, twin_bias, in_clouds, today, g_limit, member=None):
         for tree in (V, E):
             rows[tree] = part[code[take] == tree]
     code = code | np.where(bright, BRIGHT, 0).astype(np.uint8) | np.where(today > 0, TODAY, 0).astype(np.uint8)
-    return code, rows, dict(by_recipe=by_recipe, bias=bias, member=is_m & (code <= E))
+    return code, rows, dict(by_recipe=by_recipe, bias=bias, member=is_m & ((code & 0x3F) <= E))
 
 
 def _lb(ra, dec):
