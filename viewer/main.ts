@@ -13,8 +13,22 @@ import { clippedPath } from "./clip";
 import { createOverlay, type Op } from "./overlay";
 import { createSpeed } from "./speed";
 import { createCount, TILES_TIP } from "./count";
-// #99: the layers in a sentence each, on the toggle and on a star's card
-const LAYER_TIP = "Measured: stars placed by their own parallax. Estimated: stars whose parallax alone is too unsure, placed at a distance Bailer-Jones et al. 2021 estimated with a model of the galaxy; each card shows the range it may lie in.";
+// The atlas switch's data use (the owner, 2026-12-23), measured on layers-1.4/all in Edge with an empty cache, 1440 x 900:
+// what came in over the first 20 s, by which the view has filled in (Measured 0.59 to 0.65 GB, Full 0.60), and what
+// each move brought in 20 s: flights to Betelgeuse, Deneb, Antares and Polaris, then the Galaxy, Sun and Neighbourhood
+// views (Measured 0.06 to 0.21 GB, Full 0.04 to 0.50, the views the most). The bad case, rounded up: a scripted heavy
+// 10 minutes, a move every 30 s (views, far stars, the Galaxy, flying by hand, maps on for part of it), took 2.1 GB
+// over the wire in Measured and 3.6 GB in Full; the owner's own 24 minutes, 7.1 GB. DATA on the switch's tooltips;
+// NOTE said once, before a first pick
+const DATA = {
+  measured: "About 0.6 GB as it opens, then 0.1 to 0.2 GB a flight.",
+  full: "About 0.6 GB as it opens, then 0.1 to 0.5 GB a flight.",
+};
+const NOTE = {
+  measured: "streams about 0.6 GB as it opens, then 0.1 to 0.2 GB for each flight. A long session of flying around can use 3 GB or more.",
+  full: "streams about 0.6 GB as it opens, then 0.1 to 0.5 GB for each flight. A long session of flying around can use 5 GB or more.",
+};
+// #99: the layers in a sentence each, on a star's card
 const CARD_TIP = {
   m: "Measured: placed by its own parallax. The band is the range its distance lies in with about two chances in three.",
   e: "Estimated: its parallax alone is too unsure, so its distance is Bailer-Jones et al. 2021's estimate. The band is the range it lies in with about two chances in three.",
@@ -27,7 +41,7 @@ import { createMaps } from "./maps";
 import { createBlackHoles } from "./blackhole";
 import { AU_PC, LIGHT_HOUR_AU } from "./ephem";
 import { dataUrl } from "./data";
-import { TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
+import { type Atlas, keepAtlas, TILES, ROWS, TREE_NAMES, openBuild, createPool, pagedSplat, pagedPick, perSlab, starCard, type Slab } from "./tiles";
 import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
 import { kindOf, rangeOf, rangeSvg } from "./range";
@@ -761,7 +775,24 @@ async function main() {
   // #100: ?stars=tiles reads the tiles of the current build, as the cut wants them (tiles.ts)
   const tileBuild = TILES ? await openBuild().catch((e) => { console.error(e); return null; }) : null;
   // the tiles are for today's stars.bin: a build of today's stars has the same count; one of 1.4's two layers says it (#99)
-  if (TILES && (tileBuild?.todayStars ?? tileBuild?.trees[0].index.stars) !== meta.count) { loading.textContent = "The tiles could not be read, or are for other stars."; return; }
+  // streaming that cannot start falls back to Light, and Light is what opens next time
+  if (TILES && (tileBuild?.todayStars ?? tileBuild?.trees[0].index.stars) !== meta.count) {
+    keepAtlas("light");
+    loading.textContent = "The stars to stream could not be read. Opening Light…";
+    const q = new URLSearchParams(location.search); q.delete("atlas"); q.delete("stars"); q.delete("trees"); q.set("enter", "");
+    location.replace(`${location.pathname}?${q.toString().replace(/=(&|$)/g, "$1")}`); return;
+  }
+  if (TILES) {
+    // a GPU lost while streaming reopens on Light; out of memory keeps Light for next time (the page itself goes on)
+    void device.lost.then((info) => {
+      if (info.reason === "destroyed") return;
+      keepAtlas("light");
+      let to = `${location.pathname}?enter`;
+      try { to = addressFor("light"); } catch { /* lost before the view was set up */ }
+      location.replace(to);
+    });
+    device.addEventListener("uncapturederror", (e) => { if ((e as GPUUncapturedErrorEvent).error instanceof GPUOutOfMemoryError) keepAtlas("light"); });
+  }
   // #42: N is what this device holds, the whole file or its brightest prefix (128 MiB-per-binding phones). The tiles'
   // slabs are 128 MiB at most, so every device binds them
   const IN_FILE = meta.count, N = tileBuild ? IN_FILE : starsThatFit(device.limits, IN_FILE);
@@ -1760,16 +1791,77 @@ async function main() {
   const perf = document.getElementById("perf")!, where = document.getElementById("where")!;
   const speedo = createSpeed(where);   // #60
   // #119: the stars in view, from the splat pass, read back four times a second without waiting on the GPU
-  // #99: with the Estimated layer in the build, its toggle sits under the counts, which follow it. Measured is what the
-  // atlas opens on
-  const estimatedOn = () => !!pool?.treesOn.includes("e");
-  function setEstimated(on: boolean) {
-    pool!.setTree("e", on);
-    counter.sync(); updateCertaintyCount();
+  // The atlas switch under the counts (the owner, 2026-12-23): Light, Measured, Full (tiles.ts, ATLAS). The first visit
+  // opens on Light, so a phone on mobile data never streams by accident; later ones on the position last picked. Measured to Full stays
+  // in this page, the Estimated tree's pages coming in beside the Measured ones'. Every other change is a new page: Light
+  // draws stars.bin with none of the streaming engine, and going down from Full frees what the Estimated pages took,
+  // which a pool keeps (its slabs only grow). The camera, the star picked and its open sheet go along in the address
+  let atlasNow: Atlas = !pool ? "light" : pool.treesOn.includes("e") ? "full" : "measured";
+  const hasE = !!pool?.trees.some((t) => t.name === "e");
+  // the counts: the build's when streaming; in Light, which reads no tiles, 1.4's (layers-1.4/all)
+  const measuredStars = tileBuild ? tileBuild.trees[0].index.stars : 111_684_560;
+  const fullStars = tileBuild && hasE ? tileBuild.trees.reduce((n, t) => n + t.index.stars, 0) : 111_684_560 + 983_524_718;
+  const lightMB = Math.round(N * 16 / 2 ** 20);   // as the landing page says it
+  const counter = createCount(pool ? TILES_TIP : undefined, {
+    at: () => atlasNow,
+    tips: {
+      light: `Light: today's ${(meta.count / 1e6).toFixed(1)} million stars, each placed by its own parallax. ${lightMB} MB, read once.`,
+      measured: `Measured: ${(measuredStars / 1e6).toFixed(1)} million stars placed by their own parallax, streamed as you fly. ${DATA.measured}`,
+      full: `Full: ${(fullStars / 1e9).toFixed(1)} billion stars, the Measured ones and the Estimated ones, whose parallax alone is too unsure and whose distance is Bailer-Jones et al. 2021's estimate. ${DATA.full}`,
+    },
+    notes: { measured: `Measured ${NOTE.measured}`, full: `Full ${NOTE.full}` },
+    pick: pickAtlas,
+  });
+  function pickAtlas(a: Atlas) {
+    if (a === atlasNow) return;
+    keepAtlas(a);   // the next visit opens on it
+    if (pool && atlasNow === "measured" && a === "full" && hasE) {
+      pool.setTree("e", true); atlasNow = "full"; updateCertaintyCount();
+      const q = new URLSearchParams(location.search); q.delete("stars"); q.delete("trees"); q.set("atlas", "full");
+      history.replaceState(null, "", "?" + q.toString().replace(/=(&|$)/g, "$1"));
+      return;
+    }
+    location.replace(addressFor(a));
   }
-  const counter = createCount(pool ? TILES_TIP : undefined, pool && pool.trees.some((t) => t.name === "e") ? {
-    tip: LAYER_TIP, on: estimatedOn, set: setEstimated,
-  } : undefined);
+  /** The address of this view in another position: the camera, the star picked (by its row in stars.bin, or with the
+   *  tiles to the tiles its row in tile order, the same in Measured and Full) and whether its sheet is open. */
+  function addressFor(a: Atlas) {
+    const p = new URLSearchParams(location.search);
+    for (const k of ["stars", "trees", "atlas", "cam", "star", "trow", "sheet"]) p.delete(k);
+    if (a !== "light") p.set("atlas", a);
+    p.set("enter", "");
+    p.set("cam", [...cam.pos, cam.yaw, cam.pitch, cam.fov].map(String).join(","));
+    if (selected) {
+      const fileRow = (selected.rec as { file_row?: number } | null)?.file_row;
+      if (selected.row === SUN_ROW) p.set("star", "sun");
+      else if (!pool) p.set("star", String(selected.row));
+      else if (a !== "light" && pool.treeOf(selected.row) === "v") p.set("trow", String(selected.row));
+      else if (fileRow != null) p.set("star", String(fileRow));   // a star new in 1.4 has none: Light does not have it
+      if (more && (p.has("star") || p.has("trow"))) p.set("sheet", "");
+    }
+    return location.pathname + "?" + p.toString().replace(/=(&|$)/g, "$1");
+  }
+  /** At the start: the camera, star and sheet a change of position carried over (addressFor); then the address keeps
+   *  the position alone. */
+  async function restoreFromAddress() {
+    const p = new URLSearchParams(location.search);
+    const c = p.get("cam")?.split(",").map(Number), star = p.get("star"), trow = p.get("trow"), sheet = p.has("sheet");
+    if (!c && !star && !trow) return;
+    for (const k of ["cam", "star", "trow", "sheet", "enter"]) p.delete(k);
+    const q = p.toString().replace(/=(&|$)/g, "$1");
+    history.replaceState(null, "", q ? "?" + q : location.pathname);
+    const place = () => { if (c?.length === 6 && c.every(Number.isFinite)) { anim = null; flight = null; cam.pos = [c[0], c[1], c[2]]; cam.yaw = c[3]; cam.pitch = c[4]; cam.fov = c[5]; } };
+    place();
+    if (star === "sun") { if (sheet) { more = true; renderCard(); } return; }
+    let row: number | null = null;
+    if (trow && pool) row = Number(trow);
+    else if (star && !pool) row = Number(star);
+    else if (star && pool) row = await fetch(`/api/card?row=${encodeURIComponent(star)}`).then((r) => r.json()).then((r) => r.tile_row ?? null).catch(() => null);
+    if (row === null || !Number.isInteger(row)) { closeCard(); return; }
+    await openRow(row);
+    place();   // openRow turns to the star: the view stays as it was
+    if (sheet && selected?.row === row) { more = true; renderCard(); }
+  }
   const countRead = device.createBuffer({ size: 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
   let countBusy = false, countAt = 0;
   let wasNear: ReturnType<NonNullable<typeof bh>["near"]> = null;
@@ -2776,7 +2868,7 @@ async function main() {
     // #42: a star past the prefix this device holds: show its record and fly there, but it is not drawn
     // #99: with the tiles, a star's row is in tile order and every star of the build is on hand, so a row past N is
     // no star past what this device holds; an Estimated star searched for turns its layer on
-    if (pool) { if (pool.treeOf(h.row) === "e" && !estimatedOn()) setEstimated(true); openRow(h.row, "jump"); return; }
+    if (pool) { if (pool.treeOf(h.row) === "e" && atlasNow !== "full") counter.request("full", () => openRow(h.row, "jump")); else openRow(h.row, "jump"); return; }
     if (h.row >= N) { toast(`${h.label} is fainter than the ${(N / 1e6).toFixed(1)} million stars this device holds, so it is not drawn.`); openRow(h.row, "jump"); return; }
     const to = widenTarget(h.row);
     if (to !== null) animateSlider(to);
@@ -2828,10 +2920,10 @@ async function main() {
     const touch = matchMedia("(hover: none) and (pointer: coarse)").matches;
     const k = (...ks: string[]) => ks.map((x) => `<kbd>${x}</kbd>`).join(" ");
     const rows: [string, string][] = touch
-      ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"]]
+      ? [["One finger", "Turn"], ["Pinch", "Move forward or back"], ["Two fingers", "Slide"], ["Tap", "Pick a star"], ["Double-tap", "Fly to it"], ["Light, Measured, Full", "Which stars, under the count. The atlas opens on the last one picked"]]
       : [["Drag", "Look around, or circle the picked star"], ["Wheel", "Move toward the picked star"], [k("W", "A", "S", "D"), "Fly, with Shift for faster"],
         [k("Q", "E"), "Down and up"], ["Click", "Pick a star"], ["Double-click", "Fly to it"], [k("1") + " to " + k("6"), "The six views"],
-        [k("/"), "Search"], [k("Esc"), "Let go"]];
+        [k("/"), "Search"], [k("Esc"), "Let go"], ["Light, Measured, Full", "Which stars, under the count. The atlas opens on the last one picked"]];
     ctlEl.innerHTML = `<button class="x" title="Close">×</button><h4>Controls</h4>` +
       `<dl>${rows.map(([a, b]) => `<dt>${a}</dt><dd>${b}</dd>`).join("")}</dl>` +
       `<p class="again">Open this again with <b>?</b> in the menu.</p>`;
@@ -2920,7 +3012,7 @@ async function main() {
   setTimeout(buildPlaces, 1500);
 
   (window as any).mw = { get still() { return still; }, get keptTimes() { return keptTimes; }, get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
-    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: (crops?: number[][], cropsOnly = false) => new Promise((r) => { pictureCrops = crops ?? []; pictureOnly = cropsOnly; pictureAsked = r; }), get gpuSeen() { return gpuSeen; }, cpuParts, gpuLog, setTree: (name: string, yes: boolean) => pool?.setTree(name, yes), get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
+    lightSum: () => new Promise((r) => { sumAsked = r; }), picture: (crops?: number[][], cropsOnly = false) => new Promise((r) => { pictureCrops = crops ?? []; pictureOnly = cropsOnly; pictureAsked = r; }), get gpuSeen() { return gpuSeen; }, cpuParts, gpuLog, setTree: (name: string, yes: boolean) => pool?.setTree(name, yes), get opened() { return openedWith; }, get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   // #100: ?flight=check, the scripted flight (with ?stars=tiles): open at the Sun and wait for its cut, then fly to a
   // star about 1,000 pc off, to the Galaxy view, and back. Per leg: late (when the flight ends, how bright the
   // brightest star of a page the cut wants and has not got should show, of 255), fading (the most a star of a page
@@ -2988,6 +3080,7 @@ async function main() {
   }
   go("sun"); anim!.dur = 1; // start just behind the Sun looking at Orion, the Sun dead centre and selected
   selected = { row: SUN_ROW, pos: [0, 0, 0], rec: SUN_REC }; renderCard();
+  void restoreFromAddress();
   requestAnimationFrame(frame);
 }
 
