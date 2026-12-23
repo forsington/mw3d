@@ -129,19 +129,31 @@ export function readIndex(b: ArrayBuffer): Index {
 }
 
 // ---------- the build: which one, its trees and their indexes, and the rows the viewer's own files name ----------
-/** One tree of tiles: its folder (v/ the Measured stars; e/ the Estimated ones, once built) and its index. */
+/** One tree of tiles: its folder (v/ the Measured stars; e/ the Estimated ones) and its index. */
 export type Tree = { name: string; dir: string; index: Index };
+/** What a tree is called on a star's card. */
+export const TREE_NAMES: Record<string, string> = { v: "Measured", e: "Estimated" };
 export type Build = { base: string; trees: Tree[]; types: boolean };
 let build: Promise<Build> | null = null;
-/** The current build (tiles.json) and its index. */
+/** The current build (tiles.json) and the index of every tree it names (trees, v alone when it names none). */
 export function openBuild(): Promise<Build> {
   return build ??= (async () => {
     const t = await (await fetch("/tiles.json", { cache: "no-cache" })).json();
     if (!/^stars-[0-9a-f]{16}$/.test(t.build)) throw new Error("tiles.json names no build");
+    const names: string[] = Array.isArray(t.trees) ? t.trees : ["v"];
+    if (names[0] !== "v" || names.some((n) => !/^[a-z]$/.test(n))) throw new Error(`tiles.json names trees ${names.join(", ")}: the first must be v`);
     const base = `/tiles/${t.build}/`;
-    const res = await fetch(base + "v/index.bin");
-    if (!res.ok) throw new Error(`${base}v/index.bin: HTTP ${res.status}`);
-    return { base, trees: [{ name: "v", dir: base + "v/", index: readIndex(await res.arrayBuffer()) }], types: !!t.star_types };
+    const trees = await Promise.all(names.map(async (name) => {
+      const res = await fetch(base + name + "/index.bin");
+      if (!res.ok) throw new Error(`${base}${name}/index.bin: HTTP ${res.status}`);
+      return { name, dir: base + name + "/", index: readIndex(await res.arrayBuffer()) };
+    }));
+    // a tree's rows follow the one's before it, so a row says which tree, and which star, it is
+    for (let i = 1; i < trees.length; i++) {
+      const was = trees[i - 1].index;
+      if (trees[i].index.firstRow !== was.firstRow + was.stars) throw new Error(`tree ${names[i]} starts at row ${trees[i].index.firstRow}, not after ${names[i - 1]}'s`);
+    }
+    return { base, trees, types: !!t.star_types };
   })();
 }
 /** stars.bin's row -> the row in tile order, for the rows objects.json names (rows.json); undefined for any other. */
@@ -296,7 +308,9 @@ function heap(size: number) {
 
 export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow: number) {
   // ---- every tree's tiles and pages, numbered one after another ----
-  const trees = b.trees, on = trees.map((_, i) => i === 0);   // the Measured stars only, until the selector says
+  // the trees drawn: the Measured stars, and those ?trees= names (?trees=v,e); setTree turns one on or off
+  const asked = params.get("trees")?.split(",") ?? ["v"];
+  const trees = b.trees, on = trees.map((t, i) => asked.includes(t.name) || (i === 0 && !params.has("trees")));
   let nT = 0, nP = 0;
   const tile0 = trees.map((t) => { const x = nT; nT += t.index.tiles.length; return x; });
   const page0 = trees.map((t) => { const x = nP; nP += t.index.pages; return x; });
@@ -306,7 +320,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const tKids: number[][] = [], tPath: string[] = [];
   const tOct = new Uint8Array(nT), tMapBytes = new Uint32Array(nT), tMapCells = new Uint32Array(nT), tScale = new Float32Array(nT), tGrid = new Uint8Array(nT), tBins = new Uint8Array(nT);
   const pTile = new Int32Array(nP), pK = new Int32Array(nP), pCount = new Int32Array(nP), pL = new Float64Array(nP);
-  const pAt = new Float64Array(nP * 3);
+  const pAt = new Float64Array(nP * 3), pageLight = new Float32Array(nP * 8);   // where a page's brightest star is; its light by octant
   const roots: number[] = [];
   trees.forEach((tr, j) => {
     const ix = tr.index;
@@ -322,6 +336,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       const p = page0[j] + k;
       pL[p] = Math.pow(10, -0.4 * ((ix.brightest[k] & 0xffff) / 1000 - 15));
       for (let a = 0; a < 3; a++) pAt[p * 3 + a] = ix.at[k * 3 + a];
+      pageLight.set(ix.pageLight.subarray(k * 8, k * 8 + 8), p * 8);
     }
   });
   const totalStars = trees.reduce((s, t) => s + t.index.stars, 0);
@@ -329,7 +344,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // ---- slabs and slots: slot s is page s & 1023 of slab s >> 10; slot 0 is the Sun's ----
   const slabs: Slab[] = [], lists: ArrayBuffer[] = [], free: number[] = [];
   const more: Record<"stage" | "bake" | "kept", ArrayBuffer[]> = { stage: [], bake: [], kept: [] };
-  const slot = new Int32Array(nP).fill(-1);
+  const slot = new Int32Array(nP).fill(-1), slotPage = new Int32Array(SLABS * SLAB_PAGES).fill(-1);
   const state = new Uint8Array(nP);        // 0 not here, 1 on its way, 2 in its slot
   let typesOn = false, typeBufs: GPUBuffer[] = [];
   const typeBuffer = () => device.createBuffer({ size: SLAB_PAGES * PAGE_STARS, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
@@ -374,13 +389,17 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   }
   /** The pages of the cut from P for a budget of stars, in order, into out, their keys into keys: how many. Every page
    *  of the camera's path is in whatever the budget; no more pages than the slabs can hold, the Sun's slot apart. */
+  let cutReach = 0;
   function cut(P: V3, limit: number, out: Int32Array, keys: Float64Array) {
     H.clear(); cuts++;
-    let pathLeft = 0;
-    for (const t of pathOf(P)) { pathAt[t] = cuts; pathLeft += tPages[t]; }
+    let pathLeft = 0, reach = Infinity;
+    for (const t of pathOf(P)) {
+      pathAt[t] = cuts; pathLeft += tPages[t];
+      for (let a = 0; a < 3; a++) reach = Math.min(reach, tHalf[t] - Math.abs(P[a] - tC[t * 3 + a]));
+    }
     const key = (p: number) => {
       const t = pTile[p];
-      if (d2At[t] !== cuts) { d2At[t] = cuts; d2[t] = Math.max(near2(t, P), NEAR); }
+      if (d2At[t] !== cuts) { d2At[t] = cuts; const n = near2(t, P); d2[t] = Math.max(n, NEAR); if (n > 0) reach = Math.min(reach, Math.sqrt(n)); }
       return pL[p] / d2[t];
     };
     for (const r of roots) if (on[tTree[r]] && tPages[r]) H.push(key(tFirst[r]), tFirst[r]);
@@ -394,25 +413,36 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       if (pK[p] + 1 < tPages[t]) H.push(Math.min(k, key(p + 1)), p + 1);
       else for (const c of tKids[t]) if (tPages[c]) H.push(Math.min(k, key(tFirst[c])), tFirst[c]);
     }
+    cutReach = reach;
     return n;
   }
-  /** Every page in the cut's order from P, with no budget: the order the kept picture fills in. */
-  function orderAll(P: V3) {
-    H.clear(); cuts++;
-    const key = (p: number) => {
+  /** Every page in the cut's order from P, with no budget: the order the kept picture fills in. It is made as far as
+   *  it is wanted, a frame at a time (more(): up to a time), from a heap of its own that is kept between frames. */
+  const FH = heap(nP + 1), fd2 = new Float64Array(nT), fd2At = new Uint32Array(nT);
+  let fillCuts = 0;
+  function orderFrom(P: V3) {
+    FH.clear(); fillCuts++;
+    const at = new Int32Array(nP), key = (p: number) => {
       const t = pTile[p];
-      if (d2At[t] !== cuts) { d2At[t] = cuts; d2[t] = Math.max(near2(t, P), NEAR); }
-      return pL[p] / d2[t];
+      if (fd2At[t] !== fillCuts) { fd2At[t] = fillCuts; fd2[t] = Math.max(near2(t, P), NEAR); }
+      return pL[p] / fd2[t];
     };
-    for (const r of roots) if (on[tTree[r]] && tPages[r]) H.push(key(tFirst[r]), tFirst[r]);
-    const out: number[] = [];
-    while (H.n) {
-      const k = H.top, p = H.pop(), t = pTile[p];
-      out.push(p);
-      if (pK[p] + 1 < tPages[t]) H.push(Math.min(k, key(p + 1)), p + 1);
-      else for (const c of tKids[t]) if (tPages[c]) H.push(Math.min(k, key(tFirst[c])), tFirst[c]);
-    }
-    return Int32Array.from(out);
+    for (const r of roots) if (on[tTree[r]] && tPages[r]) FH.push(key(tFirst[r]), tFirst[r]);
+    let n = 0;
+    return {
+      get n() { return n; }, at, get done() { return FH.n === 0; },
+      /** More of the order, until it holds want pages or ms have gone. */
+      more(want: number, ms: number) {
+        const t0 = performance.now();
+        while (FH.n && n < want) {
+          const k = FH.top, p = FH.pop(), t = pTile[p];
+          at[n++] = p;
+          if (pK[p] + 1 < tPages[t]) FH.push(Math.min(k, key(p + 1)), p + 1);
+          else for (const c of tKids[t]) if (tPages[c]) FH.push(Math.min(k, key(tFirst[c])), tFirst[c]);
+          if ((n & 255) === 0 && performance.now() - t0 > ms) break;
+        }
+      },
+    };
   }
   const cutP = new Int32Array(nP), cutK = new Float64Array(nP), aheadP = new Int32Array(nP), aheadK = new Float64Array(nP);
   let nCut = 0, nAhead = 0, cutStars = 0, openPages = 0;
@@ -429,204 +459,177 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // frame the page was last wanted for the picture. The cut may list a baked page, at its weight times what the picture
   // does not show of it (1 - a), so it is never counted twice
   const staged = new Uint8Array(nP), baked = new Uint8Array(nP), fillWant = new Uint32Array(nP), rebaked = new Uint8Array(nP);
-  let fillOrder = new Int32Array(0), fillFrom: V3 | null = null, keepA = 0, nStaged = 0, nBaked = 0, bakedStars = 0;
-  // the batch fading in toward the picture: its pages, its weight (ws), its brightest star's brightness, the frame it began
-  // sGPU: the weight the maps take its part off at; sHold: baked, and its tiles' parts not yet the picture's (the maps
-  // then take it off in full)
-  let batch: number[] = [], ws = 0, batchB = 0, batchCell = 0, batchFrame = 0, sGPU = 0, sHold = false;
-  // tiles whose parts (S, K) changed while the weight they are drawn at is nothing: worked out a few a frame
-  const lazy = new Uint8Array(nT);
+  let fill: ReturnType<typeof orderFrom> | null = null, fillFrom: V3 | null = null, fillStart = 0, keepA = 0, nStaged = 0, nBaked = 0, bakedStars = 0;
+  let fillFacing: V3 | null = null;
+  const bakedList: number[] = [];           // the baked pages
+  // the batch fading in toward the picture: its pages, its weight (ws), its brightest star's brightness and its
+  // brightest cell's (batchCell), the frame it began
+  let batch: number[] = [], ws = 0, batchB = 0, batchCell = 0, batchFrame = 0;
   let restBytes = 0, visitBytes = 0, keepComplete = false, rebakeLeft = 0, rebaking = false;
   const visited = new Uint8Array(nP);      // fetched once this visit: costs nothing more from the visit's limit
   let bakeNow: number[] = [];
+  // a count of what can change the picture's wants: pages coming and going, the cut, the weights. A scan of the order
+  // that wanted nothing is not made again until it changes
+  let changes = 0, quietAt = -1;
   /** A page's weight as drawn by the lists: a baked page the cut lists shows what the picture does not. */
   const ew = (p: number) => baked[p] ? w[p] * (1 - keepA) : w[p];
 
   // ---- the light maps (build_tiles.py, MAP) ----
-  // A tile's map, once its first page has brought it, stays here: cell numbers (rising), the light by bin, the light's
-  // place. Each page in brings its own stars' light by cell and bin (sums), to take off its tile's map while it is drawn
-  type TileMap = { n: number; cells: Uint16Array; L: Float32Array; pos: Float32Array; R: Float32Array; T: Float32Array;
-    K: Float32Array | null;             // the kept picture's part of R, by cell and bin: its baked pages' light
-    KT: number; KI: number;             // and the most of it in one cell, and that cell: for the pop as the picture fades
-    S: Float32Array | null; ST: number; SI: number;   // the same for the batch fading in toward the picture
-    up: Int32Array | null;              // each cell's cell in the parent's map (its octant of it), once both are here
-    chunks: number[]; lit: number };     // its GPU chunks; cells with light left
+  // A tile's map, once its first page has brought it, stays here and on the GPU, in one run of cells: each cell's
+  // number, the map's light by bin (the file's half floats), where the light sits, the cell of the parent's map it lies
+  // in, and its tile. The remainder is worked out on the GPU (lightmap.ts), as the map's light at its weight less the
+  // light the drawn stars and the children's maps take off each cell (D). Here only the changes are said: the pages
+  // whose weight changed this frame, whose stars the drawn pass adds to their cells at the new weight less the old, and
+  // the maps whose weight changed, whose cells the children's pass adds to their parent's. D is in fixed point and a
+  // star's share is rounded the same way both times, so a page that comes and goes leaves nothing behind. The kept
+  // picture's pages go the same way into a part of their own (Dk), taken off where the picture covers the cell. So the
+  // work here grows with the pages and maps that change, not with the cells or the tiles there are.
+  type TileMap = { n: number; cells: Uint16Array; L: Float32Array; pos: Float32Array; base: number; rec: ArrayBuffer; up: boolean };
   const maps: (TileMap | null)[] = new Array(nT).fill(null);
-  type Sums = { keys: Int32Array; light: Float32Array; at: Int32Array | null };   // key: cell * bins + bin; at: its place in R
-  const sums: (Sums | null)[] = new Array(nP).fill(null);
-  const mw = new Float32Array(nT), mwWas = new Float32Array(nT);   // a map's weight: its tile's first page's, while that is drawn
-  const dirty = new Uint8Array(nT);
-  let scratch = new Float64Array(0);
+  const mapped: number[] = [];             // tiles with a map, in tile order (a parent before its children)
+  const mw = new Float32Array(nT), mwWas = new Float32Array(nT);   // a map's weight
+  const dW = new Float32Array(nP), dK = new Uint8Array(nP), dM = new Float32Array(nT);   // the weights D and Dk hold
+  const dAt = new Uint32Array(nP);         // the frame a page's weight in D last changed: its slot is not reused then
   const half = (h: number) => {   // an IEEE half float
     const e = (h >> 10) & 31, m = h & 1023, s = h & 32768 ? -1 : 1;
     return e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
   };
+  const CELL = 48;                         // pos, number; the light's 8 half floats; up, tile; 0, 0
+  // a cell's D and Dk by bin, as shares of the bin's light (2^22 its whole, lightmap.ts), then its light as last
+  // shown and the frame it was (the maps' pop)
+  const ACC = 80;
+  let cellCap = 1 << 16, cellUsed = 0, cellVersion = 0;
+  const cellBuffers = (cap: number) => ({
+    cells: device.createBuffer({ size: cap * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
+    acc: device.createBuffer({ size: cap * ACC, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
+  });
+  let cb = cellBuffers(cellCap);
+  /** A run of n cells for a new map, the buffers doubled (and copied) when full. */
+  function allocCells(n: number) {
+    if (cellUsed + n > cellCap) {
+      let cap = cellCap;
+      while (cellUsed + n > cap) cap *= 2;
+      const was = cb, now = cellBuffers(cap), enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(was.cells, 0, now.cells, 0, cellUsed * CELL);
+      enc.copyBufferToBuffer(was.acc, 0, now.acc, 0, cellUsed * ACC);
+      device.queue.submit([enc.finish()]);
+      for (const b of Object.values(was)) b.destroy();
+      cb = now; cellCap = cap; cellVersion++;
+    }
+    const base = cellUsed;
+    cellUsed += n;
+    return base;
+  }
   function readMap(t: number, b: Uint8Array) {
     const n = tMapCells[t], G = tGrid[t], B = tBins[t], v = new DataView(b.buffer, b.byteOffset, tMapBytes[t]);
     const cells = new Uint16Array(n), L = new Float32Array(n * 8), pos = new Float32Array(n * 3);
     const cs = 2 * tHalf[t] / G, lo = [0, 1, 2].map((a) => tC[t * 3 + a] - tHalf[t]);
+    const base = allocCells(n), rec = new ArrayBuffer(n * CELL), rf = new Float32Array(rec), ru = new Uint32Array(rec);
     let h = 6 * n + (6 * n) % 2;
     for (let i = 0; i < n; i++) {
       const c = cells[i] = v.getUint16(2 * i, true), mask = b[2 * n + i], ijk = [Math.floor(c / (G * G)), Math.floor(c / G) % G, c % G];
-      for (let k = 0; k < B; k++) if (mask >> k & 1) { L[i * 8 + k] = half(v.getUint16(h, true)) * tScale[t]; h += 2; }
-      for (let a = 0; a < 3; a++) pos[i * 3 + a] = lo[a] + (ijk[a] + b[3 * n + i * 3 + a] / 255) * cs;
+      const o = i * (CELL / 4), hv = [0, 0, 0, 0, 0, 0, 0, 0];
+      for (let k = 0; k < B; k++) if (mask >> k & 1) { hv[k] = v.getUint16(h, true); L[i * 8 + k] = half(hv[k]) * tScale[t]; h += 2; }
+      for (let a = 0; a < 3; a++) pos[i * 3 + a] = rf[o + a] = lo[a] + (ijk[a] + b[3 * n + i * 3 + a] / 255) * cs;
+      ru[o + 3] = c;
+      for (let k = 0; k < 4; k++) ru[o + 4 + k] = hv[2 * k] | (hv[2 * k + 1] << 16);
+      ru[o + 8] = 0xffffffff; ru[o + 9] = t;
     }
-    maps[t] = { n, cells, L, pos, R: new Float32Array(n * 8), T: new Float32Array(n), K: null, KT: 0, KI: 0, S: null, ST: 0, SI: 0, up: null, chunks: [], lit: 0 };
-    dirty[t] = 1;
-  }
-  /** A page's stars' light by cell and bin of its tile's map, from its records. */
-  function sumPage(p: number, rec: Uint8Array) {
-    const t = pTile[p], G = tGrid[t], B = tBins[t], n = pCount[p], v = new DataView(rec.buffer, rec.byteOffset, n * 16);
-    if (scratch.length < G * G * G * B) scratch = new Float64Array(G * G * G * B);
-    const cs = 2 * tHalf[t] / G, lo = [0, 1, 2].map((a) => tC[t * 3 + a] - tHalf[t]), touched = new Int32Array(n);
-    // a cell holds its upper faces, not its lower, as an octant does (build_tiles.py, cell_of)
-    const cellOf = (x: number, a: number) => Math.min(G - 1, Math.max(0, Math.ceil((x - lo[a]) / cs) - 1));
-    let m = 0;
-    for (let s = 0; s < n; s++) {
-      const o = s * 16, packed = v.getUint32(o + 12, true);
-      const c = (cellOf(v.getFloat32(o, true), 0) * G + cellOf(v.getFloat32(o + 4, true), 1)) * G + cellOf(v.getFloat32(o + 8, true), 2);
-      const key = c * B + ((((packed >>> 16) & 255) * B) >> 8);
-      if (!scratch[key]) touched[m++] = key;
-      scratch[key] += Math.pow(10, -0.4 * ((packed & 0xffff) / 1000 - 15));
-    }
-    const keys = touched.slice(0, m), light = new Float32Array(m);
-    for (let i = 0; i < m; i++) { light[i] = scratch[keys[i]]; scratch[keys[i]] = 0; }
-    sums[p] = { keys, light, at: null };
+    maps[t] = { n, cells, L, pos, base, rec, up: false };
+    addChunks(t);
+    let lo2 = 0, hi2 = mapped.length;
+    while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (mapped[m] < t) lo2 = m + 1; else hi2 = m; }
+    mapped.splice(lo2, 0, t);
+    if (tParent[t] >= 0 && maps[tParent[t]]) placeUp(t);
+    else device.queue.writeBuffer(cb.cells, base * CELL, rec);
+    for (const c of tKids[t]) if (maps[c]) placeUp(c);
   }
   const find = (cells: Uint16Array, c: number) => {
     let lo = 0, hi = cells.length - 1;
     while (lo <= hi) { const m = (lo + hi) >> 1; if (cells[m] < c) lo = m + 1; else if (cells[m] > c) hi = m - 1; else return m; }
     return -1;
   };
-  /** Where a page's sums go in its tile's map's cells. */
-  function placeSums(p: number, M: TileMap) {
-    const S = sums[p]!, B = tBins[pTile[p]];
-    if (S.at) return S.at;
-    S.at = new Int32Array(S.keys.length);
-    for (let i = 0; i < S.keys.length; i++) {
-      const c = find(M.cells, Math.floor(S.keys[i] / B));
-      if (c < 0) throw new Error(`tile ${tPath[pTile[p]]}: a star in a cell its map does not have`);
-      S.at[i] = c * 8 + S.keys[i] % B;
-    }
-    return S.at;
-  }
   /** Each cell of a child's map: the cell of its parent's map it lies in (an even grid: each is in one octant). */
-  function placeUp(c: number, M: TileMap) {
-    if (M.up) return M.up;
-    const P = maps[tParent[c]]!, G = tGrid[c], g = G / 2, oct = tOct[c];
+  function placeUp(c: number) {
+    const M = maps[c]!, P = maps[tParent[c]]!, G = tGrid[c], g = G / 2, oct = tOct[c], ru = new Uint32Array(M.rec);
     const off = [oct & 1 ? g : 0, oct & 2 ? g : 0, oct & 4 ? g : 0];
-    M.up = new Int32Array(M.n);
     for (let j = 0; j < M.n; j++) {
       const id = M.cells[j], x = Math.floor(id / (G * G)), y = Math.floor(id / G) % G, z = id % G;
       const q = find(P.cells, ((off[0] + (x >> 1)) * G + off[1] + (y >> 1)) * G + off[2] + (z >> 1));
       if (q < 0) throw new Error(`tile ${tPath[c]}: light where its parent's map has none`);
-      M.up[j] = q;
+      ru[j * (CELL / 4) + 8] = P.base + q;
     }
-    return M.up;
+    M.up = true;
+    device.queue.writeBuffer(cb.cells, M.base * CELL, M.rec);
   }
-  /** A tile's remainder: its map at its weight, less its drawn pages' light at theirs, less what its children in show
-   *  at theirs. Below the map's rounding it is nothing. The baked pages' light is in R, and also in K: lightmap.ts
-   *  takes K off where the picture covers the cell, so R less K is the remainder with the picture in full. */
-  function remainder(t: number) {
-    const M = maps[t]!, m = mw[t], R = M.R, L = M.L;
-    for (let i = 0; i < R.length; i++) R[i] = m * L[i];
-    let K: Float32Array | null = null, S: Float32Array | null = null;
-    for (let p = tFirst[t]; p < tFirst[t] + tPages[t]; p++) {
-      if (!sums[p]) continue;
-      if (baked[p]) {
-        const at = placeSums(p, M), light = sums[p]!.light;
-        K ??= M.K && M.K.length === R.length ? M.K.fill(0) : new Float32Array(R.length);
-        for (let i = 0; i < at.length; i++) K[at[i]] += light[i];
-      } else if (staged[p]) {
-        const at = placeSums(p, M), light = sums[p]!.light;
-        S ??= M.S && M.S.length === R.length ? M.S.fill(0) : new Float32Array(R.length);
-        for (let i = 0; i < at.length; i++) S[at[i]] += light[i];
+  // ---- this frame's changes for the GPU: the pages whose weight in D or Dk changed (the drawn pass, one list a slab),
+  // and the maps whose weight in their parent's cells changed (the children's pass, one entry a chunk of cells) ----
+  const DELTA = 64, KID = 32, ONE = 2 ** 22;
+  let deltaData: ArrayBuffer[] = [], deltaN: number[] = [], deltaBufs: GPUBuffer[] = [];
+  let kidData = new ArrayBuffer(1024 * KID), kidN = 0, kidBuf = device.createBuffer({ size: 1024 * KID, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  let dropK = false;                       // the picture is gone: Dk is cleared
+  function addDelta(p: number, wo: number, wn: number, ko: number, kn: number) {
+    const t = pTile[p], M = maps[t]!, s = slot[p], k = s >> 10;
+    while (deltaData.length <= k) { deltaData.push(new ArrayBuffer(64 * DELTA)); deltaN.push(0); deltaBufs.push(device.createBuffer({ size: 64 * DELTA, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })); cellVersion++; }
+    if ((deltaN[k] + 1) * DELTA > deltaData[k].byteLength) {
+      const was = deltaData[k]; deltaData[k] = new ArrayBuffer(was.byteLength * 2); new Uint8Array(deltaData[k]).set(new Uint8Array(was));
+      deltaBufs[k].destroy(); deltaBufs[k] = device.createBuffer({ size: deltaData[k].byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
+    }
+    const o = deltaN[k]++ * (DELTA / 4), u = new Uint32Array(deltaData[k]), f = new Float32Array(deltaData[k]), cs = 2 * tHalf[t] / tGrid[t];
+    u[o] = (s & (SLAB_PAGES - 1)) * PAGE_STARS; u[o + 1] = pCount[p]; u[o + 2] = M.base; u[o + 3] = M.n;
+    f[o + 4] = tC[t * 3] - tHalf[t]; f[o + 5] = tC[t * 3 + 1] - tHalf[t]; f[o + 6] = tC[t * 3 + 2] - tHalf[t]; f[o + 7] = cs;
+    u[o + 8] = tGrid[t]; u[o + 9] = tBins[t]; f[o + 10] = 1 / (tScale[t] || 1); u[o + 11] = 0;
+    f[o + 12] = wo; f[o + 13] = wn; f[o + 14] = ko; f[o + 15] = kn;
+    dAt[p] = stamp;
+  }
+  function addKid(t: number, wo: number, wn: number) {
+    const M = maps[t]!;
+    for (let j = 0; j < M.n; j += CHUNK) {
+      if ((kidN + 1) * KID > kidData.byteLength) {
+        const was = kidData; kidData = new ArrayBuffer(was.byteLength * 2); new Uint8Array(kidData).set(new Uint8Array(was));
+        kidBuf.destroy(); kidBuf = device.createBuffer({ size: kidData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
       }
-      const wp = listed[p] ? ew(p) : 0;
-      if (!(wp > 0)) continue;
-      const at = placeSums(p, M), light = sums[p]!.light;
-      for (let i = 0; i < at.length; i++) R[at[i]] -= wp * light[i];
+      const o = kidN++ * (KID / 4), u = new Uint32Array(kidData), f = new Float32Array(kidData);
+      u[o] = M.base + j; u[o + 1] = Math.min(CHUNK, M.n - j); f[o + 2] = (tScale[t] || 1) / (tScale[tParent[t]] || 1); u[o + 3] = 0;
+      f[o + 4] = wo; f[o + 5] = wn; u[o + 6] = 0; u[o + 7] = 0;
     }
-    for (const c of tKids[t]) {
-      const C = maps[c];
-      if (!C || !(mw[c] > 0)) continue;
-      const up = placeUp(c, C), mc = mw[c], Lc = C.L;
-      for (let j = 0; j < C.n; j++) { const a = up[j] * 8, b = j * 8; for (let k = 0; k < 8; k++) R[a + k] -= mc * Lc[b + k]; }
-    }
-    let lit = 0, KT = 0, ST = 0;
-    for (let i = 0; i < M.n; i++) {
-      let T = 0, kt = 0, st = 0;
-      for (let k = i * 8; k < i * 8 + 8; k++) {
-        const r = ROUNDING * m * L[k];
-        if (!(R[k] > r)) R[k] = 0;
-        // the batch's part, then the picture's, of what is left: with both in full, what they leave below the rounding
-        // is nothing (the picture's part takes it)
-        if (S) { S[k] = Math.min(S[k], R[k]); st += S[k]; }
-        if (K) { const left = R[k] - (S ? S[k] : 0); K[k] = left - K[k] > r ? K[k] : left; kt += K[k]; }
-        else if (S && R[k] - S[k] <= r) { S[k] = R[k]; }
-        T += R[k];
-      }
-      if (T > 0) lit++;
-      M.T[i] = T;
-      if (kt > KT) { KT = kt; M.KI = i; }
-      if (st > ST) { ST = st; M.SI = i; }
-    }
-    M.lit = lit; M.K = K; M.KT = KT; M.S = S; M.ST = ST;
   }
-
-  // ---- the maps' cells on the GPU (lightmap.ts draws them): chunks of CHUNK cells, each 80 bytes: the light's place,
-  // the cell's number, its remainder by bin, and the kept picture's part of it and its batch's, by bin as half floats.
-  // A tile with light left holds chunks; the frame's list names them ----
-  const CELL = 80;
-  const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
-  const toHalf = (x: number) => {   // an IEEE half float, rounded to nearest; x >= 0
-    f32[0] = x; const b = u32[0], e = ((b >>> 23) & 255) - 127 + 15, m = b & 0x7fffff;
-    if (e >= 31) return 0x7bff;
-    if (e <= 0) return e < -10 ? 0 : Math.round((m | 0x800000) / 2 ** (14 - e));
-    const h = (e << 10) | (m >> 13), r = m & 0x1fff;
-    return r > 0x1000 || (r === 0x1000 && (h & 1)) ? h + 1 : h;
-  };
-  let cellBuf = device.createBuffer({ size: 512 * CHUNK * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-  let chunkCap = 512, cellVersion = 0;
-  const freeChunks: number[] = [];
-  for (let k = chunkCap - 1; k >= 0; k--) freeChunks.push(k);
-  let chunkList = device.createBuffer({ size: 1024 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-  let chunkData = new ArrayBuffer(1024 * 32), chunksInView = 0, chunksAll = 0;
-  function takeChunk() {
-    if (!freeChunks.length) {
-      const was = cellBuf, cap = chunkCap * 2;
-      cellBuf = device.createBuffer({ size: cap * CHUNK * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-      const enc = device.createCommandEncoder();
-      enc.copyBufferToBuffer(was, 0, cellBuf, 0, was.size);
-      device.queue.submit([enc.finish()]);
-      was.destroy();
-      for (let k = cap - 1; k >= chunkCap; k--) freeChunks.push(k);
-      chunkCap = cap; cellVersion++;
+  // ---- the maps' chunks: each map's, written once as it comes (where its cells are, its cube, its scale); and the
+  // frame's list of them with their map's weight, of tiles in view first, then the rest ----
+  const CHUNK_BYTES = 48, ORDER = 8;
+  const chunk0 = new Int32Array(nT);       // a map's first chunk
+  let chunkCap = 4096, chunkUsed = 0;
+  let chunkRecs = device.createBuffer({ size: chunkCap * CHUNK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  function addChunks(t: number) {
+    const M = maps[t]!, n = Math.ceil(M.n / CHUNK);
+    if (chunkUsed + n > chunkCap) {
+      let cap = chunkCap; while (chunkUsed + n > cap) cap *= 2;
+      const now = device.createBuffer({ size: cap * CHUNK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+      const enc = device.createCommandEncoder(); enc.copyBufferToBuffer(chunkRecs, 0, now, 0, chunkUsed * CHUNK_BYTES); device.queue.submit([enc.finish()]);
+      chunkRecs.destroy(); chunkRecs = now; chunkCap = cap; cellVersion++;
     }
-    return freeChunks.pop()!;
-  }
-  function sendCells(t: number) {
-    const M = maps[t]!, need = M.lit ? Math.ceil(M.n / CHUNK) : 0;
-    while (M.chunks.length > need) freeChunks.push(M.chunks.pop()!);
-    while (M.chunks.length < need) M.chunks.push(takeChunk());
-    if (!need) return;
-    const b = new ArrayBuffer(M.n * CELL), f = new Float32Array(b), u = new Uint32Array(b), K = M.K, S = M.S, sc = tScale[t] || 1;
-    for (let i = 0; i < M.n; i++) {
-      const o = i * 20;
-      f[o] = M.pos[i * 3]; f[o + 1] = M.pos[i * 3 + 1]; f[o + 2] = M.pos[i * 3 + 2]; u[o + 3] = M.cells[i];
-      for (let k = 0; k < 8; k++) f[o + 4 + k] = M.R[i * 8 + k];
-      // in the map's own scale (its half floats are value / scale), which the chunk carries
-      if (K) for (let k = 0; k < 4; k++) u[o + 12 + k] = toHalf(K[i * 8 + 2 * k] / sc) | (toHalf(K[i * 8 + 2 * k + 1] / sc) << 16);
-      if (S) for (let k = 0; k < 4; k++) u[o + 16 + k] = toHalf(S[i * 8 + 2 * k] / sc) | (toHalf(S[i * 8 + 2 * k + 1] / sc) << 16);
+    const rec = new ArrayBuffer(n * CHUNK_BYTES), cu = new Uint32Array(rec), cf = new Float32Array(rec), cs = 2 * tHalf[t] / tGrid[t];
+    for (let j = 0, i = 0; j < M.n; j += CHUNK, i++) {
+      const o = i * (CHUNK_BYTES / 4);
+      cu[o] = M.base + j; cu[o + 1] = Math.min(CHUNK, M.n - j); cf[o + 2] = cs; cu[o + 3] = tGrid[t];
+      cf[o + 4] = tC[t * 3] - tHalf[t]; cf[o + 5] = tC[t * 3 + 1] - tHalf[t]; cf[o + 6] = tC[t * 3 + 2] - tHalf[t]; cf[o + 7] = tScale[t] || 1;
     }
-    M.chunks.forEach((c, k) => device.queue.writeBuffer(cellBuf, c * CHUNK * CELL, b, k * CHUNK * CELL, Math.min(CHUNK, M.n - k * CHUNK) * CELL));
+    device.queue.writeBuffer(chunkRecs, chunkUsed * CHUNK_BYTES, rec);
+    chunk0[t] = chunkUsed; chunkUsed += n;
   }
+  let chunkList = device.createBuffer({ size: 4096 * ORDER, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  let chunkData = new ArrayBuffer(4096 * ORDER), chunksInView = 0, chunksAll = 0;
+  // the maps' pop and the camera's cell, from the GPU (lightmap.ts): read back a frame or two late
+  let insideShare = 0, litCells = 0;
 
   // ---- the numbers of the scripted flight and the checks ----
   let C = curve(2), mapCells = 0, pathTiles: number[] = [], pathStars = 0;
   let pop = 0, popAt = "", popEver = 0;
   const stats = { bytes: 0, requests: 0, typeBytes: 0, cpuMs: 0, dropped: 0 };
-  const cpuLog: number[] = [];   // the update's time of recent frames, ms   // dropped: requests given up for more urgent ones
+  const cpuLog: number[] = [];
+  // and its parts: the cut, the weights, the kept picture's pages, the maps' remainders, the lists, fetching
+  const partLog: number[][] = [];
+  // dropped: requests given up for more urgent ones
 
   // ---- fetching ----
   let inflight = 0, lineFree = 0, failures = 0, asking: Promise<void> | null = null;
@@ -666,14 +669,18 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     if (!free.length && !grow()) {
       if (!evictable) {
         evictable = [];
-        for (let p = 0; p < nP; p++) if (state[p] === 2 && !listed[p] && wanted[p] !== stamp && wantedAhead[p] !== stamp && fillWant[p] !== stamp) evictable.push(p);
+        // over the slots, not the pages: a page whose weight in the maps changed this frame keeps its slot (the drawn
+        // pass reads its stars), and one still in D keeps it too
+        for (let q = 0; q < slotPage.length; q++) {
+          const p = slotPage[q];
+          if (p >= 0 && state[p] === 2 && !listed[p] && !staged[p] && wanted[p] !== stamp && wantedAhead[p] !== stamp && fillWant[p] !== stamp && dW[p] === 0 && dAt[p] !== stamp) evictable.push(p);
+        }
         const k = (p: number) => pL[p] / Math.max(near2(pTile[p], P), NEAR);
         evictable.sort((a, c) => k(c) - k(a));   // the least wanted last
       }
       const p = evictable.pop();
       if (p === undefined) return -1;
-      free.push(slot[p]); slot[p] = -1; state[p] = 0; resident -= pCount[p];
-      if (!baked[p]) sums[p] = null;   // a baked page's light stays counted in its tile's map
+      free.push(slot[p]); slotPage[slot[p]] = -1; slot[p] = -1; state[p] = 0; resident -= pCount[p]; changes++;
     }
     return free.pop()!;
   }
@@ -707,14 +714,14 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
           const recs = rec.subarray(b, b + pCount[p] * 16);
           device.queue.writeBuffer(slabs[s >> 10].stars, (s & (SLAB_PAGES - 1)) * PAGE_STARS * 16, recs);
           if (ty) writeTypes(p, ty, at);
-          sumPage(p, recs);
-          state[p] = 2; resident += pCount[p];
+          state[p] = 2; resident += pCount[p]; slotPage[s] = p; changes++;
           if (!counted[p]) { counted[p] = 1; took(recs, tRow[t] + k * PAGE_STARS); }
         }
       });
       failures = 0;
     } catch (e) {
       for (; k <= k1; k++) { const p = tFirst[t] + k; free.push(slot[p]); slot[p] = -1; state[p] = 0; }   // those not in
+      changes++;
       if (r.stop.signal.aborted) { stats.dropped++; return; }
       console.error(e);
       retryAt[t] = performance.now() + 1000 * 2 ** Math.min(failures, 5);
@@ -737,7 +744,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       if (i < nCut && (j >= nAhead || cutK[i] >= aheadK[j])) return cutP[i++];
       if (j < nAhead) return aheadP[j++];
       // then the kept picture's, in its order (it starts once the atlas is open)
-      while (f < fillOrder.length) { const p = fillOrder[f++]; if (fillWant[p] === stamp) return p; }
+      if (fill) while (f < fill.n) { const p = fill.at[f++]; if (fillWant[p] === stamp) return p; }
       return -1;
     };
     // a page that comes soon in either order (see RUN and WINDOW) goes in one request with the page before it in its
@@ -798,18 +805,15 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     return pL[p] * 100 / Math.max(x * x + y * y + z * z, 1e-12) * exposure;
   };
   const show = (u: number) => C.at[cell(u)];
-  /** How bright, on one of its pixels, the cell with the most of a part (the picture's, K, or its batch's, S) is from
-   *  P: what shows as that part goes to or from the maps. */
-  function partBrightest(kind: "K" | "S", P: V3, exposure: number, fpx: number) {
+  /** How bright, on one of its pixels, the brightest a batch's pages can make a cell of their tiles' maps from P: what
+   *  shows as the batch's light goes from the maps to its stars. From the index (a page's light), so at most that. */
+  function batchBrightest(pages: number[], P: V3, exposure: number, fpx: number) {
     let b = 0;
-    for (let t = 0; t < nT; t++) {
-      const M = maps[t];
-      if (!M) continue;
-      const T = kind === "K" ? M.KT : M.ST, i = kind === "K" ? M.KI : M.SI;
-      if (!(T > 0)) continue;
-      const x = M.pos[i * 3] - P[0], y = M.pos[i * 3 + 1] - P[1], z = M.pos[i * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
+    for (const p of pages) {
+      const t = pTile[p], x = pAt[p * 3] - P[0], y = pAt[p * 3 + 1] - P[1], z = pAt[p * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
+      let l = 0; for (let k = 0; k < 8; k++) l += pageLight[p * 8 + k];
       const px = Math.max(2, 2 * tHalf[t] / tGrid[t] * fpx / Math.sqrt(d2)) ** 2;
-      b = Math.max(b, T * 100 / d2 * exposure / px);
+      b = Math.max(b, l * 100 / d2 * exposure / px);
     }
     return b;
   }
@@ -824,18 +828,33 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     return left < to ? 1 : 1 - left;
   }
   const vis = new Int32Array(nT);   // +frame: the tile was found in view that frame, -frame: out of it
+  let cutFrom: V3 | null = null, cutLimit = -1, cutOn = "", aheadFrom: V3 | null = null;
+  // The cut is made again only when the camera has moved far enough to change it: a tile's key goes as 1 / d^2, so a move
+  // of under CUT_MOVE of the distance to the nearest cube the cut looked at (or to the faces of those round the camera)
+  // changes no key by more than about 2 CUT_MOVE, which can move a page by no more than that across the budget's edge
+  const CUT_MOVE = 0.002;
+  let reachAt = 0;
   function update(v: View) {
     const t0 = performance.now();
     if (C.tone !== v.tone) C = curve(v.tone);
     stamp++; evictable = null;
     const P = v.pos, rate = Math.pow(FADE, Math.min(v.dt, 0.1) * 60);
-    nCut = cut(P, v.limit, cutP, cutK);
+    // the cut, made again only when the camera has moved, the budget changed or a tree was turned on or off
+    const onKey = on.join();
+    const moved = cutFrom ? Math.hypot(P[0] - cutFrom[0], P[1] - cutFrom[1], P[2] - cutFrom[2]) : Infinity;
+    if (!(moved <= CUT_MOVE * reachAt) || cutLimit !== v.limit || cutOn !== onKey) {
+      nCut = cut(P, v.limit, cutP, cutK); reachAt = cutReach;
+      cutFrom = [...P]; cutLimit = v.limit; cutOn = onKey; changes++;
+      pathTiles = pathOf(P); pathStars = 0;
+      for (const t of pathTiles) pathStars += tCount[t];
+    }
     cutStars = 0;
     for (let k = 0; k < nCut; k++) { wanted[cutP[k]] = stamp; rank[cutP[k]] = k; cutStars += pCount[cutP[k]]; }
-    pathTiles = pathOf(P); pathStars = 0;
-    for (const t of pathTiles) pathStars += tCount[t];
-    nAhead = v.ahead ? cut(v.ahead, v.limit, aheadP, aheadK) : 0;
+    const A = v.ahead;
+    if (A && !(aheadFrom && aheadFrom[0] === A[0] && aheadFrom[1] === A[1] && aheadFrom[2] === A[2] && cutLimit === v.limit)) { nAhead = cut(A, v.limit, aheadP, aheadK); aheadFrom = [...A]; }
+    else if (!A) { nAhead = 0; aheadFrom = null; }
     for (let k = 0; k < nAhead; k++) { wantedAhead[aheadP[k]] = stamp; rankAhead[aheadP[k]] = k; }
+    const tCut = performance.now();
     // the atlas opens once the first OPEN stars of the cut are all in
     if (!opened) {
       let s = 0, inn = 0, k = 0;
@@ -855,33 +874,35 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       return planes.every((n) => dot(n, rel) >= -R);
     };
     const vis1 = (t: number) => { if (Math.abs(vis[t]) !== stamp) vis[t] = inView(t) ? stamp : -stamp; return vis[t] > 0; };
-    // the maps' weights, in tile order, parents first: toward 1 once a map is here and its parent's is in, never more
-    // than its parent's. A map comes in from 1/64, as a page does
-    mwWas.set(mw);
-    for (let t = 0; t < nT; t++) {
+    // the maps' weights, in tile order, parents first: toward 1 once a map is here, its tree is on and its parent's is
+    // in, never more than its parent's. A map comes in from 1/64, as a page does
+    for (const t of mapped) {
+      mwWas[t] = mw[t];
       const up = tParent[t] < 0 ? 1 : mw[tParent[t]];
-      if (maps[t] && on[tTree[t]] && up > 0) mw[t] = Math.min(up, mw[t] > 0 ? mw[t] * rate : 1 / 64, 1);
+      if (on[tTree[t]] && up > 0) mw[t] = Math.min(up, mw[t] > 0 ? mw[t] * rate : 1 / 64, 1);
       else if (mw[t] > 0) { mw[t] = Math.min(up, mw[t] / rate); if (mw[t] < 1 / 64) mw[t] = 0; }
     }
+    for (const t of mapped) if (mw[t] !== mwWas[t]) { changes++; break; }
     // the kept picture's weight: a baked page the cut lists is drawn at its weight times 1 - a
-    const K = v.keep, aWas = keepA;
+    const K = v.keep;
     if (K.drop && nBaked) {
-      for (let p = 0; p < nP; p++) if (baked[p]) { baked[p] = 0; if (listed[p]) dirty[pTile[p]] = 1; else lazy[pTile[p]] = 1; }
-      nBaked = 0; bakedStars = 0; restBytes = 0; fillOrder = new Int32Array(0); fillFrom = null; keepComplete = false;
+      for (const p of bakedList) { baked[p] = 0; dK[p] = 0; }   // Dk is cleared whole (lightmap.ts)
+      bakedList.length = 0; nBaked = 0; bakedStars = 0; restBytes = 0; fill = null; fillFrom = null; keepComplete = false;
+      dropK = true; changes++;
     }
     keepA = nBaked ? K.a : 0;
     // weights: up toward 1 while wanted and in, down and out when not. A page comes in and goes out where its brightest
     // star shows as one step at most, and at 1/64 at most, so a page of stars too faint to see one by one, which may
     // still show as glow together, comes and goes gradually too
-    const next: number[] = [];
+    const next: number[] = [], left: number[] = [], fresh: number[] = [];   // next stays in page order, as drawnList is
     let popNow = 0, popWhy = "";
     for (const p of drawnList) {
       wWas[p] = w[p];
-      if (wanted[p] === stamp && state[p] === 2) { w[p] = Math.min(1, w[p] * rate); next.push(p); continue; }
+      if (wanted[p] === stamp && state[p] === 2 && on[tTree[pTile[p]]]) { w[p] = Math.min(1, w[p] * rate); next.push(p); continue; }
       w[p] /= rate;
       const b = bOf(p, P, v.exposure);
       if (w[p] > Math.min(1 / 64, C.one / b) && w[p] > 1e-12) { next.push(p); continue; }
-      listed[p] = 0; dirty[pTile[p]] = 1;
+      listed[p] = 0; left.push(p);
       const v0 = show(Math.log(b * wWas[p] * (baked[p] ? 1 - keepA : 1)));
       if (v0 > popNow) { popNow = v0; popWhy = `page ${p} out`; }
     }
@@ -891,27 +912,27 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       const p = cutP[k];
       if (listed[p] || staged[p] || state[p] !== 2 || !(mw[pTile[p]] > 0)) continue;
       const b = bOf(p, P, v.exposure);
-      w[p] = Math.min(1 / 64, C.one / b, mw[pTile[p]]); wWas[p] = 0; listed[p] = 1; next.push(p);
+      w[p] = Math.min(1 / 64, C.one / b, mw[pTile[p]]); wWas[p] = 0; listed[p] = 1; fresh.push(p);
       const v0 = show(Math.log(b * ew(p)));
       if (v0 > popNow) { popNow = v0; popWhy = `page ${p} in`; }
     }
+    if (left.length || fresh.length) changes++;
+    const tWeights = performance.now();
     // ---- the kept picture: past the cut, of tiles in view, brightest first (the cut's order with no budget) ----
-    // Its pages come in batches that fade in together, at one weight (ws): the maps take the batch's light off on the
-    // GPU, cell by cell (its part of each cell, S), so a fading batch costs nothing here. A batch begins once its tiles'
-    // parts are worked out (a few tiles a frame, while its weight is nothing), and in full it is baked
+    // Its pages come in batches that fade in together, at one weight (ws), and in full are baked: drawn once more into
+    // the picture, and moved in the maps from D to Dk
     bakeNow = [];
-    const lazyLeft = () => { for (let t = 0; t < nT; t++) if (lazy[t]) return true; return false; };
-    if (batch.length && K.fill && batchFrame && !lazyLeft()) {
-      const fpx = v.H / (2 * v.tanY);
+    const fpx = v.H / (2 * v.tanY), released: number[] = [];
+    if (batch.length && K.fill && batchFrame) {
       if (!(ws > 0)) {
-        batchCell = partBrightest("S", P, v.exposure, fpx);
+        batchCell = batchBrightest(batch, P, v.exposure, fpx);
         ws = Math.min(1 / 64, batchB > 0 ? C.one / batchB : 1);
         const v0 = show(Math.log(batchB * ws));
         if (v0 > popNow) { popNow = v0; popWhy = "a batch of the kept picture in"; }
       } else ws = ease(ws, true, rate, 0, Math.min(1 / 64, batchCell > 0 ? C.one / batchCell : 1));
       if (ws >= 1) {   // baked: drawn into the picture this frame, and no longer the batch's
-        for (const p of batch) { staged[p] = 0; baked[p] = 1; nBaked++; bakedStars += pCount[p]; bakeNow.push(p); lazy[pTile[p]] = 1; }
-        batch = []; ws = 0; batchFrame = 0; sHold = true;
+        for (const p of batch) { staged[p] = 0; baked[p] = 1; bakedList.push(p); nBaked++; bakedStars += pCount[p]; bakeNow.push(p); released.push(p); }
+        batch = []; ws = 0; batchFrame = 0; changes++;
       }
     } else if (batch.length && !K.fill) {   // turned or moved: the batch fades out, and is let go of at nothing
       const floor = Math.min(1 / 64, batchB > 0 ? C.one / batchB : 1);
@@ -919,124 +940,128 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       if (ws < floor) {
         const v0 = ws > 0 ? show(Math.log(batchB * ws)) : 0;
         if (v0 > popNow) { popNow = v0; popWhy = "a batch of the kept picture out"; }
-        for (const p of batch) { staged[p] = 0; lazy[pTile[p]] = 1; }
-        batch = []; ws = 0; batchFrame = 0;
+        for (const p of batch) { staged[p] = 0; released.push(p); }
+        batch = []; ws = 0; batchFrame = 0; changes++;
       }
     }
     if (K.fill) {
-      if (!fillFrom || fillFrom[0] !== P[0] || fillFrom[1] !== P[1] || fillFrom[2] !== P[2]) { fillOrder = orderAll(P); fillFrom = [...P]; restBytes = 0; }
-      let pending = 0, done = true, room = batch.length ? 0 : K.allowance;
+      const facingNow = !fillFacing || fillFacing[0] !== v.f[0] || fillFacing[1] !== v.f[1] || fillFacing[2] !== v.f[2];
+      if (!fill || !fillFrom || fillFrom[0] !== P[0] || fillFrom[1] !== P[1] || fillFrom[2] !== P[2]) { fill = orderFrom(P); fillFrom = [...P]; restBytes = 0; fillStart = 0; changes++; }
+      if (facingNow) { fillFacing = [...v.f]; fillStart = 0; changes++; }
+    }
+    if (K.fill && !(changes === quietAt && !batch.length)) {
+      fill = fill!;
+      let pending = 0, done = true, room = batch.length ? 0 : K.allowance, fetchWant = 0, limited = false;
       // the picture's pages are fetched only once every page of the cut is in: they never hold the cut up
       let cutIn = true;
       for (let k = 0; k < nCut && cutIn; k++) if (state[cutP[k]] !== 2) cutIn = false;
       const add: number[] = [];
-      for (let k = 0; k < fillOrder.length; k++) {
-        const p = fillOrder[k], t = pTile[p];
-        if (baked[p] || wanted[p] === stamp || !vis1(t)) continue;
-        if (staged[p]) { fillWant[p] = stamp; done = false; continue; }
+      // pages before fillStart are baked or out of view; the order is made as far as it is read, 1 ms a frame at most
+      let k = fillStart, settledTo = true, quiet = false, any = false;
+      for (;; k++) {
+        if (k >= fill.n) {
+          if (fill.done) { quiet = !any; break; }
+          fill.more(k + 4096, 1);
+          if (k >= fill.n) { done = false; break; }
+        }
+        const p = fill.at[k], t = pTile[p];
+        const skip = baked[p] || !vis1(t);
+        if (skip && settledTo) { fillStart = k + 1; continue; }
+        settledTo = false;
+        if (skip || wanted[p] === stamp) continue;
+        if (staged[p]) { fillWant[p] = stamp; done = false; any = true; continue; }
         if (state[p] !== 2) {
           // to fetch, within the limits: this resting place's, and the visit's for a page not fetched before
           const bytes = pCount[p] * 16 + (pK[p] === 0 ? tMapBytes[t] : 0);
           if (state[p] === 1 || (cutIn && !SAVE_DATA && restBytes + pending + bytes <= KEEP_BYTES && (visited[p] || visitBytes + pending + bytes <= VISIT_BYTES))) {
-            fillWant[p] = stamp; pending += bytes; done = false;
-          }
-          continue;
+            fillWant[p] = stamp; pending += bytes; done = false; fetchWant++; any = true;
+          } else if (cutIn && !SAVE_DATA) limited = true;
+        } else {
+          fillWant[p] = stamp; any = true;
+          if (listed[p] || !(mw[t] >= 1)) { done = false; }               // the cut's still, fading out; or its map comes first
+          else { done = false; if (pCount[p] <= room) { room -= pCount[p]; add.push(p); } }
         }
-        fillWant[p] = stamp;
-        if (listed[p]) { done = false; continue; }               // the cut's still, fading out: the next batch
-        if (!(mw[t] >= 1)) { done = false; continue; }           // its map comes in first
-        done = false;
-        if (pCount[p] > room) continue;
-        room -= pCount[p]; add.push(p);
+        // enough for this frame: the batch is full and the next fetches are known. Past the limits only pages here
+        // can still go in: the rest of the order is read on later frames
+        if (room < PAGE_STARS && (fetchWant >= AT_ONCE * RUN || limited || SAVE_DATA || !cutIn) && k - fillStart > 4096) { done = false; break; }
       }
-      if (add.length) {   // a new batch: its tiles' parts first, then it fades in
+      if (add.length) {   // a new batch: it fades in from the next frame
         batch = add; batchB = 0; batchFrame = stamp;
-        for (const p of add) { staged[p] = 1; lazy[pTile[p]] = 1; batchB = Math.max(batchB, bOf(p, P, v.exposure)); }
+        for (const p of add) { staged[p] = 1; batchB = Math.max(batchB, bOf(p, P, v.exposure)); }
       }
       keepComplete = done;
+      if (quiet && !add.length) quietAt = changes;
     }
     // a picture for a new direction: every baked page drawn into it again, as many a frame as the allowance lets
     if (K.rebake) {
       if (!rebaking) { rebaked.fill(0); rebaking = true; }
       let n = 0;
       rebakeLeft = 0;
-      for (let p = 0; p < nP; p++) {
-        if (!baked[p] || rebaked[p]) continue;
+      for (const p of bakedList) {
+        if (rebaked[p]) continue;
         if (state[p] !== 2) { fillWant[p] = stamp; rebakeLeft++; continue; }
         if (n + pCount[p] > K.allowance && n) { rebakeLeft++; continue; }
         n += pCount[p]; rebaked[p] = 1; bakeNow.push(p);
       }
     } else { rebaking = false; rebakeLeft = 0; }
     nStaged = batch.length;
-    drawnList = next.sort((a, c) => a - c);
+    const tKept = performance.now();
+    // in page order (tile order): the new pages merged in
+    if (fresh.length) {
+      fresh.sort((a, c) => a - c);
+      const all: number[] = new Array(next.length + fresh.length);
+      let i = 0, j = 0, o = 0;
+      while (i < next.length || j < fresh.length) all[o++] = j >= fresh.length || (i < next.length && next[i] < fresh[j]) ? next[i++] : fresh[j++];
+      drawnList = all;
+    } else drawnList = next;
     // no page drawn brighter than its tile's map
     for (const p of drawnList) w[p] = Math.min(w[p], mw[pTile[p]]);
-    // the tiles whose remainder changed: their own map's weight or a page's, or a child's map's; with the picture's
-    // weight, those with a baked page the cut lists
-    for (const p of drawnList) if (w[p] !== wWas[p] || (baked[p] && keepA !== aWas)) dirty[pTile[p]] = 1;
-    for (let t = 0; t < nT; t++) if (mw[t] !== mwWas[t]) { dirty[t] = 1; if (tParent[t] >= 0) dirty[tParent[t]] = 1; }
-    // remainders, and the pop of a map's light: how much a cell's light on its pixels (about a cell wide) changes
-    const fpx = v.H / (2 * v.tanY);
-    if (sHold && !lazyLeft()) sHold = false;
-    const sNow = ws > 0 ? ws : sHold ? 1 : 0;   // the weight the maps take the batch's part off at
-    let cells = 0;
-    for (let t = 0; t < nT; t++) {
-      const M = maps[t];
-      if (!M) continue;
-      if (dirty[t]) {
-        dirty[t] = 0;
-        const before = M.T.slice();
-        if (mw[t] > 0) remainder(t); else { M.R.fill(0); M.T.fill(0); M.lit = 0; M.K = null; M.KT = 0; M.S = null; M.ST = 0; }
-        const cs = 2 * tHalf[t] / tGrid[t];
-        for (let i = 0; i < M.n; i++) {
-          if (M.T[i] === before[i]) continue;
-          const x = M.pos[i * 3] - P[0], y = M.pos[i * 3 + 1] - P[1], z = M.pos[i * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
-          const px = Math.max(2, cs * fpx / Math.sqrt(d2)) ** 2, k = 100 / d2 * v.exposure / px;   // 2: lightmap.ts draws a cell over 2 px at least
-          const v0 = Math.abs(show(Math.log(M.T[i] * k)) - show(Math.log(before[i] * k)));
-          if (v0 > popNow) { popNow = v0; popWhy = `map of tile ${tPath[t].split("/").pop()} cell ${M.cells[i]}`; }
-        }
-        sendCells(t);
-        lazy[t] = 0;
-      }
-      if (M.lit) cells += M.lit;
-      // as the picture's weight changes, its part of the cell with the most of it goes to or from the map's light
-      if (M.K && M.KT > 0 && keepA !== aWas && aWas > 0) {   // from nothing: the picture's first pages, which were drawn already
-        const i = M.KI, x = M.pos[i * 3] - P[0], y = M.pos[i * 3 + 1] - P[1], z = M.pos[i * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
-        const cs = 2 * tHalf[t] / tGrid[t], px = Math.max(2, cs * fpx / Math.sqrt(d2)) ** 2, k = 100 / d2 * v.exposure / px;
-        const v0 = Math.abs(show(Math.log(Math.max(0, M.T[i] - keepA * M.KT) * k)) - show(Math.log(Math.max(0, M.T[i] - aWas * M.KT) * k)));
-        if (v0 > popNow) { popNow = v0; popWhy = `kept picture's light back to the map of tile ${tPath[t].split("/").pop()}`; }
-      }
-      if (M.S && M.ST > 0 && sNow !== sGPU) {   // and the batch's, as it fades (baked, it stays off until the tile's part is the picture's)
-        const i = M.SI, x = M.pos[i * 3] - P[0], y = M.pos[i * 3 + 1] - P[1], z = M.pos[i * 3 + 2] - P[2], d2 = Math.max(x * x + y * y + z * z, 1e-12);
-        const cs = 2 * tHalf[t] / tGrid[t], px = Math.max(2, cs * fpx / Math.sqrt(d2)) ** 2, k = 100 / d2 * v.exposure / px;
-        const v0 = Math.abs(show(Math.log(Math.max(0, M.T[i] - sNow * M.ST) * k)) - show(Math.log(Math.max(0, M.T[i] - sGPU * M.ST) * k)));
-        if (v0 > popNow) { popNow = v0; popWhy = `kept picture's batch light from the map of tile ${tPath[t].split("/").pop()}`; }
-      }
+    // ---- the maps: what changed this frame goes to the GPU. A page's weight in D is its weight as drawn (ew) while it is
+    // listed, the batch's while it is in the batch, else nothing; in Dk 1 while baked ----
+    const note = (p: number) => {
+      const wn = (listed[p] ? ew(p) : 0) + (staged[p] && batch.length ? ws : 0), kn = baked[p] ? 1 : 0;
+      if (wn === dW[p] && kn === dK[p]) return;
+      if (state[p] !== 2 || !maps[pTile[p]]) { dW[p] = wn; dK[p] = kn; return; }   // never in D: nothing to take back
+      addDelta(p, dW[p], wn, dK[p] && !dropK ? 1 : 0, kn);
+      dW[p] = wn; dK[p] = kn;
+    };
+    for (const p of drawnList) note(p);
+    for (const p of left) note(p);
+    for (const p of batch) note(p);
+    for (const p of released) note(p);
+    for (const t of mapped) {
+      const want = tParent[t] >= 0 && maps[t]!.up ? mw[t] : 0;
+      if (want !== dM[t]) { addKid(t, dM[t], want); dM[t] = want; }
     }
-    // the tiles whose parts changed while drawn at nothing: as many as 5 ms of a frame allow
-    {
-      const t1 = performance.now();
-      for (let t = 0; t < nT && performance.now() - t1 < 5; t++) {
-        if (!lazy[t]) continue;
-        lazy[t] = 0;
-        const M = maps[t];
-        if (!M) continue;
-        if (mw[t] > 0) remainder(t); else { M.R.fill(0); M.T.fill(0); M.lit = 0; M.K = null; M.KT = 0; M.S = null; M.ST = 0; }
-        sendCells(t);
-      }
+    // the maps' chunks: of tiles in view first, as the pages
+    let nc = 0, cellsOn = 0;
+    const cin: number[] = [], cout: number[] = [];
+    // a map going out is drawn once more at nothing, so its cells' last light shown is nothing (the pop)
+    for (const t of mapped) if (mw[t] > 0 || mwWas[t] > 0) { (vis1(t) ? cin : cout).push(t); nc += Math.ceil(maps[t]!.n / CHUNK); }
+    if (chunkData.byteLength < nc * ORDER) {
+      chunkData = new ArrayBuffer(Math.max(nc * ORDER, chunkData.byteLength * 2));
+      chunkList.destroy(); chunkList = device.createBuffer({ size: chunkData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
     }
-    // the weight the maps take the batch's part off at: after a bake, in full until every baked tile's part has gone
-    // to the picture's
-    if (sHold && !lazyLeft()) sHold = false;
-    sGPU = ws > 0 ? ws : sHold ? 1 : 0;
-    mapCells = cells;
+    const cu = new Uint32Array(chunkData), cf = new Float32Array(chunkData);
+    let k = 0;
+    for (const list of [cin, cout]) {
+      for (const t of list) {
+        const M = maps[t]!, c0 = chunk0[t], n = Math.ceil(M.n / CHUNK), m = mw[t];
+        for (let i = 0; i < n; i++) { cu[2 * k] = c0 + i; cf[2 * k + 1] = m; k++; }
+        if (list === cin && mw[t] > 0) cellsOn += M.n;
+      }
+      if (list === cin) chunksInView = k;
+    }
+    chunksAll = k;
+    mapCells = cellsOn;
+    const tMaps = performance.now();
     drawn = 0;
     for (const p of drawnList) drawn += pCount[p];
     const pp = popNow / 60 / Math.max(Math.min(v.dt, 0.1), 1 / 240);
     if (pp > pop) { pop = pp; popAt = popWhy; }
     popEver = Math.max(popEver, pp);
     // the lists: the pages of tiles in view first, so a frame draws those and the black holes' pictures all of them
-    const fill = (buf: ArrayBuffer, n: number, p: number, weight: number) => {
+    const fillE = (buf: ArrayBuffer, n: number, p: number, weight: number) => {
       const at = n * ENTRY, u = new Uint32Array(buf, at, 4), f = new Float32Array(buf, at, 4);
       if (p < 0) { u[0] = 0; u[1] = 1; u[2] = sunRow; f[3] = 1; return; }
       const t = pTile[p], q = slot[p];
@@ -1047,46 +1072,25 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     if (ws > 0) for (const p of batch) if (state[p] === 2 && vis1(pTile[p])) stg[slot[p] >> 10].push(p);
     const bk: number[][] = slabs.map(() => []), kp: number[][] = slabs.map(() => []);
     for (const p of bakeNow) bk[slot[p] >> 10].push(p);
-    if (keepA > 0) for (let p = 0; p < nP; p++) if (baked[p] && state[p] === 2 && !listed[p] && vis1(pTile[p])) kp[slot[p] >> 10].push(p);
+    if (keepA > 0) for (const p of bakedList) if (state[p] === 2 && !listed[p] && vis1(pTile[p])) kp[slot[p] >> 10].push(p);
     // in tile order: stars next to each other in a dispatch land near each other on screen, which the atomic adds
     // of the splat are faster for (#100, step 2: up to 2.5 times inside the disc)
-    slabs.forEach((s, k) => {
+    slabs.forEach((s, j) => {
       let n = 0;
-      if (k === 0) fill(lists[0], n++, -1, 1);
-      for (const p of ins[k]) fill(lists[k], n++, p, ew(p));
+      if (j === 0) fillE(lists[0], n++, -1, 1);
+      for (const p of ins[j]) fillE(lists[j], n++, p, ew(p));
       s.inView = n;
-      for (const p of outs[k]) fill(lists[k], n++, p, ew(p));
+      for (const p of outs[j]) fillE(lists[j], n++, p, ew(p));
       s.entries = n;
-      stg[k].sort((a, c) => a - c).forEach((p, i) => fill(more.stage[k], i, p, ws)); s.staged = stg[k].length;
-      bk[k].sort((a, c) => a - c).forEach((p, i) => fill(more.bake[k], i, p, 1)); s.baking = bk[k].length;
-      kp[k].forEach((p, i) => fill(more.kept[k], i, p, keepA)); s.keptN = kp[k].length;
+      stg[j].sort((a, c) => a - c).forEach((p, i) => fillE(more.stage[j], i, p, ws)); s.staged = stg[j].length;
+      bk[j].sort((a, c) => a - c).forEach((p, i) => fillE(more.bake[j], i, p, 1)); s.baking = bk[j].length;
+      kp[j].sort((a, c) => a - c).forEach((p, i) => fillE(more.kept[j], i, p, keepA)); s.keptN = kp[j].length;
     });
-    // the maps' chunks: of tiles in view first, as the pages
-    const cin: number[] = [], cout: number[] = [];
-    for (let t = 0; t < nT; t++) { const M = maps[t]; if (M && M.chunks.length) (vis1(t) ? cin : cout).push(t); }
-    let nc = 0;
-    for (const t of [...cin, ...cout]) nc += maps[t]!.chunks.length;
-    if (chunkData.byteLength < nc * 32) {
-      chunkData = new ArrayBuffer(Math.max(nc * 32, chunkData.byteLength * 2));
-      chunkList.destroy(); chunkList = device.createBuffer({ size: chunkData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
-    }
-    const cu = new Uint32Array(chunkData), cf = new Float32Array(chunkData);
-    let k = 0;
-    for (const t of [...cin, ...cout]) {
-      const M = maps[t]!, cs = 2 * tHalf[t] / tGrid[t];
-      M.chunks.forEach((c, j) => {
-        const o = k * 8;
-        cu[o] = c * CHUNK; cu[o + 1] = Math.min(CHUNK, M.n - j * CHUNK); cf[o + 2] = cs; cu[o + 3] = tGrid[t];
-        cf[o + 4] = tC[t * 3] - tHalf[t]; cf[o + 5] = tC[t * 3 + 1] - tHalf[t]; cf[o + 6] = tC[t * 3 + 2] - tHalf[t]; cf[o + 7] = tScale[t] || 1;
-        k++;
-      });
-      if (t === cin[cin.length - 1]) chunksInView = k;
-    }
-    if (!cin.length) chunksInView = 0;
-    chunksAll = k;
+    const tLists = performance.now();
     fetchMore(P, v.flying);
     const ms = performance.now() - t0;
     stats.cpuMs = stats.cpuMs * 0.95 + ms * 0.05;
+    partLog.push([tCut - t0, tWeights - tCut, tKept - tWeights, tMaps - tKept, tLists - tMaps, t0 + ms - tLists]); if (partLog.length > 1000) partLog.shift();
     cpuLog.push(ms); if (cpuLog.length > 1000) cpuLog.shift();
   }
 
@@ -1107,14 +1111,18 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     /** stars in the slabs */
     get resident() { return resident; },
     get opened() { return opened; },
-    /** map cells with light left to draw */
-    get mapCells() { return mapCells; },
+    /** map cells with light left to draw, in view (read back from the GPU a frame or two late) */
+    get mapCells() { return litCells; },
+    /** map cells drawn: of the maps in view */
+    get mapCellsDrawn() { return mapCells; },
     /** the camera's path: the tiles that hold it, and their stars, all of which are in the cut */
     get path() { return { tiles: pathTiles.map((t) => tPath[t].split("/").pop()!), stars: pathStars }; },
     /** the maps' cells on the GPU and the frame's list of their chunks: in view first, then the rest (lightmap.ts) */
-    get cells() { return { buffer: cellBuf, list: chunkList, inView: chunksInView, all: chunksAll, version: cellVersion }; },
+    get cells() { return { buffer: cb.cells, acc: cb.acc, used: cellUsed, list: chunkList, chunks: chunkRecs, inView: chunksInView, all: chunksAll, version: cellVersion }; },
     get stats() { return stats; },
     get cpuLog() { return cpuLog; },
+    /** the update's parts of recent frames, ms: the cut, the weights, the kept picture, the maps, the lists, the fetching */
+    get partLog() { return partLog; },
     /** the largest pop since resetPop (of 255, scaled to 1/60 s), and which page and octant made it */
     get pop() { return { pop, at: popAt, ever: popEver }; },
     resetPop() { pop = 0; popAt = ""; },
@@ -1139,17 +1147,8 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         pages++; bytes += pCount[p] * 16;
         if (full > late) { late = full; at = `page ${p} (tile ${tPath[pTile[p]].split("/").pop()}, ${k} of ${nCut} in the cut, ${Math.sqrt((pAt[p * 3] - P[0]) ** 2 + (pAt[p * 3 + 1] - P[1]) ** 2 + (pAt[p * 3 + 2] - P[2]) ** 2).toFixed(1)} pc off)`; }
       }
-      // the cells the camera is in, left out of the picture (lightmap.ts) while their stars are not all in
-      let inside = 0, all = 0;
-      for (let t = 0; t < nT; t++) { const M = maps[t]; if (M && mw[t] > 0) for (let i = 0; i < M.n; i++) all += M.T[i]; }
-      for (const t of pathOf(P)) {
-        const M = maps[t];
-        if (!M || !(mw[t] > 0)) continue;
-        const G = tGrid[t], cs = 2 * tHalf[t] / G, ijk = [0, 1, 2].map((a) => Math.min(G - 1, Math.max(0, Math.ceil((P[a] - tC[t * 3 + a] + tHalf[t]) / cs) - 1)));
-        const i = find(M.cells, (ijk[0] * G + ijk[1]) * G + ijk[2]);
-        if (i >= 0) inside += M.T[i];
-      }
-      return { late, fading, pages, bytes, at, inside: all ? inside / all : 0 };
+      // the cells the camera is in, left out of the picture (lightmap.ts), as a share of all the maps' light drawn
+      return { late, fading, pages, bytes, at, inside: insideShare };
     },
     /** The brightest of the pages' brightest stars about d parsecs from the Sun (within a tenth): the scripted
      *  flight's star "about 1,000 pc off". */
@@ -1177,7 +1176,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         if (s.baking) device.queue.writeBuffer(s.bake, 0, more.bake[k], 0, s.baking * ENTRY);
         if (s.keptN) device.queue.writeBuffer(s.kept, 0, more.kept[k], 0, s.keptN * ENTRY);
       });
-      if (chunksAll) device.queue.writeBuffer(chunkList, 0, chunkData, 0, chunksAll * 32);
+      if (chunksAll) device.queue.writeBuffer(chunkList, 0, chunkData, 0, chunksAll * ORDER);
     },
     /** One star pass: the pipeline over every slab's list, one dispatch each. The group must bind that list. */
     dispatch(cp: GPUComputePassEncoder, pipe: GPUComputePipeline, group: (s: Slab) => GPUBindGroup, lists: Lists = "frame") {
@@ -1197,12 +1196,12 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     /** How bright the kept picture's brightest star is from P (a baked page's brightest), in display units. */
     keptBrightest(P: V3, exposure: number) {
       let b = 0;
-      for (let p = 0; p < nP; p++) if (baked[p]) b = Math.max(b, bOf(p, P, exposure));
+      for (const p of bakedList) b = Math.max(b, bOf(p, P, exposure));
       return b;
     },
-    /** The weight the maps take the batch's part off at (lightmap.ts). */
-    get stagedWeight() { return sGPU; },
-    partBrightest, ease,
+    /** The batch's weight, while one fades in toward the picture. */
+    get stagedWeight() { return ws; },
+    ease,
     /** The light that shows as one step of 255 on one pixel. */
     get oneStep() { return C.one; },
     /** A change the kept picture makes on its own (of 255, in this frame of dt seconds), counted as pop. */
@@ -1213,22 +1212,81 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     },
     /** As the tone pass shows light b on one pixel, of 255. */
     shown: (b: number) => show(Math.log(b)),
-    /** Every star counted once (a check, #100): the light of the drawn pages at their weights, of the baked pages at the
-     *  picture's (g: its weight on the maps), and of the maps' remainders, against the light of the root maps. */
-    account(g: number) {
+    /** Every star counted once (a check, #100): the light of the drawn pages at their weights, of the batch at its, of
+     *  the baked pages at the picture's (g: its weight on the maps), and of the maps' remainders read back from the GPU
+     *  (lightmap.ts's sums, cell by cell), against the light of the root maps. */
+    async account(g: number) {
       let pages = 0, kept = 0, rem = 0, all = 0;
-      const lightOf = (p: number) => { const S = sums[p]; let x = 0; if (S) for (let i = 0; i < S.light.length; i++) x += S.light[i]; return x; };
+      const lightOf = (p: number) => { let x = 0; for (let k = 0; k < 8; k++) x += pageLight[p * 8 + k]; return x; };
       for (const p of drawnList) pages += ew(p) * lightOf(p);
       for (const p of batch) pages += ws * lightOf(p);
-      for (let p = 0; p < nP; p++) if (baked[p]) kept += keepA * lightOf(p);
-      for (let t = 0; t < nT; t++) {
-        const M = maps[t];
-        if (!M) continue;
+      for (const p of bakedList) kept += keepA * lightOf(p);
+      const n = cellUsed, rd = device.createBuffer({ size: Math.max(16, n * ACC), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(cb.acc, 0, rd, 0, n * ACC);
+      device.queue.submit([enc.finish()]);
+      await rd.mapAsync(GPUMapMode.READ);
+      const A = new Int32Array(rd.getMappedRange());
+      for (const t of mapped) {
+        const M = maps[t]!, m = mw[t];
         if (tParent[t] < 0) for (let i = 0; i < M.L.length; i++) all += M.L[i];
-        for (let i = 0; i < M.R.length; i++) rem += Math.max(0, M.R[i] - g * (M.K ? M.K[i] : 0) - sGPU * (M.S ? M.S[i] : 0));
+        if (!(m > 0)) continue;
+        for (let i = 0; i < M.n; i++) for (let b = 0; b < 8; b++) {
+          const L = M.L[i * 8 + b], at = (M.base + i) * (ACC / 4) + b, r = ROUNDING * m * L;
+          if (!(L > 0)) continue;
+          let R = L * (m - A[at] / ONE);
+          if (!(R > r)) R = 0;
+          const kd = L * A[at + 8] / ONE, Kc = kd > 0 ? (R - kd > r ? kd : R) : 0;
+          rem += Math.max(0, R - g * Kc);
+        }
       }
-      const missing = drawnList.filter((p) => !sums[p]).length;
-      return { pages, kept, rem, all, share: (pages + kept + rem) / all, missing };
+      rd.unmap(); rd.destroy();
+      return { pages, kept, rem, all, share: (pages + kept + rem) / all, missing: 0 };
+    },
+    /** The maps' largest pop since the last read (lightmap.ts reads it back), and the camera's cell's share of their light. */
+    mapsSaw(pp: number, slot: number, inside: number, lit: number) {
+      litCells = lit;
+      if (pp > pop) {
+        pop = pp; popAt = "a map's cell";
+        for (const t of mapped) { const M = maps[t]!; if (slot >= M.base && slot < M.base + M.n) { popAt = `map of tile ${tPath[t].split("/").pop()} cell ${M.cells[slot - M.base]}`; break; } }
+      }
+      popEver = Math.max(popEver, pp);
+      insideShare = inside;
+    },
+    /** This frame's changes for the maps' passes (lightmap.ts): the drawn pass's lists, one a slab, and the children's;
+     *  Dk to clear (the picture gone). Taken once a frame. */
+    takeDeltas() {
+      for (let k = 0; k < deltaN.length; k++) if (deltaN[k]) device.queue.writeBuffer(deltaBufs[k], 0, deltaData[k], 0, deltaN[k] * DELTA);
+      if (kidN) device.queue.writeBuffer(kidBuf, 0, kidData, 0, kidN * KID);
+      const out = { slabs: slabs.map((s, k) => ({ stars: s.stars, list: deltaBufs[k] ?? null, n: deltaN[k] ?? 0 })), kids: kidBuf, nKids: kidN, dropK, version: cellVersion };
+      dropK = false; deltaN.fill(0); kidN = 0;
+      return out;
+    },
+    /** The trees, and which are drawn. */
+    get treesOn() { return trees.filter((_, i) => on[i]).map((t) => t.name); },
+    /** A tree on or off: its maps' light, then its stars', come in (or go) over a moment, by the weights. */
+    setTree(name: string, yes: boolean) {
+      const i = trees.findIndex((t) => t.name === name);
+      if (i < 0) throw new Error(`no tree ${name} in this build`);
+      on[i] = yes;
+    },
+    /** The tree a row of tile order is in. */
+    treeOf(row: number) {
+      for (const t of trees) if (row >= t.index.firstRow && row < t.index.firstRow + t.index.stars) return t.name;
+      return null;
+    },
+    /** For the checks: the first rows of up to n pages in the kept picture and not in the cut, here or gone. */
+    keptOnly(n: number, here: boolean) {
+      const out: number[] = [];
+      for (const p of bakedList) if (out.length < n && !listed[p] && (state[p] === 2) === here) out.push(tRow[pTile[p]] + pK[p] * PAGE_STARS);
+      return out;
+    },
+    /** For the checks: the page a row of tile order is in, and whether it is here, drawn and in the picture. */
+    rowState(row: number) {
+      const t = tileAt(row);
+      if (t < 0) return null;
+      const p = tFirst[t] + Math.floor((row - tRow[t]) / PAGE_STARS);
+      return { page: p, here: state[p] === 2, listed: !!listed[p], baked: !!baked[p] };
     },
     /** Where the record of a row of tile order is on the GPU, if it is there. */
     locate(row: number): [GPUBuffer, number] | null {

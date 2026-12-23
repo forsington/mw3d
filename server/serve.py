@@ -64,7 +64,7 @@ TILES = pathlib.Path(os.environ.get("ATLAS_TILES") or DATA / "tiles").resolve()
 os.environ.setdefault("ATLAS_TILES", str(TILES))  # before cards reads it
 # a build's files are named by their content (its folder is a hash of them): cached for good. tiles.json, which names the
 # current build, is revalidated. The row maps beside them are the server's own and are not served
-TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:v/(?:index\.bin|r[0-7]*\.(?:bin|t))|rows\.json))")
+TILE_FILE = re.compile(r"/tiles/(stars-[0-9a-f]{16}/(?:[a-z]/(?:index\.bin|r[0-7]*\.(?:bin|t))|rows\.json))")   # a tree's folder: v, e (#99)
 
 DATA_FILES = {
     "/stars.bin": DATA / "look" / "stars.bin",
