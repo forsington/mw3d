@@ -1388,9 +1388,7 @@ async function main() {
     onLayers: () => buildMarkers(),
     over: (x, y) => solar?.over(x, y) ?? false, blocks: (b) => solar?.blocks(b) ?? false,
   });
-  // 1.3 (#87): `?bh=old` draws the black holes the way 1.2 did, to set the two side by side. To go before the release
-  const holes = params.get("bh") === "old" ? (await import("./blackhole-1.2")).createBlackHoles as unknown as typeof createBlackHoles : createBlackHoles;
-  bh = holes({
+  bh = createBlackHoles({
     device, format, cam, basis, width: () => canvas.clientWidth, height: () => canvas.clientHeight, loaded: () => loaded,
     splat: splatPipe, tone: tonePipe, sprite: spritePipe, stars: starBuf, colours: colourBuf, hues: hueBuf, timed: hasTs, map: () => maps ?? null,
   });
@@ -1434,7 +1432,6 @@ async function main() {
   const holeReadout = () => {
     const n = bh?.near(); if (!n) return "";
     const s = bh!.stats();
-    if (s.clock === undefined) return "";   // the 1.2 renderer (`?bh=old`) does not tell
     return `, ${n.hole.name}: traced at ${s.scale.toFixed(2)} (${s.clock ? `GPU clock, ${s.ms.toFixed(1)} ms` : `no GPU clock, ${s.pace.toFixed(1)} ms a frame`}), ${s.pictures.toFixed(0)} sky pictures/s, light paths ${s.line.toFixed(2)} ms`;
   };
   const ovlMs = { build: 0, paint: 0, ops: 0 };
@@ -2192,7 +2189,7 @@ async function main() {
   // from a mark to a warped point to the whole thing over the last six powers of ten
   function flyToHole(target: V3): boolean {
     const from = off(target), toRel = bh?.arrive(target, from); if (!toRel) return false;
-    bh!.ahead?.(target, canvas.width, canvas.height);   // not in the 1.2 renderer (`?bh=old`)
+    bh!.ahead(target, canvas.width, canvas.height);
     anim = null;
     const dT = len3(from), ahead = mul3(forward(), dT < 0.05 ? dT : Math.max(1, dT));
     const decades = Math.abs(Math.log10(dT / len3(toRel)));

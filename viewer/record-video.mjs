@@ -8,8 +8,9 @@ import fs from "node:fs";
 
 const [url = "http://localhost:5177", out = "frames"] = process.argv.slice(2);
 const FPS = 30, W = 1280, H = 720;
-// the script: [view key, seconds from the start]; the clip ends after END seconds and loops back to the sky
-const SHOTS = [["1", 0], ["2", 3.2], ["3", 8.4], ["5", 14.6], ["4", 20.4]], END = 26;
+// the script: [view key, seconds from the start]; the clip ends after END seconds and loops back to the sky.
+// The keys follow the dock (1.2.1): 1 Sky, 2 Solar system, 3 Neighbourhood, 4 Galaxy, 5 Top, 6 Side
+const SHOTS = [["1", 0], ["3", 3.2], ["4", 8.4], ["6", 14.6], ["5", 20.4]], END = 26;
 
 fs.mkdirSync(out, { recursive: true });
 const b = await chromium.launch({ channel: process.env.CHANNEL || "msedge", headless: true, args: ["--enable-unsafe-webgpu"] });
@@ -41,3 +42,6 @@ await b.close();
 // Then, about 10 MB together:
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libx264 -preset slow -b:v 2600k -pass 1 -an -f mp4 /dev/null
 //   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libx264 -preset slow -b:v 2600k -pass 2 -pix_fmt yuv420p -movflags +faststart -an data/look/atlas.mp4
+//   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libvpx-vp9 -b:v 2200k -pass 1 -an -f webm /dev/null
+//   ffmpeg -y -framerate 30 -i frames/%04d.png -c:v libvpx-vp9 -b:v 2200k -pass 2 -pix_fmt yuv420p -an data/look/atlas.webm
+//   ffmpeg -y -i frames/0000.png -q:v 6 data/look/atlas-poster.jpg      (the first frame, about 250 kB)
