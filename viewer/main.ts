@@ -6,7 +6,7 @@
 // Ticket #19: structure markers live in structures.ts; the floating bar now cycles their zone variants (?zones=A|B|C).
 import { createStructures, KIND_COLOUR, type Kind, type MarkerLabel } from "./structures";
 import { enter, MESSAGE } from "./landing";
-import { createSheet, drawnSize, pubReady, starSize, SIZE_T } from "./sheet";
+import { createSheet, drawnSize, pubReady, starSize, SIZE_T, SUN, sunLightMinutes } from "./sheet";
 import { loadStars, starsThatFit } from "./loading";
 import { createDrawBudget } from "./budget";
 import { clippedPath } from "./clip";
@@ -1965,8 +1965,11 @@ async function main() {
   const SUN_REC = { sun: true };
   function sunTag() {
     return `<button class="x" title="Close">×</button><div class="t1"><span class="dot" style="background:${swatch({ colour_index: 0.82 })}"></span><b>Sun</b></div>
-      <div class="t2">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
-      <div class="t2">5,772 K, absolute V 4.83</div>
+      <div class="t2">1 AU <span class="dimmer">(${num(sunLightMinutes(), 1)} light-minutes)</span></div>
+      <div class="t2">V ${num(SUN.V, 2)}, absolute ${num(SUN.MV, 2)}</div>
+      <div class="t2">${SUN.T.toLocaleString("en")} K, ${SUN.TYPE}</div>
+      <div class="t2">${num(SUN.AGE_MYR / 1000, 2)} billion years old</div>
+      <div class="t2 dimmer">${lyOf(Math.hypot(R0, ZSUN))} ly from the galaxy's centre</div>
       <div class="tagbtns"><button class="more">More</button>${FLY_BTN}</div>`;
   }
 
