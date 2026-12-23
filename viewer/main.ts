@@ -46,6 +46,7 @@ import { createLightMap } from "./lightmap";
 import { createStill, type Rest } from "./still";
 import { kindOf, rangeOf, rangeSvg } from "./range";
 import { startNetlog } from "./netlog";
+import { trackGpu } from "./gpumem";
 
 type Meta = {
   count: number;
@@ -764,6 +765,44 @@ async function main() {
     },
     requiredFeatures: hasTs ? ["timestamp-query"] : [],
   });
+  const gpuMem = trackGpu(device);
+  // #100: a device the browser lost, or a GPU error no code caught, leaves the last picture of the stars on the screen
+  // while the rest of the page goes on moving (the owner's smoke run on Firefox, 2026-12-23: "the stars are frozen":
+  // a buffer the GPU could not make, then every pass bound to it refused). Big buffers are made in error scopes now
+  // (gpumem.ts) and never bound when refused; should one still get through, the page says so and offers a reload, or
+  // Light in place of streaming (a lost device while streaming reopens on Light, below). Each error goes to the console
+  // and the netlog. One stray error is said only there: running out of memory, a lost device or errors that go on show
+  let gpuErrors = 0;
+  const gpuFailed = (why: string) => {
+    if (document.getElementById("gpulost")) return;
+    const box = document.createElement("div"); box.id = "gpulost"; box.className = "ui";
+    box.append(`${why} `);
+    const b = document.createElement("button"); b.textContent = "Reload"; b.onclick = () => location.reload();
+    box.append(b);
+    if (TILES) {
+      const t = document.createElement("button"); t.textContent = "Light";
+      t.onclick = () => {
+        keepAtlas("light");
+        let to = `${location.pathname}?enter`;
+        try { to = addressFor("light"); } catch { /* before the view was set up */ }
+        location.assign(to);
+      };
+      box.append(" ", t);
+    }
+    document.body.append(box);
+  };
+  device.addEventListener("uncapturederror", (e) => {
+    const err = (e as GPUUncapturedErrorEvent).error, m = err.message;
+    if (gpuErrors++ < 10) console.error(`WebGPU error: ${m}`);
+    if (gpuErrors <= 20) netlog?.error("gpu", { n: gpuErrors, kind: err.constructor.name, message: m.slice(0, 300), gpuMB: Math.round(gpuMem.bytes / 1048576) });
+    if (err instanceof GPUOutOfMemoryError) gpuFailed("The graphics card ran out of memory.");
+    else if (gpuErrors >= 3) gpuFailed("The graphics card stopped drawing the stars.");
+  });
+  void device.lost.then((info) => {
+    console.error(`WebGPU device lost (${info.reason}): ${info.message}`);
+    netlog?.error("gpu-lost", { reason: info.reason, message: info.message.slice(0, 300), gpuMB: Math.round(gpuMem.bytes / 1048576) });
+    if (info.reason !== "destroyed") gpuFailed("The graphics card stopped drawing the stars.");
+  });
   // issue #28: a slow computer draws a shorter brightest-first run of the file. ?budget=<ms> forces a lower budget
   // to check it on a fast one; ?timing=frames measures frame intervals even where GPU timestamps exist
   const budgetParam = Number(params.get("budget"));
@@ -808,6 +847,9 @@ async function main() {
   const sunRec = new ArrayBuffer(16); new Float32Array(sunRec, 0, 3).set([0, 0, 0]); new Uint32Array(sunRec, 12, 1)[0] = 19830 | (65 << 16);
   if (!tileBuild) device.queue.writeBuffer(starBuf, N * 16, sunRec);
   const pool = tileBuild ? createPool(device, tileBuild, sunRec, SUN_ROW) : null;
+  // &netlog: what the GPU allows and what the page will hold at most (the slabs, the maps' cells), once
+  netlog?.mark("gpu", { maxBufferSize: device.limits.maxBufferSize, maxStorageBufferBindingSize: device.limits.maxStorageBufferBindingSize,
+    ...(pool ? { slabs: pool.slots.max / 1024, slabMB: 128, cellMax: pool.cells.max, cellsMB: Math.round(pool.cells.max * 128 / 1048576) } : {}) });
   const spriteBuf = device.createBuffer({ size: 16 + 64 * 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   const colourBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   const hueBuf = device.createBuffer({ size: 256 * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -865,7 +907,7 @@ async function main() {
     if (w === W && h === H && lightBuf) return;
     W = w; H = h; canvas.width = w; canvas.height = h;
     lightBuf?.destroy();
-    lightBuf = device.createBuffer({ size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
+    lightBuf = device.createBuffer({ label: "light", size: w * h * 12, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });   // COPY_SRC: mw.lightSum
     splatBG = device.createBindGroup({ layout: splatPipe.getBindGroupLayout(0), entries: [
       { binding: 0, resource: { buffer: frameBuf } }, { binding: 1, resource: { buffer: starBuf } },
       { binding: 2, resource: { buffer: lightBuf } }, { binding: 3, resource: { buffer: colourBuf } },
@@ -1708,6 +1750,7 @@ async function main() {
   // among it; the writes; the encoding and submit), and each timed frame's GPU ms by frame number (frame number, first to
   // last timestamp, kept picture, maps, the stars' pass, the tone pass)
   const cpuParts: number[][] = [], gpuLog: number[][] = [];
+  let lastSubmit = 0, submitted = 0;   // the frames' submits, for the netlog's heartbeat
   let gpuSeen = 0;   // frames timed since the page opened   // mapTimes: the maps' pass of those frames (lightmap.ts)
   let sumAsked: ((s: { light: number[]; lit: number; drawn: number }) => void) | null = null;
   function sumLight(enc: GPUCommandEncoder) {
@@ -2015,6 +2058,7 @@ async function main() {
     const doTs = tsQuery && !tsBusy;
     if (doTs) { enc.resolveQuerySet(tsQuery!, 0, 8, tsResolve!, 0); enc.copyBufferToBuffer(tsResolve!, 0, tsRead!, 0, 64); }
     device.queue.submit([enc.finish()]);
+    lastSubmit = performance.now(); submitted++;
     const c3 = performance.now();
     if (picked) readPick();
     if (summing) summing();
@@ -3011,7 +3055,20 @@ async function main() {
   // the structures arrive after the first frame: build the list once they can be searched
   setTimeout(buildPlaces, 1500);
 
-  (window as any).mw = { get still() { return still; }, get keptTimes() { return keptTimes; }, get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
+  // &netlog: the star pass's heartbeat, once a second (netlog.ts)
+  // the GPU's answer: once a beat, how long the queue's last check (onSubmittedWorkDone) has gone unanswered
+  let workAsked = 0;
+  netlog?.beat(() => {
+    const k = pool?.keep, c = pool?.cells, st = still?.state, now = performance.now();
+    const gpuWaitMs = workAsked ? Math.round(now - workAsked) : 0;
+    if (!workAsked) { workAsked = now; void device.queue.onSubmittedWorkDone().then(() => { workAsked = 0; }); }
+    return { frames: frameN, submitted, sinceSubmitMs: Math.round(now - lastSubmit), gpuWaitMs, gpuSeen, gpuErrors, countBusy,
+      gpuMs: +(gpuTimes.at(-1) ?? 0).toFixed(1), hidden: document.hidden, gpuMB: Math.round(gpuMem.bytes / (1 << 20)),
+      ...(pool && k && c ? { resident: pool.resident, drawn: pool.drawn, inflight: pool.inflight, slots: pool.slots, cellsCap: c.cap, mapsHeld: c.maps, mapsLeft: c.left, mapsNoRoom: pool.stats.noRoom,
+        staged: k.staged, baked: k.baked, bakedStars: k.bakedStars, cells: c.used } : {}),
+      kept: st ? { shown: st.picture, a: +st.a.toFixed(3), fading: st.fading, turning: st.turning } : null };
+  });
+  (window as any).mw = { gpuMem, get still() { return still; }, get keptTimes() { return keptTimes; }, get flight() { return flight; }, forward, cam, selectSun, jumpTo, go, get selected() { return selected; }, get solar() { return solar; }, get maps() { return maps; }, get bh() { return bh; }, get star() { return star; }, get gpuTimes() { return gpuTimes; }, get mapTimes() { return mapTimes; }, set mapsOn(on: boolean) { mapsOn = on; }, get pool() { return pool; }, device, get loaded() { return loaded; },
     lightSum: () => new Promise((r) => { sumAsked = r; }), picture: (crops?: number[][], cropsOnly = false) => new Promise((r) => { pictureCrops = crops ?? []; pictureOnly = cropsOnly; pictureAsked = r; }), get gpuSeen() { return gpuSeen; }, cpuParts, gpuLog, setTree: (name: string, yes: boolean) => pool?.setTree(name, yes), get opened() { return openedWith; }, get budget() { return budget; }, get anim() { return anim; }, set cap(n: number) { starCap = n; }, off, placeCam, flyToHole, lookAlong, openRow, radius: () => selected?.rec ? radiusPc(selected.rec) / RSUN_PC : NaN }; // for headless checks
   // #100: ?flight=check, the scripted flight (with ?stars=tiles): open at the Sun and wait for its cut, then fly to a
   // star about 1,000 pc off, to the Galaxy view, and back. Per leg: late (when the flight ends, how bright the

@@ -42,6 +42,8 @@
 //
 // Slot 0 of the first slab holds the Sun, listed as a page of one star whose row is the one after the last star's.
 
+import { checkedBuffer } from "./gpumem";
+
 const params = new URLSearchParams(location.search);
 // Which stars the atlas draws (the owner, 2026-12-23): Light, today's 16.7 million from stars.bin; Measured, the tiles'
 // Measured tree; Full, the Measured and the Estimated trees. ?atlas=light|measured|full wins; ?stars=tiles (and &trees=)
@@ -89,6 +91,40 @@ const FADE = 1.17;                         // a page's shown light changes by at
 // the light that moves from the maps to its stars is spread over those seconds. A batch still goes at FADE when the
 // camera moves again: the picture is then out of date
 const KEEP_FADE = 1.025;
+// the most cells the maps hold on the GPU (#100): 8.4 million, 1 GiB with their remainders; ?cells= sets fewer, to check
+// the budget. Past 60 % of it, maps leave
+const MAX_CELLS = Math.min(1 << 23, Number(params.get("cells")) || 1 << 23);
+const NO_ROOM = new Error("no room for the tile's map yet");
+/** Runs of records in one buffer: a run freed is reused, first fit, else a run goes at the end. */
+function runs() {
+  const holes: number[][] = [];   // [base, n], by base
+  let end = 0, held = 0, reused = 0;
+  return {
+    get end() { return end; },
+    get held() { return held; },
+    /** Below this, a run may have been used before. */
+    get reused() { return reused; },
+    alloc(n: number) {
+      held += n;
+      for (let i = 0; i < holes.length; i++) {
+        const h = holes[i];
+        if (h[1] < n) continue;
+        const b = h[0]; h[0] += n; h[1] -= n;
+        if (!h[1]) holes.splice(i, 1);
+        return b;
+      }
+      const b = end; end += n; return b;
+    },
+    free(b: number, n: number) {
+      held -= n; reused = Math.max(reused, b + n);
+      let i = 0; while (i < holes.length && holes[i][0] < b) i++;
+      holes.splice(i, 0, [b, n]);
+      if (i + 1 < holes.length && holes[i][0] + holes[i][1] === holes[i + 1][0]) { holes[i][1] += holes[i + 1][1]; holes.splice(i + 1, 1); }
+      if (i > 0 && holes[i - 1][0] + holes[i - 1][1] === holes[i][0]) { holes[i - 1][1] += holes[i][1]; holes.splice(i, 1); i--; }
+      if (holes.length && holes[holes.length - 1][0] + holes[holes.length - 1][1] === end) end = holes.pop()![0];
+    },
+  };
+}
 const NEAR = 1e-6;                         // inside a tile's cube: ranked as if its star were this far off, squared
 // A cell's remainder below this share of its map's light (at the map's weight) is rounding, not stars: the map's half
 // floats hold a bin to 2^-11, and a parent's cell less its child's eight to twice that
@@ -421,13 +457,28 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   const state = new Uint8Array(nP);        // 0 not here, 1 on its way, 2 in its slot
   let typesOn = false, typeBufs: GPUBuffer[] = [];
   const sideBufs: Record<string, GPUBuffer[]> = {};   // the value maps' side files loaded, by extension: a buffer a slab
-  const typeBuffer = () => device.createBuffer({ size: SLAB_PAGES * PAGE_STARS, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const typeBuffer = () => device.createBuffer({ label: "slab types", size: SLAB_PAGES * PAGE_STARS, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  // a slab past the first is used once the GPU has said it made it (checkedBuffer); if it could not, the pool keeps the
+  // slabs it has (#100: Firefox's WebGPU ran out of memory where Chrome's did not)
+  let slabMax = SLABS, slabComing = false;
+  const slabDesc = (s: number): GPUBufferDescriptor => ({ label: `slab ${s} stars`, size: SLAB_PAGES * PAGE_STARS * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   function grow() {
-    if (slabs.length >= SLABS) return false;
+    if (slabs.length >= slabMax || slabComing) return false;
+    if (!slabs.length) { addSlab(device.createBuffer(slabDesc(0))); return true; }
+    const s = slabs.length, c = checkedBuffer(device, slabDesc(s));
+    slabComing = true;
+    void c.ok.then((ok) => {
+      slabComing = false;
+      if (ok) { addSlab(c.buf); changes++; evictable = spare = null; }
+      else { slabMax = s; console.warn(`the pool keeps ${s} slabs of stars: the GPU could not make another`); }
+    });
+    return false;
+  }
+  function addSlab(stars: GPUBuffer) {
     const s = slabs.length;
-    const list = () => device.createBuffer({ size: SLAB_PAGES * ENTRY, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+    const list = () => device.createBuffer({ label: `slab ${s} list`, size: SLAB_PAGES * ENTRY, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
     slabs.push({
-      stars: device.createBuffer({ size: SLAB_PAGES * PAGE_STARS * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
+      stars,
       list: list(), types: null, side: {}, pages: SLAB_PAGES, entries: 0, inView: 0,
       stage: list(), bake: list(), kept: list(), staged: 0, baking: 0, keptN: 0,
     });
@@ -481,7 +532,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     let n = 0, stars = 0;
     while (H.n) {
       const k = H.top, p = H.pop(), t = pTile[p], path = pathAt[t] === cuts;
-      if (n === SLABS * SLAB_PAGES - 1) break;
+      if (n >= slabMax * SLAB_PAGES - 1) break;
       if (n && stars + pCount[p] > limit && !path) { if (!pathLeft) break; continue; }   // full: only the path still goes in
       if (path) pathLeft--;
       out[n] = p; keys[n++] = k; stars += pCount[p];
@@ -574,33 +625,55 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // a cell's D and Dk by bin, as shares of the bin's light (2^22 its whole, lightmap.ts), then its light as last
   // shown and the frame it was (the maps' pop)
   const ACC = 80;
-  let cellCap = 1 << 16, cellUsed = 0, cellVersion = 0;
+  // The cells are held in runs, one a map, reused once a map has left (a map leaves when its cells pass the budget,
+  // below). The buffers double as the runs need, and only once the GPU has said it could make them (checkedBuffer):
+  // the owner's Firefox ran out of GPU memory on a long visit, the remainders' buffer doubled past 2 GiB as every map
+  // seen stayed, and the passes that read it stopped for good: the stars froze (#100, 2026-12-23). A buffer is never
+  // larger than the device's limits allow, nor than MAX_CELLS
+  const cellRuns = runs(), chunkRuns = runs();
+  const bindable = Math.min(device.limits.maxBufferSize, device.limits.maxStorageBufferBindingSize);
+  let cellMax = 1 << 16;
+  while (cellMax < MAX_CELLS && cellMax * 2 * ACC <= bindable) cellMax *= 2;
+  let cellCap = 1 << 16, cellVersion = 0, growing = false;
   const cellBuffers = (cap: number) => ({
-    cells: device.createBuffer({ size: cap * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
-    acc: device.createBuffer({ size: cap * ACC, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
+    cells: device.createBuffer({ label: "map cells", size: cap * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
+    acc: device.createBuffer({ label: "map remainders", size: cap * ACC, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
   });
   let cb = cellBuffers(cellCap);
-  /** A run of n cells for a new map, the buffers doubled (and copied) when full. */
-  function allocCells(n: number) {
-    if (cellUsed + n > cellCap) {
-      let cap = cellCap;
-      while (cellUsed + n > cap) cap *= 2;
-      const was = cb, now = cellBuffers(cap), enc = device.createCommandEncoder();
-      enc.copyBufferToBuffer(was.cells, 0, now.cells, 0, cellUsed * CELL);
-      enc.copyBufferToBuffer(was.acc, 0, now.acc, 0, cellUsed * ACC);
+  /** The cell buffers twice as large, in place of these once the GPU has made them; if it cannot, they stay as they are
+   *  and grow no more. */
+  function growCells() {
+    if (growing || cellCap >= cellMax) return;
+    growing = true;
+    const cap = cellCap * 2, a = checkedBuffer(device, { label: "map cells", size: cap * CELL, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC }),
+      b = checkedBuffer(device, { label: "map remainders", size: cap * ACC, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+    void Promise.all([a.ok, b.ok]).then(([okA, okB]) => {
+      growing = false;
+      if (!okA || !okB) { a.buf.destroy(); b.buf.destroy(); cellMax = cellCap; console.warn(`the maps' cells stay at ${cellCap}: the GPU could not make room for ${cap}`); return; }
+      const was = cb, end = cellRuns.end, enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(was.cells, 0, a.buf, 0, end * CELL);
+      enc.copyBufferToBuffer(was.acc, 0, b.buf, 0, end * ACC);
       device.queue.submit([enc.finish()]);
-      for (const b of Object.values(was)) b.destroy();
-      cb = now; cellCap = cap; cellVersion++;
-    }
-    const base = cellUsed;
-    cellUsed += n;
+      for (const x of Object.values(was)) x.destroy();
+      cb = { cells: a.buf, acc: b.buf }; cellCap = cap; cellVersion++; changes++;
+    });
+  }
+  /** A run of n cells for a new map, or -1 while there is no room (the buffers growing, or the maps over the budget
+   *  and some yet to leave). A run reused is cleared of what the map before it left there. */
+  function allocCells(n: number) {
+    const base = cellRuns.alloc(n);
+    if (base + n > cellCap) { cellRuns.free(base, n); growCells(); return -1; }
+    if (base < cellRuns.reused) { const enc = device.createCommandEncoder(); enc.clearBuffer(cb.acc, base * ACC, n * ACC); device.queue.submit([enc.finish()]); }
+    if (cellRuns.end > cellCap * 0.5) growCells();
     return base;
   }
   function readMap(t: number, b: Uint8Array) {
     const n = tMapCells[t], G = tGrid[t], B = tBins[t], v = new DataView(b.buffer, b.byteOffset, tMapBytes[t]);
     const cells = new Uint16Array(n), L = new Float32Array(n * 8), pos = new Float32Array(n * 3);
     const cs = 2 * tHalf[t] / G, lo = [0, 1, 2].map((a) => tC[t * 3 + a] - tHalf[t]);
-    const base = allocCells(n), rec = new ArrayBuffer(n * CELL), rf = new Float32Array(rec), ru = new Uint32Array(rec);
+    const base = allocCells(n);
+    if (base < 0) return false;
+    const rec = new ArrayBuffer(n * CELL), rf = new Float32Array(rec), ru = new Uint32Array(rec);
     let h = 6 * n + (6 * n) % 2;
     for (let i = 0; i < n; i++) {
       const c = cells[i] = v.getUint16(2 * i, true), mask = b[2 * n + i], ijk = [Math.floor(c / (G * G)), Math.floor(c / G) % G, c % G];
@@ -616,10 +689,55 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     let lo2 = 0, hi2 = mapped.length;
     while (lo2 < hi2) { const m = (lo2 + hi2) >> 1; if (mapped[m] < t) lo2 = m + 1; else hi2 = m; }
     mapped.splice(lo2, 0, t);
-    if (tParent[t] >= 0 && maps[tParent[t]]) placeUp(t);
+    if (tParent[t] >= 0 && maps[tParent[t]]) { placeUp(t); kidMaps[tParent[t]]++; }
     else device.queue.writeBuffer(cb.cells, base * CELL, rec);
-    for (const c of tKids[t]) if (maps[c]) placeUp(c);
+    for (const c of tKids[t]) if (maps[c]) { placeUp(c); kidMaps[t]++; }
+    return true;
   }
+  // ---- the maps' budget (mapBudget): past it, maps leave, as pages do, the least wanted first. A map may leave once
+  // none of its tile's pages is here or baked and no child's map is here: its light goes back to its parent's cells over
+  // a moment (its weight eases out), and two frames after its weight and its part in the parent's are nothing, its cells
+  // and chunks are free for the next map. A page of its tile wanted again keeps it ----
+  const kidMaps = new Uint16Array(nT), leaving = new Uint8Array(nT), goneAt = new Uint32Array(nT);
+  // at rest, past 70 % of the cells; on a flight only past 90 %: a map leaving puts its light on its parent's cells, and
+  // a flight is where that would show (the flight check's Galaxy view lands on such parent cells)
+  const mapBudget = (flying: boolean) => Math.floor(cellMax * (flying ? 0.9 : 0.7));
+  const quiet = (t: number) => {
+    for (let k = 0; k < tPages[t]; k++) { const p = tFirst[t] + k; if (state[p] || dK[p]) return false; }
+    return kidMaps[t] === 0;
+  };
+  let leaveScan = 0;
+  function mapsLeave(P: V3, vis1: (t: number) => boolean, flying: boolean) {
+    let dropped = 0;
+    for (const t of mapped) {
+      if (!leaving[t]) continue;
+      if (!quiet(t)) { leaving[t] = 0; goneAt[t] = 0; continue; }
+      if (mw[t] > 0 || mwWas[t] > 0 || dM[t] > 0) { goneAt[t] = 0; continue; }
+      if (!goneAt[t]) goneAt[t] = stamp;
+      else if (stamp - goneAt[t] >= 2) { dropMap(t); dropped++; }
+    }
+    if (dropped) { let o = 0; for (const t of mapped) if (maps[t]) mapped[o++] = t; mapped.length = o; }
+    // a few times a second: past the budget, the maps that may leave, out of view first, then the farthest
+    const budget = mapBudget(flying);
+    if (cellRuns.held <= budget || ++leaveScan % 15) return;
+    let over = cellRuns.held - Math.floor(budget * 0.85);
+    for (const t of mapped) if (leaving[t]) over -= maps[t]!.n;
+    if (over <= 0) return;
+    const may: number[] = [], key = new Map<number, number>();
+    for (const t of mapped) if (!leaving[t] && !kidMaps[t] && tParent[t] >= 0 && !pathTiles.includes(t) && quiet(t)) {
+      may.push(t); key.set(t, (vis1(t) ? 1 : 0) * 1e30 + 1 / Math.max(near2(t, P), NEAR));
+    }
+    may.sort((a, c) => key.get(a)! - key.get(c)!);
+    for (const t of may) { if (over <= 0) break; leaving[t] = 1; over -= maps[t]!.n; }
+  }
+  function dropMap(t: number) {
+    const M = maps[t]!;
+    cellRuns.free(M.base, M.n); chunkRuns.free(chunk0[t], Math.ceil(M.n / CHUNK));
+    maps[t] = null; leaving[t] = 0; goneAt[t] = 0; mw[t] = mwWas[t] = dM[t] = 0;
+    if (tParent[t] >= 0) kidMaps[tParent[t]]--;
+    mapsLeft++; changes++;   // out of mapped once this frame's leaving is done (mapsLeave)
+  }
+  let mapsLeft = 0;
   const find = (cells: Uint16Array, c: number) => {
     let lo = 0, hi = cells.length - 1;
     while (lo <= hi) { const m = (lo + hi) >> 1; if (cells[m] < c) lo = m + 1; else if (cells[m] > c) hi = m - 1; else return m; }
@@ -642,14 +760,14 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // and the maps whose weight in their parent's cells changed (the children's pass, one entry a chunk of cells) ----
   const DELTA = 64, KID = 32, ONE = 2 ** 22;
   let deltaData: ArrayBuffer[] = [], deltaN: number[] = [], deltaBufs: GPUBuffer[] = [];
-  let kidData = new ArrayBuffer(1024 * KID), kidN = 0, kidBuf = device.createBuffer({ size: 1024 * KID, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  let kidData = new ArrayBuffer(1024 * KID), kidN = 0, kidBuf = device.createBuffer({ label: "map kids", size: 1024 * KID, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   let dropK = false;                       // the picture is gone: Dk is cleared
   function addDelta(p: number, wo: number, wn: number, ko: number, kn: number) {
     const t = pTile[p], M = maps[t]!, s = slot[p], k = s >> 10;
-    while (deltaData.length <= k) { deltaData.push(new ArrayBuffer(64 * DELTA)); deltaN.push(0); deltaBufs.push(device.createBuffer({ size: 64 * DELTA, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })); cellVersion++; }
+    while (deltaData.length <= k) { deltaData.push(new ArrayBuffer(64 * DELTA)); deltaN.push(0); deltaBufs.push(device.createBuffer({ label: "map deltas", size: 64 * DELTA, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })); cellVersion++; }
     if ((deltaN[k] + 1) * DELTA > deltaData[k].byteLength) {
       const was = deltaData[k]; deltaData[k] = new ArrayBuffer(was.byteLength * 2); new Uint8Array(deltaData[k]).set(new Uint8Array(was));
-      deltaBufs[k].destroy(); deltaBufs[k] = device.createBuffer({ size: deltaData[k].byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
+      deltaBufs[k].destroy(); deltaBufs[k] = device.createBuffer({ label: "map deltas", size: deltaData[k].byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
     }
     const o = deltaN[k]++ * (DELTA / 4), u = new Uint32Array(deltaData[k]), f = new Float32Array(deltaData[k]), cs = 2 * tHalf[t] / tGrid[t];
     u[o] = (s & (SLAB_PAGES - 1)) * PAGE_STARS; u[o + 1] = pCount[p]; u[o + 2] = M.base; u[o + 3] = M.n;
@@ -663,7 +781,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     for (let j = 0; j < M.n; j += CHUNK) {
       if ((kidN + 1) * KID > kidData.byteLength) {
         const was = kidData; kidData = new ArrayBuffer(was.byteLength * 2); new Uint8Array(kidData).set(new Uint8Array(was));
-        kidBuf.destroy(); kidBuf = device.createBuffer({ size: kidData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
+        kidBuf.destroy(); kidBuf = device.createBuffer({ label: "map kids", size: kidData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
       }
       const o = kidN++ * (KID / 4), u = new Uint32Array(kidData), f = new Float32Array(kidData);
       u[o] = M.base + j; u[o + 1] = Math.min(CHUNK, M.n - j); f[o + 2] = (tScale[t] || 1) / (tScale[tParent[t]] || 1); u[o + 3] = 0;
@@ -674,14 +792,14 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // frame's list of them with their map's weight, of tiles in view first, then the rest ----
   const CHUNK_BYTES = 48, ORDER = 8;
   const chunk0 = new Int32Array(nT);       // a map's first chunk
-  let chunkCap = 4096, chunkUsed = 0;
-  let chunkRecs = device.createBuffer({ size: chunkCap * CHUNK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  let chunkCap = 4096;
+  let chunkRecs = device.createBuffer({ label: "map chunks", size: chunkCap * CHUNK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
   function addChunks(t: number) {
-    const M = maps[t]!, n = Math.ceil(M.n / CHUNK);
-    if (chunkUsed + n > chunkCap) {
-      let cap = chunkCap; while (chunkUsed + n > cap) cap *= 2;
-      const now = device.createBuffer({ size: cap * CHUNK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-      const enc = device.createCommandEncoder(); enc.copyBufferToBuffer(chunkRecs, 0, now, 0, chunkUsed * CHUNK_BYTES); device.queue.submit([enc.finish()]);
+    const M = maps[t]!, n = Math.ceil(M.n / CHUNK), at = chunkRuns.alloc(n);
+    if (at + n > chunkCap) {
+      let cap = chunkCap; while (at + n > cap) cap *= 2;
+      const now = device.createBuffer({ label: "map chunks", size: cap * CHUNK_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+      const enc = device.createCommandEncoder(); enc.copyBufferToBuffer(chunkRecs, 0, now, 0, chunkCap * CHUNK_BYTES); device.queue.submit([enc.finish()]);
       chunkRecs.destroy(); chunkRecs = now; chunkCap = cap; cellVersion++;
     }
     const rec = new ArrayBuffer(n * CHUNK_BYTES), cu = new Uint32Array(rec), cf = new Float32Array(rec), cs = 2 * tHalf[t] / tGrid[t];
@@ -690,10 +808,10 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       cu[o] = M.base + j; cu[o + 1] = Math.min(CHUNK, M.n - j); cf[o + 2] = cs; cu[o + 3] = tGrid[t];
       cf[o + 4] = tC[t * 3] - tHalf[t]; cf[o + 5] = tC[t * 3 + 1] - tHalf[t]; cf[o + 6] = tC[t * 3 + 2] - tHalf[t]; cf[o + 7] = tScale[t] || 1;
     }
-    device.queue.writeBuffer(chunkRecs, chunkUsed * CHUNK_BYTES, rec);
-    chunk0[t] = chunkUsed; chunkUsed += n;
+    device.queue.writeBuffer(chunkRecs, at * CHUNK_BYTES, rec);
+    chunk0[t] = at;
   }
-  let chunkList = device.createBuffer({ size: 4096 * ORDER, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+  let chunkList = device.createBuffer({ label: "map order", size: 4096 * ORDER, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
   let chunkData = new ArrayBuffer(4096 * ORDER), chunksInView = 0, chunksAll = 0;
   // the maps' pop and the camera's cell, from the GPU (lightmap.ts): read back a frame or two late
   let insideShare = 0, litCells = 0;
@@ -701,7 +819,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
   // ---- the numbers of the scripted flight and the checks ----
   let C = curve(2), mapCells = 0, pathTiles: number[] = [], pathStars = 0;
   let pop = 0, popAt = "", popEver = 0;
-  const stats = { bytes: 0, requests: 0, typeBytes: 0, cpuMs: 0, dropped: 0 };
+  const stats = { bytes: 0, requests: 0, typeBytes: 0, cpuMs: 0, dropped: 0, noRoom: 0 };
   const cpuLog: number[] = [];
   // and its parts: the cut, the weights, the kept picture's pages, the maps' remainders, the lists, fetching
   const partLog: number[][] = [];
@@ -789,7 +907,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       if (ty) stats.typeBytes += ty.length;
       const sides = await Promise.all(Object.keys(sideBufs).map(async (ext) => [ext, await stream(url + ext, s0, s1, whole, r.stop.signal)] as const));
       await stream(url + ".bin", from, to, whole, r.stop.signal, (rec, n) => {
-        if (head && !maps[t] && n >= head) readMap(t, rec.subarray(0, head));
+        if (head && !maps[t] && n >= head && !readMap(t, rec.subarray(0, head))) { r.stop.abort(); throw NO_ROOM; }
         for (; k <= k1; k++) {
           const p = tFirst[t] + k, s = slot[p], at = (k - k0) * PAGE_STARS, b = head + at * 16;
           if (n < b + pCount[p] * 16) break;
@@ -805,6 +923,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     } catch (e) {
       for (; k <= k1; k++) { const p = tFirst[t] + k; free.push(slot[p]); slot[p] = -1; state[p] = 0; }   // those not in
       changes++;
+      if (e === NO_ROOM) { retryAt[t] = performance.now() + 250; stats.noRoom++; return; }
       if (r.stop.signal.aborted) { stats.dropped++; return; }
       console.error(e);
       retryAt[t] = performance.now() + 1000 * 2 ** Math.min(failures, 5);
@@ -939,6 +1058,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     const t0 = performance.now();
     if (C.tone !== v.tone) C = curve(v.tone);
     stamp++; evictable = null; spare = null;
+    if (free.length < SLAB_PAGES / 4) grow();   // the next slab asked for before the slots run out: it comes once checked
     const P = v.pos, rate = Math.pow(FADE, Math.min(v.dt, 0.1) * 60);
     // the cut, made again only when the camera has moved, the budget changed or a tree was turned on or off
     const onKey = on.join();
@@ -997,12 +1117,16 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     // goes all at once only when it shows as less than one step. A map weight that fell by the fade's ratio from 1
     // put 15 % of a child's light on its parent's cell in one frame: a parent cell that showed almost nothing grew by
     // 10 steps in 1/60 s at the Galaxy view's flight (#100)
+    mapsLeave(P, vis1, v.flying);
+    // maps leaving fade out at rest, or on a flight only past its budget: their light moving to the parents' cells
+    // showed on the flight to the Galaxy view
+    const goNow = !v.flying || cellRuns.held > mapBudget(true);
     const fpx0 = v.H / (2 * v.tanY);
     const floorOf = (t: number) => { const b = mapBrightest(t, P, v.exposure, fpx0); return Math.min(1 / 64, b > 0 ? C.one / b : 1); };
     for (const t of mapped) {
       mwWas[t] = mw[t];
       const q = tParent[t], up = q < 0 ? 1 : mw[q];
-      const comes = on[tTree[t]] && up > 0;
+      const comes = on[tTree[t]] && up > 0 && !(leaving[t] && goNow);
       if (comes ? mw[t] >= Math.min(up, 1) : !(mw[t] > 0)) { if (comes) mw[t] = Math.min(up, 1); continue; }
       // the floors on the map's own cells (fc) and on its parent's (fp), worked out only when the ease reads them
       let fc = -1, fp = -1;
@@ -1084,6 +1208,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       // the picture's pages are fetched only once every page of the cut is in: they never hold the cut up
       let cutIn = true;
       for (let k = 0; k < nCut && cutIn; k++) if (state[cutP[k]] !== 2) cutIn = false;
+      // and only while the cut leaves a slot: when it holds them all (a GPU fast enough to draw every page the slots
+      // hold), the picture keeps to the pages here, and the order is not read to its end every frame looking for one
+      const slotsFull = !free.length && nCut >= slabMax * SLAB_PAGES - 1;
       const add: number[] = [];
       // pages before fillStart are baked or out of view; the order is made as far as it is read, 1 ms a frame at most
       let k = fillStart, settledTo = true, quiet = false, any = false;
@@ -1102,7 +1229,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         if (state[p] !== 2) {
           // to fetch, within the limits: this resting place's, and the visit's for a page not fetched before
           const bytes = pCount[p] * 16 + (pK[p] === 0 ? tMapBytes[t] : 0);
-          if (state[p] === 1 || (cutIn && !SAVE_DATA && restBytes + pending + bytes <= KEEP_BYTES && (visited[p] || visitBytes + pending + bytes <= VISIT_BYTES))) {
+          if (state[p] === 1 || (cutIn && !slotsFull && !SAVE_DATA && restBytes + pending + bytes <= KEEP_BYTES && (visited[p] || visitBytes + pending + bytes <= VISIT_BYTES))) {
             fillWant[p] = stamp; pending += bytes; done = false; fetchWant++; any = true;
           } else if (cutIn && !SAVE_DATA) limited = true;
         } else {
@@ -1112,7 +1239,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         }
         // enough for this frame: the batch is full and the next fetches are known. Past the limits only pages here
         // can still go in: the rest of the order is read on later frames
-        if (room < PAGE_STARS && (fetchWant >= AT_ONCE * RUN || limited || SAVE_DATA || !cutIn) && k - fillStart > 4096) { done = false; break; }
+        if ((room < PAGE_STARS || slotsFull) && (fetchWant >= AT_ONCE * RUN || limited || SAVE_DATA || !cutIn || slotsFull) && k - fillStart > 4096) { done = false; break; }
       }
       if (add.length) {   // a new batch: it fades in from the next frame
         batch = add; batchB = 0; batchFrame = stamp;
@@ -1169,7 +1296,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     for (const t of mapped) if (mw[t] > 0 || mwWas[t] > 0) { (vis1(t) ? cin : cout).push(t); nc += Math.ceil(maps[t]!.n / CHUNK); }
     if (chunkData.byteLength < nc * ORDER) {
       chunkData = new ArrayBuffer(Math.max(nc * ORDER, chunkData.byteLength * 2));
-      chunkList.destroy(); chunkList = device.createBuffer({ size: chunkData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
+      chunkList.destroy(); chunkList = device.createBuffer({ label: "map order", size: chunkData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); cellVersion++;
     }
     const cu = new Uint32Array(chunkData), cf = new Float32Array(chunkData);
     let k = 0;
@@ -1247,7 +1374,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     /** the camera's path: the tiles that hold it, and their stars, all of which are in the cut */
     get path() { return { tiles: pathTiles.map((t) => tPath[t].split("/").pop()!), stars: pathStars }; },
     /** the maps' cells on the GPU and the frame's list of their chunks: in view first, then the rest (lightmap.ts) */
-    get cells() { return { buffer: cb.cells, acc: cb.acc, used: cellUsed, list: chunkList, chunks: chunkRecs, inView: chunksInView, all: chunksAll, version: cellVersion }; },
+    /** The slots for pages: those in use, of those there are now (the slabs made so far). */
+    get slots() { return { used: slabs.length * SLAB_PAGES - free.length, of: slabs.length * SLAB_PAGES, max: slabMax * SLAB_PAGES }; },
+    get cells() { return { buffer: cb.cells, acc: cb.acc, used: cellRuns.held, end: cellRuns.end, cap: cellCap, max: cellMax, left: mapsLeft, maps: mapped.length, list: chunkList, chunks: chunkRecs, inView: chunksInView, all: chunksAll, version: cellVersion }; },
     get stats() { return stats; },
     get cpuLog() { return cpuLog; },
     /** the update's parts of recent frames, ms: the cut, the weights, the kept picture, the maps, the lists, the fetching */
@@ -1353,7 +1482,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       for (const p of drawnList) pages += ew(p) * lightOf(p);
       for (const p of batch) pages += ws * lightOf(p);
       for (const p of bakedList) kept += keepA * lightOf(p);
-      const n = cellUsed, rd = device.createBuffer({ size: Math.max(16, n * ACC), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const n = cellRuns.end, rd = device.createBuffer({ label: "map remainders read", size: Math.max(16, n * ACC), usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
       const enc = device.createCommandEncoder();
       enc.copyBufferToBuffer(cb.acc, 0, rd, 0, n * ACC);
       device.queue.submit([enc.finish()]);

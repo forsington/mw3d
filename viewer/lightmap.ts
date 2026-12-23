@@ -342,8 +342,8 @@ export function createLightMap(device: GPUDevice, common: string, pool: Pool, co
   const changePipe = (entryPoint: string) => device.createComputePipeline({ layout: "auto", compute: { module: changes, entryPoint } });
   const pagePipe = changePipe("page"), kidPipe = changePipe("kid"), clearPipe = changePipe("clearK");
   // the frame's numbers from the cells' pass (stat), read back a frame or two late
-  const stat = device.createBuffer({ size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
-  const reads = Array.from({ length: 4 }, () => ({ buf: device.createBuffer({ size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
+  const stat = device.createBuffer({ label: "lightmap", size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC });
+  const reads = Array.from({ length: 4 }, () => ({ buf: device.createBuffer({ label: "lightmap", size: 32, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), busy: false }));
   let frameNo = 1, dtNow = 1 / 60;
   let changeBG: { version: number; page: (GPUBindGroup | null)[]; kid: GPUBindGroup | null; clear: GPUBindGroup | null } = { version: -1, page: [], kid: null, clear: null };
   // one layout for both entries of COLLAPSE: each leaves a binding unused, which an automatic layout would drop
@@ -353,7 +353,7 @@ export function createLightMap(device: GPUDevice, common: string, pool: Pool, co
   const piped = (entryPoint: string) => device.createComputePipeline({ layout: device.createPipelineLayout({ bindGroupLayouts: [collapseLayout] }), compute: { module: collapseModule, entryPoint } });
   const collapsePipe = piped("collapse"), finishPipe = piped("finish");
   const levelBufs = Array.from({ length: LEVELS + 1 }, (_, j) => {
-    const b = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    const b = device.createBuffer({ label: "lightmap", size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(b, 0, new Uint32Array([j, 0, 0, 0]));
     return b;
   });
@@ -373,8 +373,8 @@ export function createLightMap(device: GPUDevice, common: string, pool: Pool, co
         const w = Math.ceil(t.w / 2 ** j), h = Math.ceil(t.h / 2 ** j);
         sizes.push([w, h, words]); words += w * h * 3;
       }
-      const pyr = device.createBuffer({ size: words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
-      const uni = o?.uni ?? device.createBuffer({ size: 96 + (LEVELS + 1) * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const pyr = device.createBuffer({ label: "lightmap", size: words * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const uni = o?.uni ?? device.createBuffer({ label: "lightmap", size: 96 + (LEVELS + 1) * 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       o = { light: t.light, w: t.w, h: t.h, pyr, uni, sizes, version: -1 } as Own;
     }
     o.light = t.light; o.version = c.version;

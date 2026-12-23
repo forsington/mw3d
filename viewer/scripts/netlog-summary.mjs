@@ -17,10 +17,13 @@ if (!file) {
 }
 const lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
 // buckets and segments are sent again whenever they change: the last copy of each counts
-const buckets = new Map(), segments = new Map();
+const buckets = new Map(), segments = new Map(), errors = [], beats = [], gpuMarks = [];
 let start = null, lastMs = 0;
 for (const l of lines) {
   if (l.type === "start") start = l;
+  else if (l.type === "error") errors.push(l);
+  else if (l.type === "beat") { beats.push(l); lastMs = Math.max(lastMs, l.ms); }
+  else if (l.type === "mark" && l.event === "gpu") gpuMarks.push(l);
   else if (l.type === "bucket") { buckets.set(l.t, l); lastMs = Math.max(lastMs, l.t * 1000 + 10_000); }
   else if (l.type === "segment") segments.set(l.n, l);
   else if (l.type === "mark") lastMs = Math.max(lastMs, l.ms);
@@ -36,6 +39,28 @@ for (const b of B) for (const [k, v] of Object.entries(b.ext ?? {})) ext[k] = (e
 console.log(`${file}`);
 if (start) console.log(`session ${start.session}, ${start.width}x${start.height} @${start.dpr}x, ${start.url}`);
 console.log(`length ${minutes.toFixed(1)} min\n`);
+
+// first what went wrong: the page's errors, a lost GPU, and the star pass's heartbeat (netlog.ts): a gap in the beats is a
+// page that stopped running; a beat whose check of the GPU's queue has waited over 2 s is a GPU that stopped answering
+const at = (ms) => `${(ms / 1000).toFixed(1)} s`;
+for (const g of gpuMarks) console.log(`GPU: buffers to ${(g.maxBufferSize / 1048576).toFixed(0)} MiB, bound to ${(g.maxStorageBufferBindingSize / 1048576).toFixed(0)} MiB; at most ${g.slabs ?? "-"} slabs of stars, ${g.cellMax ?? "-"} map cells (${g.cellsMB ?? "-"} MiB)`);
+if (errors.length) {
+  console.log(`ERRORS: ${errors.length}`);
+  for (const e of errors.slice(0, 25)) console.log(`  ${at(e.ms).padStart(8)}  ${e.kind}${e.reason ? ` (${e.reason})` : ""}: ${String(e.message).split("\n").map((x) => x.trim()).filter(Boolean).join(" / ")}${e.gpuMB != null ? `  [GPU ${e.gpuMB} MiB]` : ""}`);
+} else console.log("errors: none");
+if (beats.length) {
+  const gaps = [], stuck = [];
+  for (let i = 1; i < beats.length; i++) {
+    const a = beats[i - 1], b = beats[i];
+    if (b.ms - a.ms > 3000) gaps.push(`${at(a.ms)} to ${at(b.ms)}`);
+    if (!b.hidden && b.gpuWaitMs > 2000) stuck.push(`${at(b.ms)} (${(b.gpuWaitMs / 1000).toFixed(1)} s)`);
+  }
+  const last = beats[beats.length - 1], peak = Math.max(...beats.map((b) => b.gpuMB ?? 0));
+  console.log(`heartbeat: ${beats.length} beats, GPU memory at most ${peak} MiB, last ${at(last.ms)}: ${last.frames} frames, ${last.gpuSeen} read back, GPU ${last.gpuMB} MiB, ${last.cells ?? "-"} map cells`);
+  if (gaps.length) console.log(`  GAPS (page not running): ${gaps.slice(0, 10).join(", ")}${gaps.length > 10 ? ` and ${gaps.length - 10} more` : ""}`);
+  if (stuck.length) console.log(`  GPU NOT ANSWERING at: ${stuck.slice(0, 10).join(", ")}${stuck.length > 10 ? ` and ${stuck.length - 10} more` : ""}`);
+}
+console.log("");
 console.log(`to the host:      ${net} requests, ${mb(netBytes)} MB  (${Object.entries(ext).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(", ")})`);
 console.log(`from the cache:   ${cache} requests, ${mb(cacheBytes)} MB`);
 console.log(`per minute:       ${(net / minutes).toFixed(0)} requests, ${mb(netBytes / minutes)} MB to the host\n`);

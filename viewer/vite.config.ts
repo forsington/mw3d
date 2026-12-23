@@ -58,12 +58,14 @@ export default defineConfig(({ command }) => ({
       // cached as the CDN has it (deploy/: a build's files are immutable for a year, its folder named by the build), so
       // a revisit is answered by the browser here too and &netlog counts what the bucket would see; tiles.json, which
       // names the build, is asked for every time. The validators let the browser keep byte ranges (sparse entries)
-      if (m[1] === "tiles.json") res.setHeader("cache-control", "no-cache");
-      else {
-        res.setHeader("cache-control", "public, max-age=31536000, immutable");
-        res.setHeader("etag", `"${size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`);
-        res.setHeader("last-modified", new Date(st.mtimeMs).toUTCString());
-      }
+      // maps.json is asked again each time too (#100): it is written by value_maps.py after the build, and Firefox kept
+      // an empty copy from a visit made while it was being written ("no 1.4 maps: JSON.parse: unexpected end of data")
+      const etag = `"${size.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`;
+      res.setHeader("etag", etag);
+      res.setHeader("last-modified", new Date(st.mtimeMs).toUTCString());
+      if (m[1] === "tiles.json" || m[1].endsWith("maps.json")) res.setHeader("cache-control", "no-cache");
+      else res.setHeader("cache-control", "public, max-age=31536000, immutable");
+      if (req.headers["if-none-match"] === etag) { res.statusCode = 304; return res.end(); }
       // the pages of a tile are fetched as one byte range (bytes=a-b), as server/serve.py and the bucket serve them
       const r = /^bytes=(\d+)-(\d*)$/.exec(String(req.headers.range ?? ""));
       if (r && Number(r[1]) < size) {

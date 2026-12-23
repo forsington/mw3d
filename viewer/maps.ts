@@ -297,8 +297,8 @@ export function createMaps(h: Host) {
   const vtune = { even: 0.5, pivot: 2, rest: 0.03, none: 0.35, reach: 7, region: 0.85, gain: 3 };
 
   // ---------- on the GPU ----------
-  const setBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const valBuf = device.createBuffer({ size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const setBuf = device.createBuffer({ label: "value maps", size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const valBuf = device.createBuffer({ label: "value maps", size: 128, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   let valSplat: GPUComputePipeline | null = null, valTone: GPURenderPipeline | null = null;
   let valBG: { key: ValKey; g: Groups } | null = null, valToneBG: GPUBindGroup | null = null, valAtlas: GPUBuffer | null = null;
   let valPicks: { key: ValKey; ps: { pipe: GPUComputePipeline; bg: Groups }[] } | null = null;
@@ -378,7 +378,7 @@ export function createMaps(h: Host) {
         loading = at / h.held; progress();
       }
       reader.cancel().catch(() => {});
-      const buf = device.createBuffer({ size: all.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      const buf = device.createBuffer({ label: "value maps", size: all.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(buf, 0, all);
       valBufs[key] = buf;
       return true;
@@ -415,7 +415,7 @@ export function createMaps(h: Host) {
         loading = at / h.held; progress();
       }
       reader.cancel().catch(() => {});
-      ofBuf = device.createBuffer({ size: all.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      ofBuf = device.createBuffer({ label: "value maps", size: all.length, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(ofBuf, 0, all);
       return true;
     } catch (e) {
@@ -625,7 +625,9 @@ export function createMaps(h: Host) {
     if (!info) return;
     try {
       const b = h.pool ? await openBuild() : null;
-      const j = await (await fetch(b ? b.base + "maps.json" : "/values/values.json")).json();
+      const res = await fetch(b ? b.base + "maps.json" : "/values/values.json");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const j = await res.json();
       const want = b ? b.trees.reduce((n, t) => n + t.index.stars, 0) : h.inFile;
       if (j.count !== want) throw new Error(`the value maps are for ${j.count} stars, the atlas has ${want}`);
       const bytes = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -652,7 +654,7 @@ export function createMaps(h: Host) {
         if (light?.size !== w * hh * 16 || valBG?.key !== vk || valAtlas !== atlas) {
           if (light?.size !== w * hh * 16) {
             light?.destroy();
-            light = device.createBuffer({ size: w * hh * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            light = device.createBuffer({ label: "value maps", size: w * hh * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
             typeBG = toneBG = null;
           }
           valAtlas = atlas;
@@ -672,7 +674,7 @@ export function createMaps(h: Host) {
         if (light?.size !== w * hh * 16 || !typeBG || !toneBG) {
           if (light?.size !== w * hh * 16) {
             light?.destroy();
-            light = device.createBuffer({ size: w * hh * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+            light = device.createBuffer({ label: "value maps", size: w * hh * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
             valBG = null;
           }
           typeBG = splatGroup(typeSplat, light); toneBG = group(typeTone, { 0: h.frame, 1: light, 2: setBuf, 3: atlas });
@@ -710,7 +712,7 @@ export function createMaps(h: Host) {
         if (!valSplat || !valTone || !valBufs[vk]) return null;
         if (side?.by !== valSplat || (side as any).key !== vk) {
           side?.light?.destroy();
-          const light = device.createBuffer({ size: to.N * to.N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+          const light = device.createBuffer({ label: "value maps", size: to.N * to.N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
           side = Object.assign({ light, by: valSplat, splat: valGroup(valSplat, vk, light, to.frame, to.sprites) as Groups,
             tone: group(valTone, { 0: to.frame, 1: light, 2: valBuf, 3: to.light }) }, { key: vk });
         }
@@ -725,7 +727,7 @@ export function createMaps(h: Host) {
       if (!by) { side?.light?.destroy(); side = null; return null; }
       if (side?.by !== by) {
         side?.light?.destroy();
-        const light = on ? device.createBuffer({ size: to.N * to.N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }) : null;
+        const light = on ? device.createBuffer({ label: "value maps", size: to.N * to.N * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }) : null;
         side = { light, by, splat: splatGroup(by, light ?? to.light, to.frame, to.sprites), tone: light ? group(typeTone!, { 0: to.frame, 1: light, 2: setBuf, 3: to.light }) : null };
       }
       const S = side!;
