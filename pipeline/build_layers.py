@@ -38,7 +38,10 @@ WHO IS IN WHICH LAYER. Words as in GLOSSARY.md.
                  brighter build is the deeper build's stars brighter than its limit, exactly.
   G limit        --g L keeps the stars with G below L: Gaia's phot_g_mean_mag, for a Hipparcos record its Hp.
 
-THE PASSES. None holds a layer in memory: every pass works on a file, a sky band or a band of brightness at a time.
+THE PASSES. None holds a layer in memory: every pass works on a file, a sky band or a piece of a band of brightness
+at a time, and each stops itself past its cap of memory (WORKER_CAP, DEDUP_CAP, TREE_CAP), counted as the footprint:
+compressed and swapped memory included. The whole build stays under 8 GB (measured at G 17, 2026-12-23: the main
+process 1.1 GB with today's stars, a classify worker 0.3, a dedup worker 0.6, the tree pass 0.1 more).
 
   classify   each file of gaia_source_all with its Bailer-Jones file, in parallel: the recipe, which layer or why
              left out (a code a row, kept compressed until the dedup is done), and the records of the placed stars
@@ -49,15 +52,17 @@ THE PASSES. None holds a layer in memory: every pass works on a file, a sky band
              against the brighter ones. Pairs are found on a grid of 120 mas cells over the unit sphere and
              tested on the angle between the two directions.
   tree       per tree, twice through the partitions in order of brightness (magnitude code, then the short card's
-             id). A star arriving at a tile that holds fewer than TILE_STARS stars stays there, else it goes on to
+             id), TREE_CHUNK rows at a time. A star arriving at a tile that holds fewer than TILE_STARS stars stays there, else it goes on to
              the child of its octant: the same tree build_tiles.build makes, tile for tile, as the stars arrive
              brightest first. The first time through counts the stars that reach each tile, so a child that would
-             get fewer than FOLD stars is folded into its parent; the second appends each star to its tile and
-             sums the light maps, pages and light by octant.
+             get fewer than FOLD stars is folded into its parent; the second appends each star to its tile's files
+             on disk and sums the pages and light by octant.
   write      each tile's file is its map, then its records; then the index; the folder is named by a hash of it all.
+             The maps are made here, children before their parent: a tile's own stars and its children's sums.
   check      every tile read back from disk: brightest first, inside its cube, the pages, the light by octant and
              the maps against the stars (build_tiles.check's rules), the counts against the partitions; no id
-             twice in the two trees; today's stars where the row map says, with today's records.
+             twice in the two trees (the ids on disk, a part at a time); today's stars where the row map says, with
+             today's records.
 
 THE SHORT CARD. Beside each tile's <path>.bin and <path>.t, <path>.c holds 12 bytes a star, in the tile's order:
   u64  the star's Gaia DR4 source_id; for a record drawn from Hipparcos, its Hipparcos number with bit 63 set
@@ -101,6 +106,7 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
@@ -124,12 +130,15 @@ TWIN = INPUTS / "all_source_astrometry"
 LIMIT_BYTES = None                 # data/layers-1.4, working files included (--max-gb); none: the floor alone
 FREE_FLOOR = 120 * 2 ** 30         # the disk's free space, never less
 GROUP_FILES = 32                   # files of gaia_source_all a classify job takes: what a stopped run keeps
-WORKERS = 8                        # processes in the heavy passes
+WORKERS = 4                        # classify and check processes: 4 x WORKER_CAP + the main process's 2 GB = 8 GB at most
 BAND_WORKERS = 2                   # dedup processes: each holds at most about 1.1 GB (DEDUP_CAP stops it at 2.5)
-WORKER_CAP = 2.8e9                 # a classify worker's memory; four band workers get twice that
+WORKER_CAP = 1.5e9                 # a classify worker's memory (footprint); the largest group's measured 1.14 GB
 BAND_STARS = 3_000_000             # stars brighter than the limit in a band of the dedup: what a band holds whole
 BAND_BATCH = 250_000               # rows of a file the dedup reads at once: the fainter stars go through in these
 DEDUP_CAP = 2.5e9                  # a dedup worker's memory (its footprint, compressed and swapped included)
+TREE_CHUNK = 250_000               # rows of a partition the tree pass holds at once: about 1.2 KB a row at its peak
+SPILL_PARTS = 256                  # the check's ids on disk, in this many files
+TREE_CAP = 1e9                     # what the tree pass adds to the main process (footprint): measured 0.35 GB at most
 NAKED_EYE_V = 6.5
 HIP_MARK = 1 << 63
 DUPLICATE_ARCSEC = 0.120
@@ -492,6 +501,8 @@ def classify_group(args):
             r["not_measured"] = [today_row[tv[~ok]]]
         r["peak"] = footprint()
         merge(rep, r)
+        del g, b, estimate, code, rows, info
+        pa.default_memory_pool().release_unused()
         if rep["peak"] > WORKER_CAP:
             raise MemoryError(f"group {gi} holds {rep['peak'] / 1e9:.1f} GB, over a worker's cap of {WORKER_CAP / 1e9:.1f}")
     parts.close()
@@ -505,7 +516,7 @@ def classify_group(args):
 
 # ------------------------------------------------------------------------------------------------ inputs
 
-def database(threads=8, memory="6GB"):
+def database(threads=4, memory="4GB"):
     (WORK / "duck_tmp").mkdir(parents=True, exist_ok=True)
     con = duckdb.connect()
     con.execute(f"SET memory_limit='{memory}'")
@@ -526,25 +537,44 @@ def needs():
                           WHERE tentative_parallax_bias IS NULL AND parallax IS NOT NULL ORDER BY source_id)
                     TO '{tmp}' (FORMAT parquet, ROW_GROUP_SIZE 100000, COMPRESSION zstd)""")
     tmp.rename(F.LAYERS_NEEDS_BIAS)
-    print(f"  {con.execute(f"SELECT COUNT(*) FROM '{F.LAYERS_NEEDS_BIAS}'").fetchone()[0]:,} stars")
+    n = con.execute(f"SELECT COUNT(*) FROM '{F.LAYERS_NEEDS_BIAS}'").fetchone()[0]
+    print(f"  {n:,} stars")
     shutil.rmtree(WORK / "duck_tmp", ignore_errors=True)
 
 
 def today_table():
     """Today's stars, in the rows of today's stars.bin (stars.parquet's file order): who stays in v with today's
-    record, and the ids by which the build knows them."""
+    record, and the ids by which the build knows them. Read in batches into arrays made once (reading the columns whole
+    held some 6 GB for a while); parallax_from is a code into t["parallax_from_names"]."""
     names = ["source_id", "hip", "catalogue", "measured_placement", "v_mag", "phot_g_mean_mag", "hip_hp_mag", "parallax_used",
              "parallax_allowed_error", "allowed_relative_error", "ra_used", "dec_used", "parallax_from"]
-    p = pq.read_table(DATA / "stars" / "stars.parquet", columns=names)
-    col = lambda c, fill=np.nan: p.column(c).fill_null(fill).to_numpy() if fill is not None else p.column(c).to_numpy(zero_copy_only=False)
-    t = dict(has_sid=p.column("source_id").is_valid().to_numpy(zero_copy_only=False), source_id=col("source_id", 0).astype(np.int64),
-             hip=col("hip", 0).astype(np.int64), from_hip=pc.starts_with(p.column("catalogue"), "Hipparcos").fill_null(False).to_numpy(zero_copy_only=False),
-             measured=col("measured_placement", False).astype(bool), v_mag=col("v_mag").astype(np.float64),
-             parallax_used=col("parallax_used").astype(np.float64), parallax_allowed_error=col("parallax_allowed_error").astype(np.float64),
-             allowed_relative_error=col("allowed_relative_error").astype(np.float64), ra_used=col("ra_used").astype(np.float64),
-             dec_used=col("dec_used").astype(np.float64), parallax_from=np.asarray(col("parallax_from", None)).astype(str))
-    g = col("phot_g_mean_mag").astype(np.float64)
-    t["g"] = np.where(np.isfinite(g), g, col("hip_hp_mag").astype(np.float64))
+    f = pq.ParquetFile(DATA / "stars" / "stars.parquet")
+    n = f.metadata.num_rows
+    kinds = dict(has_sid=bool, source_id=np.int64, hip=np.int64, from_hip=bool, measured=bool, v_mag=np.float64,
+                 parallax_used=np.float64, parallax_allowed_error=np.float64, allowed_relative_error=np.float64,
+                 ra_used=np.float64, dec_used=np.float64, g=np.float64, parallax_from=np.int16)
+    t = {k: np.empty(n, v) for k, v in kinds.items()}
+    labels = {}
+    at = 0
+    for b in f.iter_batches(batch_size=500_000, columns=names, use_threads=False):
+        col = lambda c, fill=np.nan: b.column(c).fill_null(fill).to_numpy(zero_copy_only=False)
+        s_ = slice(at, at + b.num_rows)
+        t["has_sid"][s_] = b.column("source_id").is_valid().to_numpy(zero_copy_only=False)
+        t["source_id"][s_] = col("source_id", 0)
+        t["hip"][s_] = col("hip", 0)
+        t["from_hip"][s_] = pc.starts_with(b.column("catalogue"), "Hipparcos").fill_null(False).to_numpy(zero_copy_only=False)
+        t["measured"][s_] = col("measured_placement", False)
+        for k in ("v_mag", "parallax_used", "parallax_allowed_error", "allowed_relative_error", "ra_used", "dec_used"):
+            t[k][s_] = col(k)
+        g = col("phot_g_mean_mag").astype(np.float64)
+        t["g"][s_] = np.where(np.isfinite(g), g, col("hip_hp_mag").astype(np.float64))
+        pf = pc.dictionary_encode(b.column("parallax_from").cast("string").fill_null("None"))
+        here = np.array([labels.setdefault(x, len(labels)) for x in pf.dictionary.to_pylist()], np.int16)
+        t["parallax_from"][s_] = here[pf.indices.to_numpy(zero_copy_only=False)]
+        at += b.num_rows
+    assert at == n
+    pa.default_memory_pool().release_unused()            # Arrow keeps what the batches used, else
+    t["parallax_from_names"] = np.array(sorted(labels, key=labels.get))
     has_sid = t["has_sid"]
     with np.errstate(invalid="ignore"):
         t["in_v"] = t["measured"] | (t["v_mag"] < NAKED_EYE_V)
@@ -569,6 +599,9 @@ def lookups(work):
     clouds = con.sql(f"""SELECT DISTINCT source_id FROM read_parquet('{CLOUD_LIST}/*.parquet')
                          WHERE {build_sample_cloud_member()} ORDER BY source_id""").fetchnumpy()["source_id"]
     np.save(out / "cloud_ids.npy", clouds.astype(np.int64))
+    n_twin, n_clouds = len(twin["source_id"]), len(clouds)
+    con.close()                                           # its memory back before today's table is read
+    del twin, clouds
     t = today_table()
     sid = t["has_sid"]
     status = np.where(~t["in_v"], TE, np.where(t["from_hip"], THIP, TV)).astype(np.uint8)
@@ -577,7 +610,7 @@ def lookups(work):
     np.save(out / "today_ids.npy", t["source_id"][rows][order])
     np.save(out / "today_status.npy", status[rows][order])
     np.save(out / "today_row.npy", rows[order].astype(np.int64))
-    print(f"  {len(twin['source_id']):,} bias values, {len(clouds):,} Cloud members, {len(t['in_v']):,} stars of today "
+    print(f"  {n_twin:,} bias values, {n_clouds:,} Cloud members, {len(t['in_v']):,} stars of today "
           f"({int(t['in_v'].sum()):,} stay in v)")
     shutil.rmtree(WORK / "duck_tmp", ignore_errors=True)
     return t
@@ -590,23 +623,27 @@ def build_sample_cloud_member():
 
 def today_v_rows(t, g_limit):
     """The PART rows of today's stars that stay in v: today's records, types and the short card."""
-    rec = np.fromfile(DATA / "look" / "stars.bin", STAR)
-    types = np.fromfile(DATA / "look" / "star-types.bin", np.uint8)
+    rec = np.memmap(DATA / "look" / "stars.bin", STAR, "r")
+    types = np.memmap(DATA / "look" / "star-types.bin", np.uint8, "r")
     assert len(rec) == len(types) == len(t["in_v"]), "today's stars.bin, star-types.bin and stars.parquet differ in length"
     with np.errstate(invalid="ignore"):
         bright = (t["g"] < g_limit) if g_limit is not None else np.ones(len(rec), bool)
     keep = np.flatnonzero(t["in_v"] & bright)
-    plx = t["parallax_used"][keep]
-    allowed = np.where(np.isfinite(t["parallax_allowed_error"][keep]), t["parallax_allowed_error"][keep],
-                       t["allowed_relative_error"][keep] * plx)
-    near, far = measured_bounds(plx, allowed)
-    card = short_card(t["card_id"][keep], rec[keep], near, far)
     out = np.empty(len(keep), PART)
-    for k in STAR.names:
-        out[k] = rec[k][keep]
-    for k in SHORT.names:
-        out[k] = card[k]
-    out["t"] = types[keep]
+    for a in range(0, len(keep), 1 << 21):                # in slices: what it holds beside out stays small
+        k_ = keep[a:a + (1 << 21)]
+        plx = t["parallax_used"][k_]
+        allowed = np.where(np.isfinite(t["parallax_allowed_error"][k_]), t["parallax_allowed_error"][k_],
+                           t["allowed_relative_error"][k_] * plx)
+        near, far = measured_bounds(plx, allowed)
+        r_ = np.asarray(rec[k_])
+        card = short_card(t["card_id"][k_], r_, near, far)
+        o = out[a:a + len(k_)]
+        for k in STAR.names:
+            o[k] = r_[k]
+        for k in SHORT.names:
+            o[k] = card[k]
+        o["t"] = types[k_]
     return out, keep, int((t["in_v"] & ~bright).sum())
 
 
@@ -712,16 +749,18 @@ def band_inject(work, lo, hi, bright):
 
 
 class Cap:
-    """A dedup worker's check on its own memory: it stops past DEDUP_CAP, before the machine does, and keeps its peak."""
+    """A pass's check on its own memory: it stops past its cap, before the machine does, and keeps its peak."""
 
-    def __init__(self, cap):
+    def __init__(self, cap, relative=False):
         self.cap, self.peak = cap, 0
+        self.base = footprint() if relative else 0          # relative: only what is added from here on counts
 
     def __call__(self, where):
         f = footprint()
         self.peak = max(self.peak, f)
-        if self.cap and f > self.cap:
-            raise MemoryError(f"dedup worker at {f / 1e9:.2f} GB {where}, over its cap of {self.cap / 1e9:.2f} GB")
+        if self.cap and f - self.base > self.cap:
+            raise MemoryError(f"at {f / 1e9:.2f} GB {where} ({(f - self.base) / 1e9:.2f} GB of it its own), over the cap "
+                              f"of {self.cap / 1e9:.2f} GB")
 
 
 def dedup_band(args, cap=DEDUP_CAP):
@@ -923,27 +962,80 @@ def bucket_files(folder):
     return [by[b] for b in sorted(by)]
 
 
-def load_bucket(files, drop):
-    """A partition's rows less the duplicates, brightest first, then by id. Returns them and the dropped rows' count,
-    light and xor of ids."""
-    rows = np.concatenate([np.fromfile(f, PART) for f in files])
-    dropped = (0, 0.0, 0)
-    if len(drop):
-        gone = lookup(rows["id"], drop, np.ones(len(drop), bool), False)
-        g = rows[gone]
-        dropped = (len(g), float(T.light_of(g["p"] & 0xFFFF).sum()), int(np.bitwise_xor.reduce(g["id"])) if len(g) else 0)
-        rows = rows[~gone]
-    code = (rows["p"] & 0xFFFF).astype(np.int64)
-    return rows[np.lexsort((rows["id"], code))], dropped
+def bucket_chunks(files, drop, chunk=None):
+    """A partition's rows less the duplicates, brightest first, then by id, in pieces of at most about chunk rows (a
+    piece ends where the magnitude code changes, so the pieces in turn are the partition in order). The files are read
+    as maps: what is held is the piece and two bytes a row of the partition. Yields (rows, dropped), dropped being the
+    count, light and xor of ids of the piece's rows that were duplicates."""
+    chunk = chunk or TREE_CHUNK
+    held_ = [np.memmap(f, PART, "r") for f in files if f.stat().st_size]
+    codes = [(m["p"] & 0xFFFF).astype(np.uint16) for m in held_]
+    if not codes:
+        return
+    hist = np.zeros(65536, np.int64)
+    for c in codes:
+        hist += np.bincount(c, minlength=65536)
+    # pieces: runs of whole codes up to chunk rows; a code with more than chunk rows alone is split by id ranges
+    pieces, c0, acc = [], None, 0
+    for c in np.flatnonzero(hist):
+        c = int(c)
+        if hist[c] > chunk:
+            if c0 is not None:
+                pieces.append((c0, c, None))
+            k = -(-int(hist[c]) // chunk)
+            step = max(1, int(hist[c]) // (64 * k))
+            sample = np.sort(np.concatenate([m["id"][np.flatnonzero(cc == c)[::step]] for m, cc in zip(held_, codes)]))
+            cuts = np.unique(sample[(np.arange(1, k) * len(sample)) // k])
+            bounds = [None, *map(int, cuts), None]
+            pieces += [(c, c + 1, (lo, hi)) for lo, hi in zip(bounds[:-1], bounds[1:])]
+            c0, acc = None, 0
+            continue
+        if c0 is not None and acc + hist[c] > chunk:
+            pieces.append((c0, c, None))
+            c0, acc = None, 0
+        if c0 is None:
+            c0 = c
+        acc += hist[c]
+    if c0 is not None:
+        pieces.append((c0, 65536, None))
+    for c0, c1, ids in pieces:
+        take = []
+        for m, cc in zip(held_, codes):
+            at = np.flatnonzero((cc >= c0) & (cc < c1))
+            if ids is not None and len(at):
+                i = m["id"][at]
+                keep = np.ones(len(at), bool)
+                if ids[0] is not None:
+                    keep &= i >= ids[0]
+                if ids[1] is not None:
+                    keep &= i < ids[1]
+                at = at[keep]
+            take.append(m[at])
+        rows = np.concatenate(take)
+        del take
+        dropped = (0, 0.0, 0)
+        if len(drop):
+            gone = lookup(rows["id"], drop, np.ones(len(drop), bool), False)
+            g = rows[gone]
+            dropped = (len(g), float(T.light_of(g["p"] & 0xFFFF).sum()), int(np.bitwise_xor.reduce(g["id"])) if len(g) else 0)
+            rows = rows[~gone]
+        code = (rows["p"] & 0xFFFF).astype(np.int64)
+        yield rows[np.lexsort((rows["id"], code))], dropped
 
 
 def build_tree(folder, out, drop, today_ids, today_rows, tree, tile_stars=T.TILE_STARS, fold=T.FOLD,
                page_stars=T.PAGE_STARS, grid=T.GRID, bins=T.BINS, cube_min=T.CUBE_MIN, cube_side=T.CUBE_SIDE,
-               max_level=T.MAX_LEVEL, keep_parts=False, row0=0, log=print):
+               max_level=T.MAX_LEVEL, keep_parts=False, row0=0, log=print, cap=None, chunk=None):
     """One tree from its partitions (folder): its tiles' files into out (<path>.bin, .t, .c) and index.bin, its rows
     starting at row0 (the trees before it). Returns the tiles (for pack_index), the summary numbers, and today's rows
-    found in it: (today row, row in tile order)."""
+    found in it: (today row, row in tile order).
+
+    What it holds does not grow with the stars or the tiles but by a few hundred bytes a tile: the partitions are read
+    in pieces (bucket_chunks), each tile's records go to its own files on disk as they come, and the light maps are
+    made at the end, tile by tile with the children before their parent, from the tile's own stars and its children's
+    sums, which are let go once the parent has them. It stops itself past cap (TREE_CAP) of footprint."""
     started = time.time()
+    check = Cap(TREE_CAP if cap is None else cap, relative=True)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     buckets = bucket_files(folder)
@@ -951,17 +1043,18 @@ def build_tree(folder, out, drop, today_ids, today_rows, tree, tile_stars=T.TILE
     grow = Grow(tile_stars, max_level, cube_min, cube_side)
     n_in = dropped = 0
     dropped_light, dropped_xor = 0.0, 0
+    lo = np.array(cube_min)
     for files in buckets:
-        rows, d = load_bucket(files, drop)
-        dropped += d[0]
-        dropped_light += d[1]
-        dropped_xor ^= d[2]
-        n_in += len(rows)
-        pos = np.stack([rows["x"], rows["y"], rows["z"]], axis=1).astype(np.float64)
-        lo = np.array(cube_min)
-        if len(pos) and not ((pos >= lo).all() and (pos <= lo + cube_side).all() and np.isfinite(pos).all()):
-            raise ValueError("a star lies outside the cube: build with a larger one")
-        grow.add(pos)
+        for rows, d in bucket_chunks(files, drop, chunk):
+            dropped += d[0]
+            dropped_light += d[1]
+            dropped_xor ^= d[2]
+            n_in += len(rows)
+            pos = np.stack([rows["x"], rows["y"], rows["z"]], axis=1).astype(np.float64)
+            if len(pos) and not ((pos >= lo).all() and (pos <= lo + cube_side).all() and np.isfinite(pos).all()):
+                raise ValueError("a star lies outside the cube: build with a larger one")
+            grow.add(pos)
+            check(f"in tree {tree}, counting")
     final, folded = grow.fold(fold)
     nodes, tile_of_node = tile_order(grow, folded)
     nt = len(nodes)
@@ -971,20 +1064,10 @@ def build_tree(folder, out, drop, today_ids, today_rows, tree, tile_stars=T.TILE
     first_page = np.r_[0, np.cumsum(n_pages)[:-1]]
     t_first = time.time() - started
     log(f"  {tree}: {n_in:,} stars ({dropped:,} dropped as duplicates), {nt:,} tiles; counted in {t_first:.0f} s")
-    # the tiles' cubes and their ancestors, for the maps
     level = grow.level[nodes]
     centre, half = grow.centre[nodes], grow.half[nodes]
     parent_tile = np.where(nodes == 0, -1, tile_of_node[np.maximum(grow.parent[nodes], 0)])
     depth = int(level.max()) + 1
-    anc = np.full((nt, depth), -1, np.int64)
-    for t in range(nt):
-        a = t
-        while a >= 0:
-            anc[t, level[a]] = a
-            a = parent_tile[a]
-    g3 = grid ** 3
-    acc_light = np.zeros((nt, g3 * bins))
-    acc_pos = np.zeros((3, nt * g3))
     own = np.zeros((nt, 8))
     page_code = np.zeros(int(n_pages.sum()), np.int64)
     page_light = np.zeros((int(n_pages.sum()), 8))
@@ -992,105 +1075,117 @@ def build_tree(folder, out, drop, today_ids, today_rows, tree, tile_stars=T.TILE
     filled = np.zeros(nt, np.int64)
     tmp = out / "parts"
     tmp.mkdir(exist_ok=True)
-    sinks = [tuple(open(tmp / f"{t}{ext}", "wb") for ext in (".rec", ".t", ".c")) for t in range(nt)]
+    # unbuffered: an open file costs a few hundred bytes, not a buffer, however many tiles there are
+    sinks = [tuple(open(tmp / f"{t}{ext}", "wb", buffering=0) for ext in (".rec", ".t", ".c")) for t in range(nt)]
     found_today = []
-    peak = footprint()
     # second time through: each star to its tile, in order of brightness
     grow2 = Grow(tile_stars, max_level, cube_min, cube_side)
     for files in buckets:
-        rows, _ = load_bucket(files, drop)
+        for rows, _ in bucket_chunks(files, drop, chunk):
+            if not len(rows):
+                continue
+            pos = np.stack([rows["x"], rows["y"], rows["z"]], axis=1).astype(np.float64)
+            tile = tile_of_node[final[grow2.add(pos)]]
+            order = np.argsort(tile, kind="stable")
+            st = tile[order]
+            starts = np.flatnonzero(np.r_[True, st[1:] != st[:-1]])
+            cnt = np.diff(np.r_[starts, len(st)])
+            rank = np.empty(len(st), np.int64)
+            rank[order] = np.arange(len(st)) - np.repeat(starts, cnt)
+            at_tile = filled[tile] + rank                         # each star's place in its tile
+            srt = rows[order]
+            rec_b = np.empty(len(srt), STAR)
+            for k in STAR.names:
+                rec_b[k] = srt[k]
+            card_b = np.empty(len(srt), SHORT)
+            for k in SHORT.names:
+                card_b[k] = srt[k]
+            types_b = srt["t"].copy()
+            del srt
+            for s_, c in zip(starts, cnt):
+                f = sinks[st[s_]]
+                f[0].write(rec_b[s_:s_ + c].tobytes())
+                f[1].write(types_b[s_:s_ + c].tobytes())
+                f[2].write(card_b[s_:s_ + c].tobytes())
+            del rec_b, card_b, types_b
+            filled[st[starts]] += cnt
+            light = T.light_of(rows["p"] & 0xFFFF)
+            c3 = centre[tile]
+            o = (pos[:, 0] > c3[:, 0]).astype(np.int64) | ((pos[:, 1] > c3[:, 1]).astype(np.int64) << 1) | ((pos[:, 2] > c3[:, 2]).astype(np.int64) << 2)
+            own += np.bincount(tile * 8 + o, weights=light, minlength=nt * 8).reshape(nt, 8)
+            page = first_page[tile] + at_tile // page_stars
+            page_light += np.bincount(page * 8 + o, weights=light, minlength=len(page_light) * 8).reshape(-1, 8)
+            head = at_tile % page_stars == 0
+            page_code[page[head]] = rows["p"][head] & 0xFFFF
+            page_at[page[head]] = pos[head]
+            if today_ids is not None and len(today_ids):
+                hit = lookup(rows["id"], today_ids, today_rows, -1)
+                h = hit >= 0
+                found_today.append(np.stack([hit[h], row0 + first_row[tile[h]] + at_tile[h]], axis=1))
+            check(f"in tree {tree}, placing")
         if not keep_parts:
             for f in files:
                 f.unlink()
-        if not len(rows):
-            continue
-        pos = np.stack([rows["x"], rows["y"], rows["z"]], axis=1).astype(np.float64)
-        tile = tile_of_node[final[grow2.add(pos)]]
-        order = np.argsort(tile, kind="stable")
-        st = tile[order]
-        starts = np.flatnonzero(np.r_[True, st[1:] != st[:-1]])
-        cnt = np.diff(np.r_[starts, len(st)])
-        rank = np.empty(len(st), np.int64)
-        rank[order] = np.arange(len(st)) - np.repeat(starts, cnt)
-        at_tile = filled[tile] + rank                         # each star's place in its tile
-        srt = rows[order]
-        rec_b = np.empty(len(srt), STAR)
-        for k in STAR.names:
-            rec_b[k] = srt[k]
-        card_b = np.empty(len(srt), SHORT)
-        for k in SHORT.names:
-            card_b[k] = srt[k]
-        types_b = srt["t"].copy()
-        del srt
-        for s, c in zip(starts, cnt):
-            f = sinks[st[s]]
-            f[0].write(rec_b[s:s + c].tobytes())
-            f[1].write(types_b[s:s + c].tobytes())
-            f[2].write(card_b[s:s + c].tobytes())
-        filled[st[starts]] += cnt
-        light = T.light_of(rows["p"] & 0xFFFF)
-        c3 = centre[tile]
-        o = (pos[:, 0] > c3[:, 0]).astype(np.int64) | ((pos[:, 1] > c3[:, 1]).astype(np.int64) << 1) | ((pos[:, 2] > c3[:, 2]).astype(np.int64) << 2)
-        own += np.bincount(tile * 8 + o, weights=light, minlength=nt * 8).reshape(nt, 8)
-        page = first_page[tile] + at_tile // page_stars
-        page_light += np.bincount(page * 8 + o, weights=light, minlength=len(page_light) * 8).reshape(-1, 8)
-        head = at_tile % page_stars == 0
-        page_code[page[head]] = rows["p"][head] & 0xFFFF
-        page_at[page[head]] = pos[head]
-        colour = ((rows["p"] >> 16) & 0xFF).astype(np.int64) * bins // 256
-        for d in range(depth):
-            a = anc[tile, d]
-            ok = a >= 0
-            if not ok.any():
-                continue
-            a, p_, l_, col = a[ok], pos[ok], light[ok], colour[ok]
-            ijk = T.cell_of(p_, (centre[a] - half[a][:, None]), (2 * half[a] / grid)[:, None], grid)
-            cell = (ijk[:, 0] * grid + ijk[:, 1]) * grid + ijk[:, 2]
-            key = (a * g3 + cell) * bins + col
-            u, inv = np.unique(key, return_inverse=True)
-            acc_light.reshape(-1)[u] += np.bincount(inv, weights=l_)
-            u2, inv2 = np.unique(a * g3 + cell, return_inverse=True)
-            for k in range(3):
-                acc_pos[k][u2] += np.bincount(inv2, weights=l_ * p_[:, k])
-        if today_ids is not None and len(today_ids):
-            hit = lookup(rows["id"], today_ids, today_rows, -1)
-            h = hit >= 0
-            found_today.append(np.stack([hit[h], row0 + first_row[tile[h]] + at_tile[h]], axis=1))
-        peak = max(peak, footprint())
     for f in sinks:
         for x in f:
             x.close()
+    del sinks
     assert (filled == count).all(), "the second time through put other stars in the tiles than the first"
     t_second = time.time() - started - t_first
-    # each tile's file: its map, then its records; its types and short cards beside it
-    tiles, digest = [], hashlib.sha256()
+    # each tile's file: its map, then its records; its types and short cards beside it. Children before their parent
+    # (the index in reverse): a tile's map is its own stars' light plus its children's sums, each child cell in the
+    # cell of the parent that holds it (as build_tiles.leftover and the viewer take them)
     paths = []
     for t in range(nt):
         node = nodes[t]
-        path = "r" if node == 0 else paths[parent_tile[t]] + str(grow.octant[node])
-        paths.append(path)
-    for t in range(nt):
-        dense = acc_light[t]
+        paths.append("r" if node == 0 else paths[parent_tile[t]] + str(grow.octant[node]))
+    kids = [[] for _ in range(nt)]
+    for t in range(1, nt):
+        kids[parent_tile[t]].append(t)
+    g3, h = grid ** 3, grid // 2
+    i_ = np.arange(g3)
+    x_, y_, z_ = i_ // (grid * grid), i_ // grid % grid, i_ % grid
+    up = [((o & 1) * h + x_ // 2) * grid * grid + ((o >> 1 & 1) * h + y_ // 2) * grid + (o >> 2 & 1) * h + z_ // 2 for o in range(8)]
+    pending = {}                                              # a done tile's sums, until its parent takes them
+    tiles, made = [None] * nt, {}
+    for t in reversed(range(nt)):
+        recs = (tmp / f"{t}.rec").read_bytes()
+        assert len(recs) == count[t] * STAR.itemsize
+        stars = np.frombuffer(recs, STAR)
+        pos = np.stack([stars["x"], stars["y"], stars["z"]], axis=1).astype(np.float64)
+        ijk = T.cell_of(pos, centre[t] - half[t], 2 * half[t] / grid, grid)
+        cell = (ijk[:, 0] * grid + ijk[:, 1]) * grid + ijk[:, 2]
+        light = T.light_of(stars["p"] & 0xFFFF)
+        colour = ((stars["p"] >> 16) & 0xFF).astype(np.int64) * bins // 256
+        L = np.bincount(cell * bins + colour, weights=light, minlength=g3 * bins).reshape(g3, bins)
+        P = np.stack([np.bincount(cell, weights=light * pos[:, k], minlength=g3) for k in range(3)], axis=1)
+        for c in kids[t]:
+            cl, cp = pending.pop(c)
+            o = int(grow.octant[nodes[c]])
+            np.add.at(L, up[o], cl)
+            np.add.at(P, up[o], cp)
+        dense = L.reshape(-1)
         keys = np.flatnonzero(dense)
         cells = np.unique(keys // bins)
-        cl = np.bincount(np.searchsorted(cells, keys // bins), weights=dense[keys], minlength=len(cells))
-        mean = acc_pos[:, t * g3 + cells].T / cl[:, None]
+        cl_ = np.bincount(np.searchsorted(cells, keys // bins), weights=dense[keys], minlength=len(cells))
+        mean = P[cells] / cl_[:, None]
         m = T.encode_map(cells, keys, dense[keys], mean, centre[t] - half[t], 2 * half[t] / grid, grid, bins, paths[t])
-        recs = (tmp / f"{t}.rec").read_bytes()
-        (tmp / f"{t}.rec").unlink()
-        assert len(recs) == count[t] * STAR.itemsize
+        if t:
+            pending[t] = (L, P)
         (out / f"{paths[t]}.bin").write_bytes(m["map"] + recs)
-        digest.update(f"{tree}/{paths[t]}.bin".encode() + m["map"] + recs)
+        (tmp / f"{t}.rec").unlink()
         for ext in (".t", ".c"):
             os.replace(tmp / f"{t}{ext}", out / f"{paths[t]}{ext}")
-            digest.update(f"{tree}/{paths[t]}{ext}".encode() + (out / f"{paths[t]}{ext}").read_bytes())
+        made[t] = hashlib.sha256(m["map"] + recs).digest()
         pages = [(int(page_code[first_page[t] + k]), page_light[first_page[t] + k], page_at[first_page[t] + k])
                  for k in range(n_pages[t])]
-        children = 0
-        tiles.append(dict(parent=int(parent_tile[t]), octant=int(grow.octant[nodes[t]]), level=int(level[t]),
-                          path=paths[t], centre=centre[t], half=float(half[t]), count=int(count[t]), row=int(first_row[t]),
-                          own=own[t], below=np.zeros(8), pages=pages, map_cells=m["map_cells"], map_len=len(m["map"]),
-                          map_scale=m["map_scale"], map_grid=grid, map_light=m["map_light"], children=children))
+        tiles[t] = dict(parent=int(parent_tile[t]), octant=int(grow.octant[nodes[t]]), level=int(level[t]),
+                        path=paths[t], centre=centre[t], half=float(half[t]), count=int(count[t]), row=int(first_row[t]),
+                        own=own[t], below=np.zeros(8), pages=pages, map_cells=m["map_cells"], map_len=len(m["map"]),
+                        map_scale=m["map_scale"], map_grid=grid, map_light=m["map_light"], children=0)
+        del recs, stars, pos
+        check(f"in tree {tree}, writing")
+    assert not pending
     tmp.rmdir()
     for t in reversed(tiles):
         if t["parent"] >= 0:
@@ -1099,7 +1194,14 @@ def build_tree(folder, out, drop, today_ids, today_rows, tree, tile_stars=T.TILE
             p["below"][t["octant"]] += t["own"].sum() + t["below"].sum()
     index = T.pack_index(tiles, int(count.sum()), page_stars, tile_stars, cube_min, cube_side, first_row=row0, grid=grid, bins=bins)
     (out / "index.bin").write_bytes(index)
-    digest.update(f"{tree}/index.bin".encode() + index)
+    # the tree's digest: its index, then each tile's files in index order
+    digest = hashlib.sha256(f"{tree}/index.bin".encode() + index)
+    for t in range(nt):
+        digest.update(f"{tree}/{paths[t]}".encode() + made[t])
+        for ext in (".t", ".c"):
+            with open(out / f"{paths[t]}{ext}", "rb") as f:
+                digest.update(hashlib.file_digest(f, "sha256").digest())
+    check(f"in tree {tree}, at the end")
     sizes = count
     summary = dict(stars=int(count.sum()), first_row=row0, dropped_as_duplicates=dropped, dropped_light=dropped_light,
                    dropped_xor=dropped_xor, tiles=nt, pages=int(n_pages.sum()),
@@ -1110,7 +1212,7 @@ def build_tree(folder, out, drop, today_ids, today_rows, tree, tile_stars=T.TILE
                    card_bytes=int(count.sum()) * SHORT.itemsize, index_bytes=len(index),
                    light=float(own.sum()), seconds=dict(count=round(t_first), place=round(t_second),
                                                          write=round(time.time() - started - t_first - t_second)),
-                   peak_memory=peak, digest=digest.hexdigest())
+                   peak_memory=check.peak, digest=digest.hexdigest())
     found = np.concatenate(found_today) if found_today else np.zeros((0, 2), np.int64)
     return tiles, summary, found
 
@@ -1165,9 +1267,39 @@ def check_tile(args):
     return float(light.sum()), len(stars), int(np.bitwise_xor.reduce(card["id"])), card["id"].copy()
 
 
-def check_tree(d, tile_stars=T.TILE_STARS, fold=T.FOLD, page_stars=T.PAGE_STARS, workers=WORKERS, keep_ids=True):
+class IdSpill:
+    """Ids to disk in SPILL_PARTS files by a hash of the id, so that no_id_twice holds one file's at a time, not all."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        shutil.rmtree(self.folder, ignore_errors=True)
+        self.folder.mkdir(parents=True)
+        self.files = [open(self.folder / f"{k:03d}.u8", "wb") for k in range(SPILL_PARTS)]
+
+    def add(self, ids):
+        ids = np.asarray(ids, np.uint64)
+        part = ((ids * np.uint64(0x9E3779B97F4A7C15)) >> np.uint64(56)).astype(np.int64) % SPILL_PARTS
+        order = np.argsort(part, kind="stable")
+        bounds = np.searchsorted(part[order], np.arange(SPILL_PARTS + 1))
+        for k in np.flatnonzero(np.diff(bounds)):
+            self.files[k].write(ids[order[bounds[k]:bounds[k + 1]]].tobytes())
+
+    def no_id_twice(self):
+        """How many ids came more than once; the files are removed."""
+        for f in self.files:
+            f.close()
+        twice = 0
+        for k in range(SPILL_PARTS):
+            ids = np.fromfile(self.folder / f"{k:03d}.u8", np.uint64)
+            ids.sort()
+            twice += int((ids[1:] == ids[:-1]).sum())
+        shutil.rmtree(self.folder)
+        return twice
+
+
+def check_tree(d, tile_stars=T.TILE_STARS, fold=T.FOLD, page_stars=T.PAGE_STARS, workers=WORKERS, keep_ids=True, spill=None):
     """Every tile of a tree read back from disk and checked. Returns the light, the count, the xor of the ids and the
-    ids (if keep_ids)."""
+    ids (if keep_ids). With spill (an IdSpill) the ids go to disk instead, for no_id_twice."""
     head, tiles = T.read_index((Path(d) / "index.bin").read_bytes())
     kids = {}
     for i, t in enumerate(tiles):
@@ -1187,6 +1319,8 @@ def check_tree(d, tile_stars=T.TILE_STARS, fold=T.FOLD, page_stars=T.PAGE_STARS,
         light, count, x = light + lt, count + n, x ^ xi
         if keep_ids:
             ids.append(i_)
+        if spill is not None:
+            spill.add(i_)
     if pool:
         pool.close()
         pool.join()
@@ -1234,6 +1368,13 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
         parts.close()
         (work / "parts" / "today.done").write_text("")
     print(f"  {len(tv_rows):,} stars ({tv_faint:,} fainter than the limit)")
+    # what the summary needs of them, and nothing more held while the classify workers run
+    tv = dict(n=len(tv_rows), light=float(T.light_of(tv_rows["p"] & 0xFFFF).sum()),
+              xor=int(np.bitwise_xor.reduce(tv_rows["id"])) if len(tv_rows) else 0,
+              measured=int(today["measured"][tv_keep].sum()), unmeasured=int((~today["measured"][tv_keep].astype(bool)).sum()))
+    del tv_rows, tv_keep
+    for k in ("parallax_used", "parallax_allowed_error", "allowed_relative_error"):
+        del today[k]
 
     groups = [names[i:i + GROUP_FILES] for i in range(0, len(names), GROUP_FILES)]
     done_before = {int(f.stem[1:]) for f in (work / "reports").glob("g*.pkl")}
@@ -1262,9 +1403,9 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     assert rep["files"] == len(names), f"the reports cover {rep['files']:,} files of {len(names):,}"
     counts, hist, dec_range = rep["counts"], rep["hist"], rep["dec"]
     light, written, idx = rep["light"], rep["written"], rep["idsum"]
-    light[V] += float(T.light_of(tv_rows["p"] & 0xFFFF).sum())
-    written[V] += len(tv_rows)
-    idx[V] ^= int(np.bitwise_xor.reduce(tv_rows["id"])) if len(tv_rows) else 0
+    light[V] += tv["light"]
+    written[V] += tv["n"]
+    idx[V] ^= tv["xor"]
     tvc = dict(rep["tv"], te_recipe_measured=rep["te_recipe_measured"])
     differs, not_measured, differs_in = rep["differs"], rep["not_measured"], rep["differs_in"]
     seconds["classify"] = round(time.time() - t0)
@@ -1384,21 +1525,17 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     step("check: every tile of both trees read back from disk")
     t0 = time.time()
     checked = {}
-    all_ids = []
+    spill = IdSpill(work / "ids")
     for tree in ("v", "e"):
-        c, ids = check_tree(new / tree)
+        c, _ = check_tree(new / tree, keep_ids=False, spill=spill)
         checked[tree] = c
-        all_ids.append(ids)
         k = "ve".index(tree)
         s_ = summaries[tree]
         assert c["count"] == s_["stars"], f"tree {tree}: {c['count']:,} stars read back, {s_['stars']:,} placed"
         assert np.isclose(c["light"], light[k] - s_["dropped_light"], rtol=1e-9), f"tree {tree}: the light read back is not the light written"
         assert c["xor"] ^ s_["dropped_xor"] == idx[k], f"tree {tree}: the ids read back are not the ids written"
-    ids = np.concatenate(all_ids)
-    ids.sort()
-    twice = int((ids[1:] == ids[:-1]).sum())
+    twice = spill.no_id_twice()
     assert twice == 0, f"{twice:,} ids in two tiles"
-    del ids, all_ids
     # today's stars of v: where the row map says, with today's records
     rec_today = np.fromfile(DATA / "look" / "stars.bin", STAR)
     types_today = np.fromfile(DATA / "look" / "star-types.bin", np.uint8)
@@ -1429,7 +1566,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
     te_rows = np.flatnonzero(~today["in_v"])
     differs = np.concatenate(differs) if differs else np.zeros(0, np.int64)
     not_measured = np.concatenate(not_measured) if not_measured else np.zeros(0, np.int64)
-    tally = lambda rows_: {str(k_): int(v_) for k_, v_ in zip(*np.unique(today["parallax_from"][rows_], return_counts=True))}
+    tally = lambda rows_: {str(today["parallax_from_names"][k_]): int(v_)
+                           for k_, v_ in zip(*np.unique(today["parallax_from"][rows_], return_counts=True))}
     summary = dict(
         build=build_name, version=T.VERSION, g_limit=g_limit, page_stars=T.PAGE_STARS, tile_stars=T.TILE_STARS, fold=T.FOLD,
         cube_min=list(T.CUBE_MIN), cube_side=T.CUBE_SIDE, map_grid=T.GRID, map_bins=T.BINS,
@@ -1438,8 +1576,8 @@ def build(g_limit, out=None, workers=WORKERS, limit_files=None, fresh=False):
                     clouds="Gaia DR4 LmcSmcMembers, probability 0.5 or more", today=dict(stars=n_today,
                     stars_bin_sha256=T.sha(DATA / "look" / "stars.bin"), star_types_sha256=T.sha(DATA / "look" / "star-types.bin"))),
         layers=dict(v=summaries["v"]["stars"], e=summaries["e"]["stars"]),
-        v=dict(new_from_full_fetch=by([V], True), today_kept=len(tv_rows), today_kept_measured=int((today["measured"][tv_keep]).sum()),
-               today_kept_naked_eye_unmeasured=int((~today["measured"][tv_keep].astype(bool)).sum()),
+        v=dict(new_from_full_fetch=by([V], True), today_kept=tv["n"], today_kept_measured=tv["measured"],
+               today_kept_naked_eye_unmeasured=tv["unmeasured"],
                dropped_as_duplicates=summaries["v"]["dropped_as_duplicates"]),
         e=dict(new_from_full_fetch=by([E], True, False), today_moved_here=by([E], True, True),
                dropped_as_duplicates=summaries["e"]["dropped_as_duplicates"]),
@@ -1521,6 +1659,14 @@ def read_rows(d, rows):
 
 
 if __name__ == "__main__":
+    # macOS keeps freed large blocks in malloc's large cache, still dirty and counted in the footprint (a test held 0.67
+    # GB of freed arrays); Arrow's own pool keeps what it used too (0.9 GB over today's table). Without the cache, and
+    # with Arrow on the system's malloc, freed memory goes back at once. Both are read when a process starts: so run
+    # again with them, and the workers, started fresh, have them too
+    want = dict(MallocLargeCache="0", ARROW_DEFAULT_MEMORY_POOL="system")
+    if sys.platform == "darwin" and any(os.environ.get(k) != v for k, v in want.items()):
+        os.environ.update(want)
+        os.execv(sys.executable, [sys.executable, *sys.argv])
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("stage", choices=("needs", "build"))
     parser.add_argument("--g", type=float, help="keep the stars with G below this; none: every star")

@@ -71,6 +71,36 @@ one = made_up(5000)
 one["x"], one["y"], one["z"] = 1.0, 2.0, 3.0            # all in one place: down to the deepest level, which keeps all
 same_as_build_tiles(one)
 
+# the tree read in small pieces (whole codes, and codes split by id) is the same tree, byte for byte
+with tempfile.TemporaryDirectory() as d:
+    d = Path(d)
+    stars = made_up(20_000)
+    outs = {}
+    for chunk in (None, 500, 37):
+        as_parts(stars, d / f"p{chunk}")
+        _, s, _ = L.build_tree(d / f"p{chunk}" / "v", d / f"o{chunk}", np.array([7, 8, 19_999], np.uint64), None, None, "v",
+                               tile_stars=K, fold=FOLD, page_stars=PAGE, grid=GRID, log=lambda *a: None, chunk=chunk)
+        outs[chunk] = {f.name: f.read_bytes() for f in sorted((d / f"o{chunk}").iterdir())}
+        assert s["stars"] == 19_997 and s["dropped_xor"] == 7 ^ 8 ^ 19_999
+    assert outs[None] == outs[500] == outs[37], "the tree depends on the size of the pieces it was read in"
+    rows = np.zeros(1000, L.PART)
+    rows["p"] = 9000                                     # one code: split by id
+    rows["id"] = rng.permutation(1000)
+    np.concatenate([rows[:600], rows[600:]]).tofile(d / "one.bin")
+    got = list(L.bucket_chunks([d / "one.bin"], np.zeros(0, np.uint64), chunk=100))
+    assert len(got) >= 8 and all(len(r) <= 200 for r, _ in got), [len(r) for r, _ in got]
+    assert np.array_equal(np.concatenate([r["id"] for r, _ in got]), np.arange(1000))
+
+# the check finds an id in two tiles, holding a part of the ids at a time
+with tempfile.TemporaryDirectory() as d:
+    sp = L.IdSpill(Path(d) / "ids")
+    sp.add(np.arange(100_000, dtype=np.uint64))
+    sp.add(np.array([5, 1 << 63 | 5], np.uint64))
+    assert sp.no_id_twice() == 1 and not (Path(d) / "ids").exists()
+    sp = L.IdSpill(Path(d) / "ids")
+    sp.add(rng.permutation(50_000).astype(np.uint64))
+    assert sp.no_id_twice() == 0
+
 # the duplicates are left out of the tree, and the light and ids that went say so
 with tempfile.TemporaryDirectory() as d:
     d = Path(d)
