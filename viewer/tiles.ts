@@ -642,7 +642,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     const base = cellRuns.alloc(n);
     if (base + n > cellCap) { cellRuns.free(base, n); growCells(); return -1; }
     if (base < cellRuns.reused) { const enc = device.createCommandEncoder(); enc.clearBuffer(cb.acc, base * ACC, n * ACC); device.queue.submit([enc.finish()]); }
-    if (cellRuns.end > cellCap * 0.75) growCells();
+    if (cellRuns.end > cellCap * 0.5) growCells();
     return base;
   }
   function readMap(t: number, b: Uint8Array) {
@@ -672,34 +672,40 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     for (const c of tKids[t]) if (maps[c]) { placeUp(c); kidMaps[t]++; }
     return true;
   }
-  // ---- the maps' budget: past it, maps leave, as pages do, the least wanted first. A map may leave once none of its
-  // tile's pages is here or baked and no child's map is here: its light goes back to its parent's cells over a moment
-  // (its weight eases out), and two frames after its weight and its part in the parent's are nothing, its cells and
-  // chunks are free for the next map. A page of its tile wanted again keeps it ----
+  // ---- the maps' budget (mapBudget): past it, maps leave, as pages do, the least wanted first. A map may leave once
+  // none of its tile's pages is here or baked and no child's map is here: its light goes back to its parent's cells over
+  // a moment (its weight eases out), and two frames after its weight and its part in the parent's are nothing, its cells
+  // and chunks are free for the next map. A page of its tile wanted again keeps it ----
   const kidMaps = new Uint16Array(nT), leaving = new Uint8Array(nT), goneAt = new Uint32Array(nT);
-  const mapBudget = () => Math.floor(cellMax * 0.6);
+  // at rest, past 70 % of the cells; on a flight only past 90 %: a map leaving puts its light on its parent's cells, and
+  // a flight is where that would show (the flight check's Galaxy view lands on such parent cells)
+  const mapBudget = (flying: boolean) => Math.floor(cellMax * (flying ? 0.9 : 0.7));
   const quiet = (t: number) => {
     for (let k = 0; k < tPages[t]; k++) { const p = tFirst[t] + k; if (state[p] || dK[p]) return false; }
     return kidMaps[t] === 0;
   };
   let leaveScan = 0;
-  function mapsLeave(P: V3, vis1: (t: number) => boolean) {
+  function mapsLeave(P: V3, vis1: (t: number) => boolean, flying: boolean) {
+    let dropped = 0;
     for (const t of mapped) {
       if (!leaving[t]) continue;
       if (!quiet(t)) { leaving[t] = 0; goneAt[t] = 0; continue; }
       if (mw[t] > 0 || mwWas[t] > 0 || dM[t] > 0) { goneAt[t] = 0; continue; }
       if (!goneAt[t]) goneAt[t] = stamp;
-      else if (stamp - goneAt[t] >= 2) dropMap(t);
+      else if (stamp - goneAt[t] >= 2) { dropMap(t); dropped++; }
     }
+    if (dropped) { let o = 0; for (const t of mapped) if (maps[t]) mapped[o++] = t; mapped.length = o; }
     // a few times a second: past the budget, the maps that may leave, out of view first, then the farthest
-    if (cellRuns.held <= mapBudget() || ++leaveScan % 15) return;
-    let over = cellRuns.held - Math.floor(mapBudget() * 0.85);
+    const budget = mapBudget(flying);
+    if (cellRuns.held <= budget || ++leaveScan % 15) return;
+    let over = cellRuns.held - Math.floor(budget * 0.85);
     for (const t of mapped) if (leaving[t]) over -= maps[t]!.n;
     if (over <= 0) return;
-    const may: number[] = [];
-    for (const t of mapped) if (!leaving[t] && tParent[t] >= 0 && !pathTiles.includes(t) && quiet(t)) may.push(t);
-    const key = (t: number) => (vis1(t) ? 1 : 0) * 1e30 + 1 / Math.max(near2(t, P), NEAR);
-    may.sort((a, c) => key(a) - key(c));
+    const may: number[] = [], key = new Map<number, number>();
+    for (const t of mapped) if (!leaving[t] && !kidMaps[t] && tParent[t] >= 0 && !pathTiles.includes(t) && quiet(t)) {
+      may.push(t); key.set(t, (vis1(t) ? 1 : 0) * 1e30 + 1 / Math.max(near2(t, P), NEAR));
+    }
+    may.sort((a, c) => key.get(a)! - key.get(c)!);
     for (const t of may) { if (over <= 0) break; leaving[t] = 1; over -= maps[t]!.n; }
   }
   function dropMap(t: number) {
@@ -707,8 +713,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     cellRuns.free(M.base, M.n); chunkRuns.free(chunk0[t], Math.ceil(M.n / CHUNK));
     maps[t] = null; leaving[t] = 0; goneAt[t] = 0; mw[t] = mwWas[t] = dM[t] = 0;
     if (tParent[t] >= 0) kidMaps[tParent[t]]--;
-    mapped.splice(mapped.indexOf(t), 1);
-    mapsLeft++; changes++;
+    mapsLeft++; changes++;   // out of mapped once this frame's leaving is done (mapsLeave)
   }
   let mapsLeft = 0;
   const find = (cells: Uint16Array, c: number) => {
@@ -1031,6 +1036,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     const t0 = performance.now();
     if (C.tone !== v.tone) C = curve(v.tone);
     stamp++; evictable = null; spare = null;
+    if (free.length < SLAB_PAGES / 4) grow();   // the next slab asked for before the slots run out: it comes once checked
     const P = v.pos, rate = Math.pow(FADE, Math.min(v.dt, 0.1) * 60);
     // the cut, made again only when the camera has moved, the budget changed or a tree was turned on or off
     const onKey = on.join();
@@ -1089,13 +1095,16 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
     // goes all at once only when it shows as less than one step. A map weight that fell by the fade's ratio from 1
     // put 15 % of a child's light on its parent's cell in one frame: a parent cell that showed almost nothing grew by
     // 10 steps in 1/60 s at the Galaxy view's flight (#100)
-    mapsLeave(P, vis1);
+    mapsLeave(P, vis1, v.flying);
+    // maps leaving fade out at rest, or on a flight only past its budget: their light moving to the parents' cells
+    // showed on the flight to the Galaxy view
+    const goNow = !v.flying || cellRuns.held > mapBudget(true);
     const fpx0 = v.H / (2 * v.tanY);
     const floorOf = (t: number) => { const b = mapBrightest(t, P, v.exposure, fpx0); return Math.min(1 / 64, b > 0 ? C.one / b : 1); };
     for (const t of mapped) {
       mwWas[t] = mw[t];
       const q = tParent[t], up = q < 0 ? 1 : mw[q];
-      const comes = on[tTree[t]] && up > 0 && !leaving[t];
+      const comes = on[tTree[t]] && up > 0 && !(leaving[t] && goNow);
       if (comes ? mw[t] >= Math.min(up, 1) : !(mw[t] > 0)) { if (comes) mw[t] = Math.min(up, 1); continue; }
       // the floors on the map's own cells (fc) and on its parent's (fp), worked out only when the ease reads them
       let fc = -1, fp = -1;
@@ -1177,6 +1186,9 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
       // the picture's pages are fetched only once every page of the cut is in: they never hold the cut up
       let cutIn = true;
       for (let k = 0; k < nCut && cutIn; k++) if (state[cutP[k]] !== 2) cutIn = false;
+      // and only while the cut leaves a slot: when it holds them all (a GPU fast enough to draw every page the slots
+      // hold), the picture keeps to the pages here, and the order is not read to its end every frame looking for one
+      const slotsFull = !free.length && nCut >= slabMax * SLAB_PAGES - 1;
       const add: number[] = [];
       // pages before fillStart are baked or out of view; the order is made as far as it is read, 1 ms a frame at most
       let k = fillStart, settledTo = true, quiet = false, any = false;
@@ -1195,7 +1207,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         if (state[p] !== 2) {
           // to fetch, within the limits: this resting place's, and the visit's for a page not fetched before
           const bytes = pCount[p] * 16 + (pK[p] === 0 ? tMapBytes[t] : 0);
-          if (state[p] === 1 || (cutIn && !SAVE_DATA && restBytes + pending + bytes <= KEEP_BYTES && (visited[p] || visitBytes + pending + bytes <= VISIT_BYTES))) {
+          if (state[p] === 1 || (cutIn && !slotsFull && !SAVE_DATA && restBytes + pending + bytes <= KEEP_BYTES && (visited[p] || visitBytes + pending + bytes <= VISIT_BYTES))) {
             fillWant[p] = stamp; pending += bytes; done = false; fetchWant++; any = true;
           } else if (cutIn && !SAVE_DATA) limited = true;
         } else {
@@ -1205,7 +1217,7 @@ export function createPool(device: GPUDevice, b: Build, sun: ArrayBuffer, sunRow
         }
         // enough for this frame: the batch is full and the next fetches are known. Past the limits only pages here
         // can still go in: the rest of the order is read on later frames
-        if (room < PAGE_STARS && (fetchWant >= AT_ONCE * RUN || limited || SAVE_DATA || !cutIn) && k - fillStart > 4096) { done = false; break; }
+        if ((room < PAGE_STARS || slotsFull) && (fetchWant >= AT_ONCE * RUN || limited || SAVE_DATA || !cutIn || slotsFull) && k - fillStart > 4096) { done = false; break; }
       }
       if (add.length) {   // a new batch: it fades in from the next frame
         batch = add; batchB = 0; batchFrame = stamp;
