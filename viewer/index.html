@@ -296,9 +296,10 @@
   #info kbd { font: inherit; font-size: 12px; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; padding: 0 4px; color: #ddd; }
   #info a { color: #fff; text-decoration: underline; text-decoration-color: rgba(255,255,255,0.35); }
   /* the GitHub mark (owner, 2026-12-23): beside the close button, in the menu's last row and on the landing page */
-  /* set in the text's line at about 1.4 times the cap height, its centre on the capitals' middle (0.35 em up), so it centres on the
-     letters, not on the line's box */
-  .ghico { display: inline-block; width: 1.05em; height: 1.05em; vertical-align: -0.175em; }
+  /* set in the text's line at 1.37 em, about twice the cap height (the owner: 30 % bigger), its centre on the capitals' middle
+     (0.35 em up), so it centres on the letters, not on the line's box; the negative margins keep it from making the line taller
+     (its bottom sits 0.335 em below the baseline) */
+  .ghico { display: inline-block; width: 1.37em; height: 1.37em; margin: -0.2em 0; vertical-align: -0.135em; }
   #info .gh { position: absolute; right: 40px; top: 8px; padding: 3px; font-size: 17px; line-height: 1; color: var(--dim); }
   #info .gh:hover, #menu .row a.gh:hover { color: #fff; }
   #menu .row a.gh { color: var(--ink); }
