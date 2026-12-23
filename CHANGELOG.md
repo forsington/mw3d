@@ -14,6 +14,10 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 
 - **Exposure keeps rising as you pull out,** to the top of its slider 100,000 light-years from the Sun. It used to stop rising about 50,000 light-years out, a little more than half as bright as it is there now.
 
+### Fixed
+
+- **R Coronae Borealis is about 4,200 light-years away, not 81,500.** It was placed by Hipparcos's parallax, 0.04 ± 0.37 milliarcseconds, which bounds nothing, and called Measured. It now uses Gaia's parallax, which is good to within 43 percent. A naked-eye star whose parallax misses the bar of ten times its error is now labelled Uncertain, with its range. If its range has no far end, it goes to its Bailer-Jones estimate, labelled Estimated, or is left out (one star). A Hipparcos star takes whichever record, Hipparcos or Gaia, has the parallax that is the larger multiple of its error. Variable stars that Gaia saw fainter than Hipparcos did are matched to their Gaia record, so 19 of them are no longer drawn twice.
+
 ## 1.3 (2026-12-23)
 
 ### New
