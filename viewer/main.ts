@@ -895,7 +895,7 @@ async function main() {
   if (pool) {
     // #100: the pages come as the cut wants them (pool.update, each frame); the atlas opens once the first 4 million
     // stars of the cut are in
-    const bar = tilesBar();
+    const bar = tilesBar(layersShown());
     pool.hooks({ took: (rec, row) => took(rec, row), progress: bar.progress, ask: bar.ask, open: () => {
       openedWith = { ms: Math.round(performance.now()), bytes: pool.stats.bytes, requests: pool.stats.requests };
       bar.open(); updateCertaintyCount();

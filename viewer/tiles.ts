@@ -225,7 +225,11 @@ fn draw(t: u32) {
   let slot = pages[e].start + k;
   let st = stars[slot];`, 1);
   // in view (#119): every star of a page the cut draws counts, a page fading in or out too, while its weight is above 0
-  code = swap(code, "if (t < frame.drawn) {", "if (pages[e].weight > 0.0) {", 1);
+  code = swap(code, `
+  if (t < frame.drawn) {
+    let s = project(st.pos);`, `
+  if (pages[e].weight > 0.0) {
+    let s = project(st.pos);`, 1);
   return swap(code, LIGHT, LIGHT + " * pages[e].weight", 3);
 }
 /** main.ts's PICK through a page list: it finds the row in tile order, and weighs a star as it is drawn. */
