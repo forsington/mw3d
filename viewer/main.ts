@@ -658,6 +658,10 @@ fn Ld0(L: f32) -> f32 { return 0.0; }
 
 // ---------- page state ----------
 const params = new URLSearchParams(location.search);
+// ?record, for record-video.mjs: the seed of each star's random rounding is held, so the rounding goes with the star and
+// not with the frame. On screen the grain it leaves changes sixty times a second and the eye averages it out; in the film
+// it was noise in every pixel of every frame, which no bitrate a page can load keeps sharp
+const HELD_SEED = params.has("record");
 let look = LOOKS.find((l) => l.key === (params.get("variant") ?? "D")) ?? LOOKS[3]; // ticket #10: the chosen look
 let sliderPos = 90; // 0..100, 90 = 10 %
 let meta: Meta;
@@ -1636,7 +1640,7 @@ async function main() {
     // a star's point (STAR_LOOK): as wide in CSS pixels on every screen, and never so narrow in the screen's own pixels
     // that it flickers as it moves across them
     { const dpr = window.devicePixelRatio || 1; ff[26] = Math.max(POINT_R * dpr, POINT_FLOOR / 2 / Math.sqrt(1 - 0.5 ** (1 / POINT_POW))); ff[27] = dpr; }
-    ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = (frameN * 2654435761) >>> 0; fu[31] = closeMode;
+    ff[28] = (now - t0) / 1000; fu[29] = look.tone; fu[30] = HELD_SEED ? 1 : (frameN * 2654435761) >>> 0; fu[31] = closeMode;
     ff[32] = look.background[0]; ff[33] = look.background[1]; ff[34] = look.background[2]; ff[35] = 1 / Math.tan(cam.fov / 2);
     // the .w slots carry the camera position's low part (cam.pos - camHigh): far from the Sun a float32 step is
     // several AU, which near a star is most of the distance to it
