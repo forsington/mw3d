@@ -15,7 +15,7 @@ What changed in each release of the Milky Way Atlas, newest first. Plans for eac
 ### Changed
 
 - **Stars look more like the night sky.** They are points of light whose brightness follows their magnitude, with a faint glow round the brightest, in every view. The bloom and lens of 1.2 are gone, and with them the two Glow dials. The landing page's picture and the film for browsers without WebGPU show the new look.
-- **Black holes up close are sharper and faster.** Light that has gone all the way round a hole shows as a thin ring at the edge of its shadow. The far side of a disc of gas shows as it was a moment earlier, because its light takes longer to arrive. When you hold still, the picture sharpens. Phones draw them sharper than before.
+- **Black holes up close are sharper and faster.** Light that has gone all the way round a hole shows as a thin ring at the edge of its shadow. The far side of a disc of gas shows as it was a moment earlier, because its light takes longer to arrive. When you hold still, the picture sharpens.
 - R Doradus and π¹ Gruis have a published size in place of N/A.
 - The credits page lists each picture with its paper and licence.
 
